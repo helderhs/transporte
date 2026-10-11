@@ -1,0 +1,237 @@
+import type { Rng } from '../core/rng';
+import { CHURCH_ID, HOUSES, housesForDensity, PARK_ID } from './houses';
+import { EDGE_DX, EDGE_DY, Obj, opposite, Terrain, type Town } from './types';
+import type { World } from './World';
+
+/**
+ * Crescimento das cidades e avaliação da prefeitura (simplificação do OpenTTD).
+ *
+ * Crescimento: de tempos em tempos a cidade tenta construir — uma casa nova num terreno livre ao lado
+ * de uma rua, um trecho novo de rua (prolongando uma ponta ou abrindo uma travessa) ou a troca de uma
+ * casa pequena por um prédio maior perto do centro. O intervalo encurta com estações atendidas na
+ * cidade (veículo passou nos últimos 20 dias) e com "financiar construções".
+ *
+ * Avaliação (−1000..1000, começa em 500): cai ao demolir casas e derrubar árvores na área da cidade;
+ * sobe todo mês se a companhia atende a cidade. Abaixo de −200 a prefeitura recusa novas estações.
+ */
+
+export const RATING_MIN = -1000;
+export const RATING_MAX = 1000;
+export const RATING_START = 500;
+/** abaixo disto a prefeitura não deixa construir estações */
+export const RATING_BUILD_MIN = -200;
+/** abaixo disto a prefeitura não deixa demolir casas */
+export const RATING_DEMOLISH_MIN = -400;
+
+export const RATING_HOUSE_DOWN = -80;
+export const RATING_TREE_DOWN = -18;
+
+export const AD_CAMPAIGN_COST = 30_000;
+export const FUND_BUILDINGS_COST = 60_000;
+
+export function ratingLabel(r: number) {
+  if (r < -400) return 'Péssima';
+  if (r < -200) return 'Muito ruim';
+  if (r < 0) return 'Ruim';
+  if (r < 200) return 'Regular';
+  if (r < 400) return 'Boa';
+  if (r < 600) return 'Muito boa';
+  if (r < 800) return 'Excelente';
+  return 'Excepcional';
+}
+
+/** Estado extra de cada cidade (fica no próprio objeto Town). */
+export interface TownState {
+  rating: number;
+  /** dias até a próxima tentativa de crescer */
+  growIn: number;
+  /** dias restantes de "financiar construções" */
+  funded: number;
+  /** estações da companhia atendidas recentemente */
+  served: number;
+  /** construções feitas pela cidade */
+  built: number;
+  /** raio inicial (o atual cresce com a cidade) */
+  baseRadius: number;
+}
+
+export type TownX = Town & TownState;
+
+export function initTown(t: Town): TownX {
+  const x = t as TownX;
+  x.rating ??= RATING_START;
+  x.growIn ??= 20;
+  x.funded ??= 0;
+  x.served ??= 0;
+  x.built ??= 0;
+  x.baseRadius ??= t.radius;
+  return x;
+}
+
+/** Cidade dona da área deste tile (dentro do raio + 2), ou undefined. */
+export function townZone(w: World, x: number, y: number): TownX | undefined {
+  const t = w.nearestTown(x, y);
+  if (!t || Math.hypot(t.x - x, t.y - y) > t.radius + 2) return undefined;
+  return initTown(t);
+}
+
+export function adjustRating(t: TownX, delta: number) {
+  t.rating = Math.max(RATING_MIN, Math.min(RATING_MAX, Math.round(t.rating + delta)));
+}
+
+/** Intervalo de crescimento (dias) conforme o atendimento. */
+export function growthInterval(t: TownX) {
+  let days = t.served > 0 ? 24 / (1 + t.served * 0.8) : 90;
+  // financiar construções: obras quase sem parar
+  if (t.funded > 0) days = Math.min(days / 4, 5);
+  return Math.max(2.5, days);
+}
+
+function isTownRoad(w: World, i: number, t: Town) {
+  return w.road[i] !== 0 && w.townAt[i] === t.id;
+}
+
+/** Terreno livre para a cidade construir. */
+function buildable(w: World, x: number, y: number) {
+  if (!w.inside(x, y)) return false;
+  const i = w.idx(x, y);
+  const tr = w.terrain[i];
+  return (tr === Terrain.Grass || tr === Terrain.Rough) && (w.obj[i] === Obj.None || w.obj[i] === Obj.Trees) && !w.road[i] && !w.track[i] && w.bridgeAt[i] < 0;
+}
+
+function placeHouse(w: World, t: TownX, x: number, y: number, rng: Rng): number {
+  const i = w.idx(x, y);
+  const d = Math.hypot(x - t.x, y - t.y);
+  const r = d / Math.max(4, t.radius);
+  // cidades grandes ficam mais densas no centro
+  const big = t.population > 1500 ? 0.15 : 0;
+  const dens = r < 0.3 + big ? 2 : r < 0.65 + big ? 1 : 0;
+  let def = rng.pick(housesForDensity(dens));
+  if (dens >= 1 && rng.chance(0.04)) def = HOUSES[PARK_ID];
+  if (!w.isFlat(x, y)) w.foundation[i] = 1;
+  w.obj[i] = Obj.House;
+  w.objData[i] = def.id;
+  w.townAt[i] = t.id;
+  w.terrain[i] = dens === 2 ? Terrain.Paved : Terrain.Grass;
+  w.touch(x, y);
+  return def.pop;
+}
+
+/** Prolonga uma rua da cidade de (x, y) pela borda e, se der. */
+function extendRoad(w: World, t: TownX, x: number, y: number, e: number): boolean {
+  const nx = x + EDGE_DX[e];
+  const ny = y + EDGE_DY[e];
+  if (!buildable(w, nx, ny)) return false;
+  if (Math.hypot(nx - t.x, ny - t.y) > t.radius + 5) return false;
+  // rampas só em linha reta: as duas bordas do novo trecho precisam estar niveladas
+  if (w.edgeLevel(x, y, e) < 0 || w.edgeLevel(nx, ny, opposite(e)) < 0 || w.edgeLevel(nx, ny, e) < 0) return false;
+  const i = w.idx(x, y);
+  const ni = w.idx(nx, ny);
+  if (w.obj[ni] === Obj.Trees) w.obj[ni] = Obj.None;
+  w.road[i] |= 1 << e;
+  w.road[ni] |= 1 << opposite(e);
+  w.roadTown[ni] = 1;
+  w.roadOwner[ni] = 0;
+  w.townAt[ni] = t.id;
+  w.touch(x, y);
+  w.touch(nx, ny);
+  return true;
+}
+
+/** Troca uma casa pequena perto do centro por uma mais densa. */
+function upgradeHouse(w: World, t: TownX, rng: Rng): number {
+  for (let k = 0; k < 12; k++) {
+    const x = t.x + rng.int(-Math.ceil(t.radius * 0.6), Math.ceil(t.radius * 0.6));
+    const y = t.y + rng.int(-Math.ceil(t.radius * 0.6), Math.ceil(t.radius * 0.6));
+    if (!w.inside(x, y)) continue;
+    const i = w.idx(x, y);
+    if (w.obj[i] !== Obj.House || w.townAt[i] !== t.id) continue;
+    const old = HOUSES[w.objData[i]];
+    if (!old || old.id === CHURCH_ID || old.id === PARK_ID || old.density >= 2) continue;
+    const def = rng.pick(housesForDensity(old.density + 1));
+    if (def.pop <= old.pop) continue;
+    w.objData[i] = def.id;
+    if (def.density === 2) w.terrain[i] = Terrain.Paved;
+    w.touch(x, y);
+    return def.pop - old.pop;
+  }
+  return 0;
+}
+
+/** Uma tentativa de crescimento. Retorna a população acrescentada (0 = nada construído). */
+export function growTown(w: World, t: TownX, rng: Rng): number {
+  // ruas da cidade
+  const roads: number[] = [];
+  const R = Math.ceil(t.radius + 4);
+  for (let y = t.y - R; y <= t.y + R; y++) {
+    for (let x = t.x - R; x <= t.x + R; x++) {
+      if (!w.inside(x, y)) continue;
+      const i = w.idx(x, y);
+      if (isTownRoad(w, i, t)) roads.push(i);
+    }
+  }
+  if (!roads.length) return 0;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const i = rng.pick(roads);
+    const x = i % w.size;
+    const y = (i / w.size) | 0;
+    const mask = w.road[i];
+    const order = [0, 1, 2, 3].sort(() => rng.float(-1, 1));
+    // 1) casa num terreno livre ao lado da rua
+    if (rng.chance(0.7)) {
+      for (const e of order) {
+        const nx = x + EDGE_DX[e];
+        const ny = y + EDGE_DY[e];
+        if (mask & (1 << e) || !buildable(w, nx, ny)) continue;
+        if (Math.hypot(nx - t.x, ny - t.y) > t.radius + 2.5) continue;
+        return placeHouse(w, t, nx, ny, rng);
+      }
+    }
+    // 2) prolonga uma ponta de rua, ou abre uma travessa a cada 4 tiles (traçado em grade)
+    const arms = order.filter((e) => mask & (1 << e));
+    if (arms.length === 1) {
+      const e = opposite(arms[0]);
+      if (extendRoad(w, t, x, y, e)) return 0.001;
+    } else {
+      const dx = x - t.x;
+      const dy = y - t.y;
+      const grid = ((dx % 4) + 4) % 4 === 0 || ((dy % 4) + 4) % 4 === 0;
+      if (grid) {
+        for (const e of order) {
+          if (mask & (1 << e)) continue;
+          if (extendRoad(w, t, x, y, e)) return 0.001;
+        }
+      }
+    }
+  }
+  // 3) sem espaço: adensa o centro
+  return upgradeHouse(w, t, rng);
+}
+
+/** Recalcula o raio da cidade pelas casas mais distantes. */
+export function updateRadius(w: World, t: TownX) {
+  let far = t.baseRadius;
+  const R = Math.ceil(t.radius + 6);
+  for (let y = t.y - R; y <= t.y + R; y++) {
+    for (let x = t.x - R; x <= t.x + R; x++) {
+      if (!w.inside(x, y)) continue;
+      const i = w.idx(x, y);
+      if (w.obj[i] === Obj.House && w.townAt[i] === t.id) far = Math.max(far, Math.hypot(x - t.x, y - t.y));
+    }
+  }
+  t.radius = Math.min(24, Math.max(t.baseRadius, Math.round(far)));
+}
+
+/** População recontada (depois de construir/demolir). */
+export function recountPopulation(w: World, t: Town) {
+  let pop = 0;
+  const R = Math.ceil(t.radius + 6);
+  for (let y = t.y - R; y <= t.y + R; y++) {
+    for (let x = t.x - R; x <= t.x + R; x++) {
+      if (!w.inside(x, y)) continue;
+      const i = w.idx(x, y);
+      if (w.obj[i] === Obj.House && w.townAt[i] === t.id) pop += HOUSES[w.objData[i]]?.pop ?? 0;
+    }
+  }
+  t.population = pop;
+}

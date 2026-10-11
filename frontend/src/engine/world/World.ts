@@ -1,0 +1,288 @@
+import {
+  EDGE_DX,
+  EDGE_DY,
+  Obj,
+  opposite,
+  Terrain,
+  type Bridge,
+  type Depot,
+  type Industry,
+  type RailDepot,
+  type Station,
+  type Town,
+  type Tunnel,
+  type Waypoint,
+} from './types';
+
+/** Pixels de tela por nível de altura (como o OpenTTD: 8 px num tile de 64x32). */
+export const HEIGHT_PX = 8;
+
+/**
+ * Estado do mapa em arrays tipados (um valor por tile), como o OpenTTD faz.
+ * Nada aqui sabe de renderização.
+ */
+export class World {
+  readonly size: number;
+  readonly seed: number;
+  readonly terrain: Uint8Array;
+  readonly variant: Uint8Array;
+  /** bits de peças de trilho (ver rail/track.ts) */
+  readonly track: Uint8Array;
+  /** sinais: 2 bits por peça de trilho (0 nenhum, 1 duas vias, 2 mão única e0→e1, 3 mão única e1→e0) */
+  readonly signal: Uint16Array;
+  /** tipo do sinal: 3 bits por peça (0 bloco, 1 entrada, 2 saída, 3 combo, 4 caminho/PBS) */
+  readonly signalType: Uint32Array;
+  /** reservas de caminho dos sinais PBS: chave do trecho (tile, peça, camada) → id do trem */
+  readonly reservations = new Map<number, number>();
+  /** bits das bordas conectadas por estrada */
+  readonly road: Uint8Array;
+  /** 1 = rua de cidade (com calçada) */
+  readonly roadTown: Uint8Array;
+  /** 1 = estrada construída pela companhia (pode ser demolida) */
+  readonly roadOwner: Uint8Array;
+  readonly obj: Uint8Array;
+  readonly objData: Uint16Array;
+  readonly fieldId: Uint16Array;
+  /** tipo de plantação (bits 0-2) + orientação (bit 3) */
+  readonly crop: Uint8Array;
+  readonly station: Int16Array;
+  readonly industryAt: Int16Array;
+  readonly townAt: Int16Array;
+  /**
+   * Altura de cada CANTO de tile, grade (size+1) x (size+1). Tile (x, y) tem cantos
+   * N=(x,y), E=(x+1,y), S=(x+1,y+1), W=(x,y+1). Cantos vizinhos (inclusive diagonais)
+   * diferem no máximo 1 nível, então cada tile tem cantos em {base, base+1}.
+   */
+  readonly heights: Uint8Array;
+  /** túnel que passa por baixo do tile (-1 nenhum) */
+  readonly tunnelAt: Int16Array;
+  /** ponte que passa por cima do tile (-1 nenhuma) */
+  readonly bridgeAt: Int16Array;
+  /** fundação: 1 = tile nivelado no alto da encosta (para construir em terreno inclinado) */
+  readonly foundation: Uint8Array;
+  maxHeight = 0;
+
+  towns: Town[] = [];
+  tunnels: Tunnel[] = [];
+  bridges: Bridge[] = [];
+  stations: Station[] = [];
+  industries: Industry[] = [];
+  depots: Depot[] = [];
+  railDepots: RailDepot[] = [];
+  waypoints: Waypoint[] = [];
+
+  waypointAt(x: number, y: number): Waypoint | undefined {
+    if (!this.inside(x, y)) return undefined;
+    const i = this.idx(x, y);
+    if (this.obj[i] !== Obj.Waypoint) return undefined;
+    const p = this.waypoints[this.objData[i]];
+    return p && !p.removed ? p : undefined;
+  }
+
+  /** Depósito ferroviário neste tile (ou undefined). */
+  railDepotAt(x: number, y: number): RailDepot | undefined {
+    if (!this.inside(x, y)) return undefined;
+    const i = this.idx(x, y);
+    if (this.obj[i] !== Obj.RailDepot) return undefined;
+    const d = this.railDepots[this.objData[i]];
+    return d && !d.removed ? d : undefined;
+  }
+  /** tiles que têm algum sinal (para iterar rápido) */
+  readonly signalTiles = new Set<number>();
+  /** passagens de nível fechadas neste instante (trem chegando ou passando) — atualizado pelo Game */
+  closedCrossings = new Set<number>();
+  money = 750_000;
+
+  private listeners = new Set<(x: number, y: number) => void>();
+
+  constructor(size: number, seed: number) {
+    this.size = size;
+    this.seed = seed;
+    const n = size * size;
+    this.terrain = new Uint8Array(n);
+    this.variant = new Uint8Array(n);
+    this.track = new Uint8Array(n);
+    this.signal = new Uint16Array(n);
+    this.signalType = new Uint32Array(n);
+    this.road = new Uint8Array(n);
+    this.roadTown = new Uint8Array(n);
+    this.roadOwner = new Uint8Array(n);
+    this.obj = new Uint8Array(n);
+    this.objData = new Uint16Array(n);
+    this.fieldId = new Uint16Array(n);
+    this.crop = new Uint8Array(n);
+    this.station = new Int16Array(n).fill(-1);
+    this.industryAt = new Int16Array(n).fill(-1);
+    this.townAt = new Int16Array(n).fill(-1);
+    this.heights = new Uint8Array((size + 1) * (size + 1));
+    this.tunnelAt = new Int16Array(n).fill(-1);
+    this.bridgeAt = new Int16Array(n).fill(-1);
+    this.foundation = new Uint8Array(n);
+  }
+
+  // ------------------------------------------------------------ relevo
+
+  corner(cx: number, cy: number) {
+    const s = this.size;
+    cx = cx < 0 ? 0 : cx > s ? s : cx;
+    cy = cy < 0 ? 0 : cy > s ? s : cy;
+    return this.heights[cy * (s + 1) + cx];
+  }
+
+  /** Alturas reais do terreno nos cantos [N, E, S, W] (sem fundação). */
+  terrainCorners(x: number, y: number): [number, number, number, number] {
+    return [this.corner(x, y), this.corner(x + 1, y), this.corner(x + 1, y + 1), this.corner(x, y + 1)];
+  }
+
+  /**
+   * Alturas da superfície onde se constrói e se anda [N, E, S, W]. Com fundação, o tile fica plano
+   * no nível do canto mais alto (como no OpenTTD).
+   */
+  tileCorners(x: number, y: number): [number, number, number, number] {
+    const c = this.terrainCorners(x, y);
+    if (this.inside(x, y) && this.foundation[this.idx(x, y)]) {
+      const m = Math.max(c[0], c[1], c[2], c[3]);
+      return [m, m, m, m];
+    }
+    return c;
+  }
+
+  /** As bordas dadas já estão no nível mais alto do terreno do tile? (dá para pôr fundação sem quebrar a ligação) */
+  edgesAtTop(x: number, y: number, edges: readonly number[]) {
+    const c = this.terrainCorners(x, y);
+    const top = Math.max(c[0], c[1], c[2], c[3]);
+    for (const e of edges) if (c[e] !== top || c[(e + 1) & 3] !== top) return false;
+    return true;
+  }
+
+  tileBase(x: number, y: number) {
+    const c = this.tileCorners(x, y);
+    return Math.min(c[0], c[1], c[2], c[3]);
+  }
+
+  /** Bits dos cantos acima da base: 1=N, 2=E, 4=S, 8=W. 0 = plano. */
+  slopeMask(x: number, y: number) {
+    const c = this.tileCorners(x, y);
+    const b = Math.min(c[0], c[1], c[2], c[3]);
+    return (c[0] > b ? 1 : 0) | (c[1] > b ? 2 : 0) | (c[2] > b ? 4 : 0) | (c[3] > b ? 8 : 0);
+  }
+
+  isFlat(x: number, y: number) {
+    return this.slopeMask(x, y) === 0;
+  }
+
+  /** Altura da borda e se ela estiver nivelada (dois cantos iguais); -1 se inclinada. */
+  edgeLevel(x: number, y: number, e: number) {
+    const c = this.tileCorners(x, y);
+    const a = c[e];
+    const b = c[(e + 1) & 3];
+    return a === b ? a : -1;
+  }
+
+  /**
+   * Altura do terreno (em níveis, fracionária) num ponto do mapa. O tile é dividido em dois
+   * triângulos planos — a mesma divisão usada para desenhar o chão inclinado.
+   */
+  surfaceZ(fx: number, fy: number) {
+    const s = this.size;
+    let x = Math.floor(fx);
+    let y = Math.floor(fy);
+    x = x < 0 ? 0 : x >= s ? s - 1 : x;
+    y = y < 0 ? 0 : y >= s ? s - 1 : y;
+    const u = Math.min(1, Math.max(0, fx - x));
+    const v = Math.min(1, Math.max(0, fy - y));
+    const [hN, hE, hS, hW] = this.tileCorners(x, y);
+    if (hN === hS) {
+      return u >= v ? hN + (hE - hN) * u + (hS - hE) * v : hN + (hS - hW) * u + (hW - hN) * v;
+    }
+    return u + v <= 1 ? hN + (hE - hN) * u + (hW - hN) * v : hE + hW - hS + (hS - hW) * u + (hS - hE) * v;
+  }
+
+  idx(x: number, y: number) {
+    return y * this.size + x;
+  }
+
+  inside(x: number, y: number) {
+    return x >= 0 && y >= 0 && x < this.size && y < this.size;
+  }
+
+  isWater(x: number, y: number) {
+    return this.inside(x, y) && this.terrain[this.idx(x, y)] === Terrain.Water;
+  }
+
+  isRoad(x: number, y: number) {
+    return this.inside(x, y) && this.road[this.idx(x, y)] !== 0;
+  }
+
+  /**
+   * Existe ligação por estrada saindo do tile (x, y) pela borda e?
+   * As duas pontas precisam ter o "braço" de estrada. Garagens só entram se `depots` for true.
+   */
+  roadLink(x: number, y: number, e: number, depots = false) {
+    if (!this.inside(x, y) || !(this.road[this.idx(x, y)] & (1 << e))) return false;
+    const nx = x + EDGE_DX[e];
+    const ny = y + EDGE_DY[e];
+    if (!this.inside(nx, ny)) return false;
+    const ni = this.idx(nx, ny);
+    if (!(this.road[ni] & (1 << opposite(e)))) return false;
+    return depots || this.obj[ni] !== Obj.Depot;
+  }
+
+  signalAt(i: number, piece: number) {
+    return (this.signal[i] >> (piece * 2)) & 3;
+  }
+
+  signalTypeAt(i: number, piece: number) {
+    return (this.signalType[i] >>> (piece * 3)) & 7;
+  }
+
+  setSignal(x: number, y: number, piece: number, mode: number, type?: number) {
+    const i = this.idx(x, y);
+    this.signal[i] = (this.signal[i] & ~(3 << (piece * 2))) | ((mode & 3) << (piece * 2));
+    if (type !== undefined || !mode) {
+      const t = mode ? (type ?? 0) : 0;
+      this.signalType[i] = ((this.signalType[i] & ~(7 << (piece * 3))) | ((t & 7) << (piece * 3))) >>> 0;
+    }
+    if (this.signal[i]) this.signalTiles.add(i);
+    else this.signalTiles.delete(i);
+  }
+
+  clearSignals(i: number) {
+    this.signal[i] = 0;
+    this.signalType[i] = 0;
+    this.signalTiles.delete(i);
+  }
+
+  isFree(x: number, y: number) {
+    if (!this.inside(x, y)) return false;
+    const i = this.idx(x, y);
+    return (
+      this.terrain[i] !== Terrain.Water &&
+      (this.obj[i] === Obj.None || this.obj[i] === Obj.Trees) &&
+      this.road[i] === 0 &&
+      this.track[i] === 0
+    );
+  }
+
+  nearestTown(x: number, y: number): Town | undefined {
+    let best: Town | undefined;
+    let bd = Infinity;
+    for (const t of this.towns) {
+      const d = (t.x - x) ** 2 + (t.y - y) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  onTileChange(fn: (x: number, y: number) => void) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  touch(x: number, y: number) {
+    for (const fn of this.listeners) fn(x, y);
+  }
+}

@@ -1,0 +1,26 @@
+export const TOWN_NAMES = [
+  'Vale Verde',
+  'Monte Alto',
+  'Porto Novo',
+  'Santa Clara',
+  'Pedra Branca',
+  'Rio Claro',
+  'Campo Belo',
+  'Vila Rica',
+  'Lagoa Azul',
+  'Serra Dourada',
+  'Boa Vista',
+  'Águas Claras',
+  'Ponte Alta',
+  'Três Pinheiros',
+  'São Bento',
+  'Ribeirão Fundo',
+  'Bom Jardim',
+  'Cachoeira Grande',
+  'Primavera',
+  'Alvorada',
+  'Morro Grande',
+  'Pinhal',
+];
+
+export const STATION_SUFFIX = ['', ' Norte', ' Sul', ' Leste', ' Oeste', ' Central', ' Parque'];

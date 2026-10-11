@@ -1,0 +1,108 @@
+# Projeto: clone de OpenTTD no navegador
+
+> Instruções para agentes de código (Codex, Claude Code, Gemini...). Este é o arquivo canônico;
+> `CLAUDE.md` e `GEMINI.md` apenas importam este (`@AGENTS.md`). Edite só aqui e mantenha-o atualizado
+> quando a arquitetura ou as convenções mudarem.
+
+- `frontend/` — **o projeto ativo**: React 18 + PixiJS 8 (WebGL) + TypeScript + Vite + zustand. Protótipo para validar visual/engine.
+- `client/` — tentativa antiga com Phaser (removida).
+- Usuário escreve em português (pt-BR); textos de UI, comentários e respostas em pt-BR. Ele valoriza acabamento visual ("capriche").
+
+Rodar: `cd frontend && npm run dev` (porta **5180**). `npm run build` faz typecheck (`tsc --noEmit`) + build. `?seed=123` na URL repete um mapa.
+
+## Arquitetura (`frontend/src`)
+
+```
+engine/
+  core/       constants (tile 64x32, tileToWorld/worldToTile), rng, noise (Perlin/fbm), color
+  world/      World (arrays tipados por tile + alturas por canto), generate (mapa procedural), construction
+              (regras + custos, túnel/ponte, fundações, estações/junção, pontos de passagem), terrain (regra de 1 nível),
+              terraform (subir/baixar/nivelar), towns (crescimento + avaliação da prefeitura), pathfind, houses, names, types
+  rail/       track.ts — 6 peças, Seg (com camada), railDragPath; graph.ts — nextSegs/prevSegs/trackZ (inclui túnel/ponte/depósito);
+              route.ts — findRoute (Dijkstra só para frente, predicado de destino, bloqueio e custo extra opcionais)
+  sim/        Train (física, curvas, colisões), catalog (locomotivas/vagões/composições prontas), orders (ordens,
+              condicionais, horário), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
+              ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção)
+  economy/    cargo.ts (tipos de carga, pagamento, Hold), Economy.ts (produção, captação, avaliação, carga/descarga)
+  gfx/        sprites procedurais pintados em canvas 2x → atlas único (atlas.ts, buildSprites.ts);
+              slopes.ts gera as versões inclinadas sob demanda (deformação afim + sombreamento) em páginas extras
+  render/     Renderer (cena Pixi), tileVisuals (tile → chaves de sprite), minimap
+  assets/     manifest.ts — ponto de troca de sprites procedurais por PNG (spritesheet 8 direções × N quadros)
+  Game.ts     orquestra loop, input, ferramentas, preview/commit, ponte com a UI. Singleton `game`.
+ui/           componentes React (TopBar, Toolbar, TrainsPanel=Veículos, RailDepotPanel (montar trens), OrdersPanel, TownPanel, ...)
+store.ts      estado engine↔React (zustand). Engine escreve via useGame.setState; UI chama métodos de `game`.
+```
+
+A simulação nunca sabe de imagens: expõe posição em coordenadas de tile + direção 0–7; o renderer pede sprites por chave (`veh.steam.3`, `house.12`, `rail.<bits>`, `road.t.<mask>`, `signal.<tipo>.<red|green>`, `found.<mask>`...). `game.spriteURL(key)` recorta um sprite do atlas para usar na UI (veículos na janela do depósito). Toda chave nova precisa ser pintada em `buildSprites.ts`, senão aparece o sprite magenta `fx.missing`.
+
+## Convenções que não são óbvias
+
+- **Coordenadas**: tile (x, y); tela isométrica com `sx=(x-y)*32, sy=(x+y)*16`. Dentro do tile, (u, v) ∈ [0,1].
+- **Bordas** `NE=0 (y-1), SE=1 (x+1), SW=2 (y+1), NW=3 (x-1)`; mover "pela borda e" = mover na direção e. `opposite(e)=(e+2)&3`.
+- **Peças de trilho** (bits em `world.track`): X(NW–SE), Y(NE–SW), UPPER(NE–NW), LOWER(SE–SW), LEFT(SW–NW), RIGHT(NE–SE). `PIECE_EDGES[p]=[e0,e1]`.
+- **Estrada**: `world.road` = máscara de bordas. Ligação válida só se **as duas pontas** têm o braço → use `world.roadLink(x,y,e)` (também exclui garagens).
+- **Sinais**: `world.signal` 2 bits por peça: 0 nenhum, 1 duas vias, 2 mão única e0→e1, 3 mão única e1→e0; `world.signalType` 3 bits por peça: 0 bloco, 1 entrada, 2 saída, 3 combo, 4 caminho (PBS). Manter `world.signalTiles` via `setSignal/clearSignals`.
+- **Direção de veículo 0–7**: 0=↘ (+x), 1=↓, 2=↙ (+y), 3=←, 4=↖, 5=↑, 6=↗, 7=→.
+- **objData** depende do `obj`: casa → id em HOUSES; árvores → `count | group<<3`; indústria → índice em INDUSTRY_TILE_KEYS; estação → eixo; RoadStop → `kind(0 ônibus,1 carga) | axis<<1`; Depot → id em `world.depots`; RailDepot/Waypoint/Tunnel/BridgeHead → id na lista respectiva.
+- `world.stations` guarda estações de trem **e** pontos rodoviários. Uma estação pode misturar plataformas e pontos (junção encostada ou Ctrl+clique, `STATION_SPREAD` 12): o tipo de cada parte vem do **tile** (`Obj.Station` / `Obj.RoadStop`), não de `st.kind` (que é só o tipo "principal"). Ids estáveis: remover marca `removed`.
+- Toda mudança de tile chama `world.touch(x,y)` → Game marca dirty → `renderer.refreshTile` (refaz o tile e vizinhos).
+- Preços em `construction.ts` (`COST`). Moeda R$.
+
+## Relevo (modelo do OpenTTD)
+- `world.heights`: altura por **canto**, grade (N+1)², `HEIGHT_PX = 8` px por nível. Cantos vizinhos (inclusive diagonal) diferem ≤ 1 → cada tile tem cantos em {base, base+1}. `slopeMask` bits 1=N 2=E 4=S 8=W. Mar/rio/lagos sempre nível 0.
+- Tile desenhado como 2 triângulos planos: diagonal N–S se hN === hS, senão E–W. `World.surfaceZ` usa a **mesma** divisão (vale para veículos, árvores, overlay, picking). Mudou um, mude o outro (`gfx/slopes.ts`).
+- **Fundações** (`world.foundation`): tile inclinado nivelado no canto mais alto. `tileCorners` = superfície (com fundação: tudo no alto) — use para construir/andar/desenhar; `terrainCorners` = terreno real (desenho dos muros `found.<mask>`, terraplanagem). Só dá fundação se as bordas usadas já estão no alto (`edgesAtTop`), para não quebrar a ligação com o vizinho. Estações, depósitos, garagens, casas, trilhos e estradas usam fundação automaticamente; pontos de ônibus não. Demolir deixa o tile sem fundação.
+- **Regra única para trilho e estrada**: cada borda por onde a peça/braço sai precisa estar nivelada (`edgeLevel >= 0`, na superfície). Isso dá rampas retas e curvas só onde o terreno permite.
+- **Terraplanagem** (`terraform.ts`): `planHeights` aplica as alturas pedidas e ajusta os vizinhos em cascata (regra de 1 nível); recusa tiles com construção, água, fundação, sob ponte ou sobre túnel. Ferramenta `T`: clique = canto mais próximo, arrasto = área; "nivelar" usa a altura do canto inicial.
+- Picking (`Renderer.screenToTile`) anda pelo raio de visão de cima para baixo — não use `worldToTile` direto para o mouse.
+- **Ponte rodoviária**: `Bridge.kind = 'road'`; cabeceiras com estrada no eixo. Veículos atravessam via `roadBridgeInward`/`roadNeighbor` (as buscas de rota também) e andam em `onBridge` nos tiles do meio; altura por `RoadVehicle.zAt`.
+- **Túnel/ponte ferroviários**: `Obj.Tunnel`/`Obj.BridgeHead` nas pontas (objData = id), `world.tunnelAt`/`bridgeAt` nos tiles do meio. Túnel: entre duas rampas opostas na mesma base, terreno do meio ≥ base+1. Ponte: cabeceiras planas na mesma base, tabuleiro em base+1, meio com altura ≤ base. Trens percorrem o meio em trechos virtuais `layer` 1 (túnel, invisível) / 2 (ponte); a borda "para dentro" vem de `structureInward`. Ocupação/blocos usam chave (tile, peça, camada).
+
+## Carga (economy/)
+- Cargas: pax, mail, coal, grain, goods (`CARGO`). Cadeias: mina→usina (carvão), fazenda→fábrica (grãos), fábrica produz mercadorias com o que recebe; casas geram passageiros/correio; cidades aceitam pax (≥30 moradores na captação), mail (≥60), goods (≥120).
+- Estação: `st.cargo[c]` = espera, `rating` 0..255, `enabled` (só recebe carga depois que um veículo daquela carga passou — `Economy.visit`). `st.catch` = captação (raio 4 trem, 3 pontos), recalculada a cada 5 dias ou via `eco.invalidate`.
+- Produção a cada 3 dias; indústria distribui entre estações que a captam, proporcional à avaliação. Pagamento = qtd × taxa × distância (entre estação de origem e destino) × fator de tempo (fórmula do OpenTTD).
+- Veículo = lista de `Hold` (um por vagão). Na parada: `eco.unload` (só o que a estação aceita; o resto fica a bordo), depois carrega aos poucos (`eco.load`, que também mantém a visita "viva"). Trem com `fullLoad` espera encher se a estação `supplies` aquela carga. Coal/grain têm sprite vazio (`wagon_coal_e`, `wagon_grain_e`).
+- `Game.eco` é tickado com `dayAcc`; linhas de demonstração já começam com carga habilitada e um pouco esperando.
+
+## Trem (sim/Train.ts)
+`segs` = trechos ocupados (fim → frente), `head` = distância da cabeça desde o início de `segs[0]`, `ahead` = trechos planejados (lookahead ~4.5 tiles). Para em fim de plataforma, em sinal vermelho (antes da peça do sinal) e inverte em fim de linha. Após qualquer construção ou mudança de ordens, `t.replan(world)` (mantém o trecho já reservado por PBS).
+
+**Composição** (`sim/catalog.ts`): `t.consist: Car[]` da frente para trás; cada `Car` = modelo (`CAR_SPECS`: 5 locomotivas, 3 vagões), carga, `hold`, `flip` (desenhado de costas), compra/preço (revenda deprecia). Vagões reformáveis (`refitCar`, ex.: passageiros↔correio). Depois de mexer: `refreshConsist()` (recalcula holds, potência, peso vazio, velocidade máx.) e `fitInDepot`. Só se mexe com o trem **parado dentro do depósito**. **Trens só nascem no depósito** (como no OpenTTD): `trainInDepot`; `TRAIN_PRESETS` = composições prontas. Inverter numa estação vira a composição (locomotiva passa a empurrar); saindo do depósito ela sai na frente.
+**Física**: força = potência·K/velocidade − atrito − rampa (soma do peso de cada veículo × inclinação sob ele); nunca para de vez numa subida (rasteja). **Curvas**: limite pela mudança de rumo entre trechos (45° suave, dois 45° seguidos = 90° fechado, 90° de uma vez é o pior); diagonal longa é reta. **Colisões**: `findCollisions` (centros dos veículos a < 0,36 na mesma camada) → `state 'crashed'`, destroços somem em `CRASH_TIME`. Sem sinais, trens na mesma linha batem (intencional). Passagens de nível: `closedCrossings` (trem a ≤ 2,5 tiles) fecham a cancela; veículo parado nela quando o trem chega é destruído.
+
+**Sinais**: `signalRed` (bloco ocupado — inclui reservas PBS de outros —; entrada/combo também vermelho se todas as saídas do bloco estão vermelhas). Rotas penalizam sinais vermelhos e são recalculadas ao passar por uma entrada (escolhe plataforma livre). **PBS** (`pbs.ts`): ao planejar um sinal de caminho o trem reserva (`w.reservations` chave (tile,peça,camada) → id) um caminho livre até o próximo sinal virado para ele, o fim da plataforma de destino (que precisa estar livre inteira), o portão do depósito ou fim de linha; peças que se cruzam no mesmo tile conflitam (`overlapKeys`; diagonais paralelas não). Sem caminho: `t.pbsWait` (espera, tenta de novo a cada 0,4 s). Reservas são liberadas quando a cauda passa, ao inverter, vender ou bater.
+
+**Ordens** (`sim/orders.ts`; `t.orders: Order[]`, `t.cur`): `{ kind: station|depot|waypoint|jump, target, load, unload, via?, wait?, travel?, cond?, cmp?, value? }`, percorridas em ciclo. Avançar sempre com `nextOrder` (resolve condicionais `jump`: target = índice da ordem; variáveis carga %, confiabilidade, revisão vencida, sempre). "via" e ponto de passagem: passa sem parar e avança quando a frente chega (`passWaypoint`). **Compartilhadas** = o mesmo array em vários veículos (`Game.sharers` ajusta `cur` de todos). **Horário**: `ttArrive/ttCanDepart/ttDepart` (espera mínima, atraso `lateness`; adiantado espera na estação; `autofill` grava os tempos reais). Com ordens o trem é "non-stop": só para na estação da ordem atual (`isStopSeg`) e usa `leftStation` para não parar de novo na plataforma de onde acabou de sair. Ordem de depósito: `{ kind: 'depot', target: depotId }` (`kind: 'station'` nas demais; o campo é `target`). Nas bifurcações `plan()` segue `t.route` (de `findRoute`, com predicado `goalTest(w, goal)`); se não houver caminho, `t.lost = true` e escolhe ao acaso. Ao sair da estação, `shouldReverseForRoute` inverte o trem se o destino só é alcançável pelo outro lado. "Descarregar tudo" deixa a carga não aceita na estação (transferência, sem pagamento). Sem ordens: comportamento antigo (para em toda estação, bifurcação aleatória, `fullLoad` opcional). Linhas de demonstração já nascem com ordens. UI: `OrdersPanel` (adicionar estação clicando no mapa = `setOrderPick`), botão "Inverter" = `reverseTrain`.
+
+**Depósito ferroviário** (`Obj.RailDepot`, objData = id em `world.railDepots`, `dir` = borda do portão, trilho = peça do eixo). Por dentro o trem anda em trechos virtuais `layer` 3 (`LAYER_DEPOT`, invisíveis, `depotChain`). `nextSegs(w, s, depotTarget)` só deixa entrar pelo portão o trem cujo destino é aquele depósito; pelo fundo nunca. Trem comprado (`trainInDepot`) nasce `stopped` dentro. **Manutenção**: `Train.daily` (1×/dia) desgasta `reliability` 0,2%/dia; abaixo de 85 pode quebrar (`state 'broken'`); vencido `serviceInterval` (150 d) procura o depósito alcançável mais próximo (`serviceDepot`). Em `enterDepot` vira `state 'service'`, zera desgaste, cobra `COST.service` e depois inverte para sair. Eventos vão por `t.notices` → `Game.drainNotices` (toast/fumaça/cobrança). O gerador põe um depósito atrás de cada estação das linhas de demonstração (`depotFits`).
+
+**Ônibus/caminhões**: `CompanyVehicle` (ordens: station/depot(garagem)/jump, via, horário; vazio = rota automática). Confiabilidade/quebras/revisão iguais aos trens, na garagem (`reachableDepots`, entra no tile da garagem só quando é o destino — `linkTo`). `RoadVehicle.drive`: velocidade com aceleração, fila atrás do veículo da mesma faixa (`Game.trafficIndex` por tile/camada), ultrapassagem em reta sem cruzamentos e sem contramão por 3 tiles (`laneShift`), espera na cancela, depois de 9 s travado passa "por cima" (anti-impasse). A API de ordens do `Game` é genérica por chave de veículo: `"t<id>"` trem, `"r<id>"` rodoviário.
+
+**Pontos de passagem** (`Obj.Waypoint`, `world.waypoints`): trilho reto, modo da ferramenta Estação. **Estações**: arrastar retângulo = várias plataformas lado a lado (uma estação).
+
+## Cidades (world/towns.ts)
+`Town` ganha `rating` (−1000..1000, começa 500), `growIn`, `funded`, `served`, `built`, `baseRadius` (`initTown`). `Game.tickTowns` (1×/dia): conta estações atendidas (veículo nos últimos 20 dias) no mês; a cada `growthInterval` dias `growTown` constrói casa ao lado de rua (fundação se precisar), prolonga ponta de rua / abre travessa em grade de 4, ou adensa o centro. Avaliação: +12/estação atendida por mês (sem estações volta devagar a 500), −80 por casa demolida, −18 por tile de árvores derrubado na área (`townZone`). Abaixo de −200 a prefeitura recusa estações; abaixo de −400, demolir casas. Ações: campanha publicitária e financiar construções (`TownPanel`; clique numa casa/rua da cidade).
+
+## Armadilhas já encontradas (não repetir)
+- **Chão em duas camadas por chunk** (terreno base, depois estrada/trilho/costa) + sprites de chão com 1px de sobra. Misturar na mesma camada gera linhas verdes entre tiles de rua.
+- **Underlay** de losangos com a cor média do terreno por baixo de cada chunk esconde frestas no zoom afastado (mipmaps).
+- Zoom suave: calcule o ponto sob o cursor a partir de `cam`, não de `renderer.screenToWorld` (transform do frame anterior puxava a câmera de volta).
+- CSS: classes genéricas colidem (`.info` do painel × etiqueta do cursor). Use prefixos (`tag-info`).
+- `CompanyVehicle.pickExit`: ao entrar no tile do ponto de destino, seguir reto (a BFS começa nos vizinhos e não acha o próprio tile).
+- Sem `React.StrictMode` (a engine Pixi é montada uma vez em `game.mount`).
+- Versões de pacotes fixas no package.json (pixi.js 8.6.6, react 18.3.1, lucide-react 0.468 — confira se um ícone existe antes de usar).
+- Sombreamento de encosta forte/esbranquiçado parece "painéis de vidro" verticais (dobras N–S alinhadas). Mantenha sutil e em tons de verde; o gerador remove lombadas de 1 canto (`despeckle`).
+- Scripts de teste que convertem tile→tela precisam somar a altura (`surfaceZ * 8`), senão clicam no tile errado em morros.
+- Testes com vários trens na mesma linha **precisam de sinais** — sem eles os trens batem (colisões são reais).
+- Mudou a composição/ordem do trem? Use os helpers (`refreshConsist`, `nextOrder`) — não mexa em `holds`/`cur` direto.
+
+## Como validar mudanças
+- `npx tsc --noEmit` sempre.
+- Em dev existe `window.__game` (ver `main.tsx`). Testes visuais/funcionais têm sido feitos com **puppeteer-core** usando o Chrome instalado (`C:\Program Files\Google\Chrome\Application\chrome.exe`, args `--use-angle=swiftshader --enable-unsafe-swiftshader`), rodando scripts fora do repo que: tiram screenshots, chamam `__game.update(dt)` em loop para acelerar a simulação, e simulam ferramentas setando `game.mouse`/`game.drag` e chamando `game.commit()`. FPS no headless é de software (não representativo); custo de CPU da simulação ~0,6 ms/quadro com 10 trens e 80 veículos rodoviários. `import('/src/...')` dentro do `page.evaluate` dá acesso aos módulos da engine (mesma instância do app).
+- Invariante útil para sinais: dois trens nunca ocupam a mesma (tile, peça) quando há sinais.
+
+## Estado / próximos passos possíveis
+Feito: montagem de trens no depósito (5 locomotivas, 3 vagões reformáveis, composições prontas), física por potência/peso, limite em curvas, colisões e acidentes, pré-sinais e sinais de caminho (PBS), estações com várias plataformas e junção (Ctrl), pontos de passagem, ordens compartilhadas/condicionais/via/horário, fila e ultrapassagem rodoviária, cancelas, pontes rodoviárias, manutenção de ônibus/caminhões, terraplanagem, fundações, crescimento das cidades e avaliação da prefeitura, depósito ferroviário (manutenção automática, confiabilidade e quebras, ordem "ir para o depósito"), ordens para ônibus/caminhões, ordens de trem com pathfinding até a estação (carga completa / descarregar tudo / não carregar, inverter sentido), carga e descarga estilo OpenTTD (5 cargas, captação, avaliação, pagamento por distância/tempo, carga completa, janela da estação, fábrica), mapa procedural com relevo (rio, mar, cidades em platô, indústrias, plantações), trilhos estilo OpenTTD subindo rampas, túneis e pontes ferroviárias, estações, trens (vapor/diesel, perdem velocidade na subida), sinais de bloco, estradas, pontos de ônibus/carga, garagens com compra de veículos e rota automática, minimapa com relevo, painel de veículos.
+Atalhos: 1 trilhos, 2 sinais, 3 ponte, 4 túnel, 5 estação, 6 depósito ferroviário, 7 estrada, 8 ponto, 9 garagem, T terreno, Delete/B demolir, H mover. Ctrl+clique junta estações. Clique (Mover) num trem/ônibus/caminhão abre a lista de veículos focada nele (`Game.vehicleAtMouse` → `selectVehicle`; estado `vehiclesOpen`/`selectedVehicle` no store).
+Falta: salvar/carregar, finanças (custo de operação, empréstimo, balanço), modelos de veículo por ano/envelhecimento/substituição automática, túneis rodoviários, bondes, tipos de trilho (eletrificado), navios, aviões, mais cadeias de indústria, concorrentes, gráficos e jornal.
