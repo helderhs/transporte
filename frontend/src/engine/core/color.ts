@@ -27,3 +27,13 @@ export function mix(a: number, b: number, t: number): number {
 export function lighten(c: number, t: number): number {
   return mix(c, 0xffffff, t);
 }
+
+/** Aquece a cor com luz solar suave (golden hour). */
+export function warm(c: number, t: number): number {
+  return mix(c, 0xfff0cc, t);
+}
+
+/** Esfria a cor para sombras naturais (azul-petróleo em vez de preto). */
+export function cool(c: number, t: number): number {
+  return mix(c, 0x1b3048, t);
+}

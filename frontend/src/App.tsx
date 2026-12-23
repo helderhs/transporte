@@ -30,6 +30,7 @@ export default function App() {
   return (
     <div className="app">
       <div ref={host} className="viewport" />
+      <div className="atmosphere" aria-hidden />
       {!loading && (
         <>
           <TopBar />

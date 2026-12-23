@@ -105,58 +105,59 @@ export function paintFoundation(mask: number): PaintedSprite {
         }
       }
       ctx.restore();
-      // sombra suave de contato na base do muro
-      ctx.strokeStyle = css(0x000000, 0.28);
-      ctx.lineWidth = 1.4;
+      // sombra suave de contato na base do muro (azul-petróleo frio)
+      ctx.strokeStyle = 'rgba(14, 28, 44, 0.34)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(la[0], la[1] + 0.2);
       ctx.lineTo(lb[0], lb[1] + 0.2);
       ctx.stroke();
-      // capeamento de pedra claro no topo da fundação
-      ctx.strokeStyle = css(shade(color, 1.24), 0.9);
-      ctx.lineWidth = 1.05;
+      // capeamento de pedra calcária claro no topo da fundação
+      ctx.strokeStyle = css(shade(color, 1.2), 0.94);
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(a[0], a[1] + 0.45);
       ctx.lineTo(b[0], b[1] + 0.45);
       ctx.stroke();
-      ctx.strokeStyle = css(shade(color, 0.52), 0.78);
-      ctx.lineWidth = 0.55;
+      ctx.strokeStyle = css(shade(color, 0.6), 0.62);
+      ctx.lineWidth = 0.5;
       ctx.beginPath();
       ctx.moveTo(a[0], a[1] + 1.05);
       ctx.lineTo(b[0], b[1] + 1.05);
       ctx.stroke();
     };
-    if (!(mask & 8 && mask & 4)) face(top.W, top.S, low.S, low.W, 0xa79a84, 0x6d6252);
-    if (!(mask & 4 && mask & 2)) face(top.S, top.E, low.E, low.S, 0x857a68, 0x5a5145);
+    if (!(mask & 8 && mask & 4)) face(top.W, top.S, low.S, low.W, 0xc2b7a5, 0x827868);
+    if (!(mask & 4 && mask & 2)) face(top.S, top.E, low.E, low.S, 0x92897c, 0x625c52);
   });
 }
 
 // ---------------------------------------------------------------- terrenos
 
-export const GRASS = 0x5a9634;
+export const GRASS = 0x689c54;
 
 export function paintGrass(i: number) {
   const r = mulberry32(1000 + i * 17);
   return ground(
     `g.grass.${i}`,
     (pen, ctx) => {
-      blotches(pen, r, 6, [0x4e8a2c, 0x67a43c, 0x5f9a30], 0.4);
-      speckle(pen, r, 170, [0x4a822a, 0x6aa83e, 0x3e7424, 0x7cb84a, 0x568f2e], 0.5, 1.3, 0.9);
+      blotches(pen, r, 7, [0x588a4a, 0x76aa5e, 0x619650, 0x70a255], 0.46, 1.15);
+      speckle(pen, r, 110, [0x528244, 0x7bb062, 0x4b773f, 0x88ba6c, 0x639450], 0.55, 1.35, 0.55);
       ctx.lineWidth = 0.5;
-      for (let k = 0; k < 16; k++) {
+      for (let k = 0; k < 12; k++) {
         const [x, y] = pen.p(r(), r());
-        ctx.strokeStyle = css(r() < 0.5 ? 0x3a6e22 : 0x83c04f, 0.85);
+        ctx.strokeStyle = css(r() < 0.5 ? 0x48763c : 0x96c776, 0.65);
         ctx.beginPath();
-        ctx.moveTo(x - 1, y - 1.2);
+        ctx.moveTo(x - 1, y - 1.1);
         ctx.lineTo(x, y);
-        ctx.lineTo(x + 1, y - 1.4);
+        ctx.lineTo(x + 1, y - 1.3);
         ctx.stroke();
       }
-      if (r() < 0.55) {
-        const n = 2 + Math.floor(r() * 4);
+      if (r() < 0.42) {
+        const n = 2 + Math.floor(r() * 3);
         for (let k = 0; k < n; k++) {
-          const [x, y] = pen.p(0.1 + r() * 0.8, 0.1 + r() * 0.8);
-          pen.circle(x, y, 0.55, r() < 0.5 ? 0xf6f0d8 : 0xf2d34a);
+          const [x, y] = pen.p(0.12 + r() * 0.76, 0.12 + r() * 0.76);
+          const col = r() < 0.55 ? 0xf7f2e4 : r() < 0.7 ? 0xf4df8c : 0xdfd3f2;
+          pen.circle(x, y, 0.52, col, 0.88);
         }
       }
     },
@@ -169,14 +170,14 @@ export function paintRough(i: number) {
   return ground(
     `g.rough.${i}`,
     (pen) => {
-      speckle(pen, r, 170, [0x4a822a, 0x6aa83e, 0x3e7424, 0x7cb84a], 0.5, 1.3, 0.9);
-      blotches(pen, r, 4, [0x7d7444, 0x86784a, 0x6f6a3e], 0.45, 0.55, 0.22);
-      speckle(pen, r, 60, [0x8a7c4c, 0x5a6e30, 0x9a8a58], 0.5, 1.2, 0.9, (u, v) => u > 0.12 && u < 0.88 && v > 0.12 && v < 0.88);
-      for (let k = 0; k < 6; k++) {
-        const [x, y] = pen.p(0.15 + r() * 0.7, 0.15 + r() * 0.7);
-        pen.ellipse(x + 0.4, y + 0.5, 1.6, 0.8, 0x2c2a20, 0.35);
-        pen.ellipse(x, y, 1.4, 0.9, 0x9c9888);
-        pen.ellipse(x - 0.4, y - 0.3, 0.6, 0.35, 0xd0ccc0);
+      blotches(pen, r, 6, [0x588a4a, 0x74a35a, 0x7f8858], 0.42, 0.9);
+      speckle(pen, r, 110, [0x528244, 0x79aa5e, 0x8c8762, 0x9f9975], 0.5, 1.25, 0.6);
+      blotches(pen, r, 4, [0x928962, 0x857f59, 0x73764d], 0.42, 0.58, 0.2);
+      for (let k = 0; k < 5; k++) {
+        const [x, y] = pen.p(0.16 + r() * 0.68, 0.16 + r() * 0.68);
+        pen.ellipse(x + 0.5, y + 0.6, 1.8, 0.85, 0x162638, 0.22);
+        pen.ellipse(x, y, 1.5, 0.95, 0xb2afa4);
+        pen.ellipse(x - 0.4, y - 0.35, 0.65, 0.38, 0xe2dfd5);
       }
     },
     GRASS,
@@ -188,42 +189,42 @@ export function paintWater(v: number, frame: number) {
   return ground(
     `g.water.${v}.${frame}`,
     (pen, ctx) => {
-      blotches(pen, r, 5, [0x2a569a, 0x3f73be, 0x305ea6], 0.42);
+      blotches(pen, r, 5, [0x1f5375, 0x307ba3, 0x256185], 0.48, 1.2);
       const t = (frame / 4) * Math.PI * 2;
-      // suaves faixas de luz diagonal dando sensação de profundidade e ondulação
+      // faixas orgânicas de cáustica/luz solar na água
       for (let k = 0; k < 4; k++) {
         const phase = r() * Math.PI * 2 + t;
-        const [x, y] = pen.p(0.15 + r() * 0.7, 0.15 + r() * 0.7);
+        const [x, y] = pen.p(0.12 + r() * 0.76, 0.12 + r() * 0.76);
         const shift = Math.sin(phase) * 2.2;
-        pen.ellipse(x + shift, y, 7 + r() * 5, 2 + r() * 1.4, 0x5c8fd1, 0.14 + 0.08 * Math.sin(phase));
+        pen.ellipse(x + shift, y, 7.5 + r() * 5, 2.2 + r() * 1.4, 0x62b4cf, 0.12 + 0.08 * Math.sin(phase));
       }
-      ctx.lineWidth = 0.72;
-      for (let k = 0; k < 10; k++) {
+      ctx.lineWidth = 0.75;
+      for (let k = 0; k < 9; k++) {
         const [x, y] = pen.p(r(), r());
-        const len = 2.6 + r() * 4.2;
+        const len = 2.8 + r() * 4.4;
         const phase = r() * Math.PI * 2 + t;
-        const dx = Math.sin(phase) * 1.9;
+        const dx = Math.sin(phase) * 1.8;
         const glow = 0.5 + 0.5 * Math.sin(phase);
-        ctx.strokeStyle = css(0x9ac1ee, 0.28 + 0.36 * glow);
+        ctx.strokeStyle = css(0x9ee0eb, 0.24 + 0.34 * glow);
         ctx.beginPath();
         ctx.moveTo(x + dx - len, y);
-        ctx.quadraticCurveTo(x + dx, y - 1.25, x + dx + len, y);
+        ctx.quadraticCurveTo(x + dx, y - 1.2, x + dx + len, y);
         ctx.stroke();
         if (k % 3 === 0 && glow > 0.78) {
-          ctx.fillStyle = css(0xe8f4ff, 0.55 * (glow - 0.7));
-          ctx.fillRect(x + dx - 0.9, y - 1.1, 1.8, 0.75);
+          ctx.fillStyle = css(0xf4fcff, 0.65 * (glow - 0.65));
+          ctx.fillRect(x + dx - 1, y - 1.1, 2, 0.7);
         }
       }
     },
-    0x3363ab,
+    0x26658c,
   );
 }
 
 export const CROPS = [
-  { base: 0x6e4c2a, row: 0x553718, hi: 0x8a6440 },
-  { base: 0xa8893c, row: 0xd9bd55, hi: 0xf2df86 },
-  { base: 0x6b4f2e, row: 0x4b8c2a, hi: 0x7cc045 },
-  { base: 0x7d6b38, row: 0x93b043, hi: 0xcbdc6e },
+  { base: 0x7e5f40, row: 0x65482b, hi: 0xa27e58 },
+  { base: 0xc2a357, row: 0xdcc06e, hi: 0xf4e3a2 },
+  { base: 0x786544, row: 0x5c9449, hi: 0x8cc26c },
+  { base: 0x8a7b4a, row: 0xa3b85a, hi: 0xd4e288 },
 ];
 
 export function paintField(crop: number, orient: number) {
@@ -329,54 +330,54 @@ const wave = (s: number) => Math.sin(s * Math.PI * 4) * 0.025;
 export function paintShoreEdge(e: number) {
   const r = mulberry32(3100 + e);
   return ground(`o.shore.e${e}`, (pen) => {
-    edgeBand(pen, e, -0.05, (s) => 0.19 + wave(s), 0x6f8f3a, 0.6);
-    edgeBand(pen, e, -0.05, (s) => 0.16 + wave(s), 0xd8c48c);
-    edgeBand(pen, e, -0.05, () => 0.05, 0xb59f6c, 0.9);
-    speckle(pen, r, 40, [0xc4ae78, 0xe9dab0], 0.5, 1, 0.9, (u, v) => {
+    edgeBand(pen, e, -0.05, (s) => 0.22 + wave(s), 0x839e5c, 0.5);
+    edgeBand(pen, e, -0.05, (s) => 0.17 + wave(s), 0xe6d5a6);
+    edgeBand(pen, e, -0.05, () => 0.055, 0xc0aa7c, 0.92);
+    speckle(pen, r, 36, [0xcab586, 0xf2e6c4], 0.5, 1, 0.82, (u, v) => {
       const d = [v, 1 - u, 1 - v, u][e];
-      return d > 0.05 && d < 0.15;
+      return d > 0.05 && d < 0.16;
     });
   });
 }
 
 export function paintShoreCorner(c: number) {
   return ground(`o.shore.c${c}`, (pen) => {
-    cornerBlob(pen, c, 0.22, 0x6f8f3a, 0.6);
-    cornerBlob(pen, c, 0.19, 0xd8c48c);
-    cornerBlob(pen, c, 0.08, 0xb59f6c, 0.9);
+    cornerBlob(pen, c, 0.25, 0x839e5c, 0.5);
+    cornerBlob(pen, c, 0.2, 0xe6d5a6);
+    cornerBlob(pen, c, 0.085, 0xc0aa7c, 0.92);
   });
 }
 
 export function paintShallowEdge(e: number) {
   const r = mulberry32(3300 + e);
   return ground(`o.shallow.e${e}`, (pen, ctx) => {
-    edgeBand(pen, e, -0.05, (s) => 0.24 + wave(s) * 1.4, 0x5b8fd2, 0.45);
-    edgeBand(pen, e, -0.05, (s) => 0.12 + wave(s), 0x7aa8de, 0.5);
-    ctx.lineWidth = 0.7;
-    for (let k = 0; k < 7; k++) {
-      const s = (k + r() * 0.6) / 7;
-      const a = pen.p(...edgeUV(e, s, 0.035));
-      const b = pen.p(...edgeUV(e, s + 0.06, 0.035));
-      pen.line(a, b, 0xf2f7ff, 0.8, 0.75);
+    edgeBand(pen, e, -0.05, (s) => 0.28 + wave(s) * 1.4, 0x4ba3b8, 0.5);
+    edgeBand(pen, e, -0.05, (s) => 0.14 + wave(s), 0x88d4db, 0.58);
+    ctx.lineWidth = 0.75;
+    for (let k = 0; k < 8; k++) {
+      const s = (k + r() * 0.6) / 8;
+      const a = pen.p(...edgeUV(e, s, 0.032));
+      const b = pen.p(...edgeUV(e, s + 0.065, 0.032));
+      pen.line(a, b, 0xf4fcff, 0.95, 0.82);
     }
   });
 }
 
 export function paintShallowCorner(c: number) {
   return ground(`o.shallow.c${c}`, (pen) => {
-    cornerBlob(pen, c, 0.26, 0x5b8fd2, 0.45);
-    cornerBlob(pen, c, 0.13, 0x7aa8de, 0.5);
+    cornerBlob(pen, c, 0.3, 0x4ba3b8, 0.5);
+    cornerBlob(pen, c, 0.15, 0x88d4db, 0.58);
   });
 }
 
 export function paintFence(e: number) {
   const r = mulberry32(3500 + e);
   return ground(`o.fence.e${e}`, (pen) => {
-    edgeBand(pen, e, 0, () => 0.06, 0x2f5a1d);
+    edgeBand(pen, e, 0, () => 0.065, 0x2c5634);
     for (let k = 0; k < 11; k++) {
       const [x, y] = pen.p(...edgeUV(e, (k + 0.5) / 11, 0.03));
-      pen.circle(x, y - 0.5, 1.35 + r() * 0.3, 0x3a6d24);
-      pen.circle(x - 0.4, y - 1, 0.6, 0x5c9a38);
+      pen.circle(x, y - 0.5, 1.4 + r() * 0.32, 0x3b7040);
+      pen.circle(x - 0.45, y - 1.05, 0.68, 0x72ad5d);
     }
   });
 }
@@ -421,13 +422,14 @@ function drawRoad(pen: Pen, r: Rand, mask: number, town: boolean) {
   const a = town ? 0.3 : 0.33;
   const b = 1 - a;
   if (town) {
-    roadShape(pen, mask, 0.17, 0.83, 0x8f8b80);
-    roadShape(pen, mask, 0.19, 0.81, 0xb9b5a9);
+    roadShape(pen, mask, 0.16, 0.84, 0x9c968b);
+    roadShape(pen, mask, 0.185, 0.815, 0xd4cec2);
+    roadShape(pen, mask, a - 0.015, b + 0.015, 0x3c414a);
   } else {
-    roadShape(pen, mask, a - 0.04, b + 0.04, 0x7b7a62);
+    roadShape(pen, mask, a - 0.045, b + 0.045, 0x8d8974);
   }
-  roadShape(pen, mask, a, b, 0x55575b);
-  speckle(pen, r, 60, [0x4a4c50, 0x66686c], 0.5, 1, 0.8, (u, v) => {
+  roadShape(pen, mask, a, b, 0x4b515c);
+  speckle(pen, r, 48, [0x414650, 0x59606c], 0.5, 1, 0.65, (u, v) => {
     const inC = u > a && u < b && v > a && v < b;
     const arm =
       (u > a && u < b && ((!!(mask & 1) && v < a) || (!!(mask & 4) && v > b))) ||
@@ -439,7 +441,7 @@ function drawRoad(pen: Pen, r: Rand, mask: number, town: boolean) {
 
 // ---------------------------------------------------------------- trilhos
 
-const BALLAST = 0x8b806c;
+const BALLAST = 0x9b9284;
 
 export function drawRails(pen: Pen, bits: number, hw = 0.2, ballast = true, seed = 0) {
   const ctx = pen.ctx;
@@ -456,6 +458,15 @@ export function drawRails(pen: Pen, bits: number, hw = 0.2, ballast = true, seed
     ctx.save();
     ctx.beginPath();
     for (const g of geoms) {
+      const pts = [at(g, -ext, hw + 0.03), at(g, g.len + ext, hw + 0.03), at(g, g.len + ext, -hw - 0.03), at(g, -ext, -hw - 0.03)].map((q) => pen.p(q[0], q[1]));
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < 4; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(20, 32, 24, 0.18)';
+    ctx.fill('nonzero');
+    ctx.beginPath();
+    for (const g of geoms) {
       const pts = [at(g, -ext, hw), at(g, g.len + ext, hw), at(g, g.len + ext, -hw), at(g, -ext, -hw)].map((q) => pen.p(q[0], q[1]));
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let k = 1; k < 4; k++) ctx.lineTo(pts[k][0], pts[k][1]);
@@ -464,7 +475,7 @@ export function drawRails(pen: Pen, bits: number, hw = 0.2, ballast = true, seed
     ctx.fillStyle = css(BALLAST);
     ctx.fill('nonzero');
     ctx.clip('nonzero');
-    speckle(pen, r, 160, [0x6f6656, 0xa69b88, 0x7c7262, 0xb8ae9a], 0.45, 1.05, 0.9);
+    speckle(pen, r, 140, [0x7c7466, 0xb8b0a0, 0x8c8476, 0xc7bfb0], 0.45, 1.05, 0.78);
     ctx.restore();
   }
   // dormentes

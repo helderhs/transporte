@@ -162,9 +162,9 @@ export class SlopeSprites {
       ctx.drawImage(src, fr.x, fr.y, fr.width, fr.height, fr.x, fr.y, fr.width, fr.height);
       ctx.restore();
 
-      // sombreamento: encosta virada para +v (esquerda) clareia, para +u (direita) escurece
+      // sombreamento quente/frio: encosta ensolarada ganha tom dourado suave, encosta sombreada ganha azul-petróleo
       const [du, dv] = gradient(tri.map((k) => [CORNER_UV[k][0], CORNER_UV[k][1], rel[k]] as [number, number, number]));
-      const shade = 0.055 * du - 0.085 * dv;
+      const shade = 0.06 * du - 0.09 * dv;
       if (Math.abs(shade) > 0.005) {
         ctx.save();
         ctx.beginPath();
@@ -174,8 +174,10 @@ export class SlopeSprites {
         ctx.closePath();
         ctx.clip();
         ctx.globalCompositeOperation = 'source-atop';
-        // tons da própria vegetação (não branco/preto), para a encosta não parecer "vidro"
-        ctx.fillStyle = shade < 0 ? `rgba(14,34,4,${-shade * 1.6})` : `rgba(226,240,150,${shade * 1.1})`;
+        ctx.fillStyle =
+          shade < 0
+            ? `rgba(14, 38, 52, ${Math.min(0.28, -shade * 1.95)})`
+            : `rgba(255, 243, 194, ${Math.min(0.2, shade * 1.35)})`;
         ctx.fillRect(px, py, w, h);
         ctx.restore();
       }

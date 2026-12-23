@@ -26,9 +26,9 @@ function mapAB(dir: number) {
   };
 }
 
-const STONE = 0x9a9183;
-const STONE_DARK = 0x6f685d;
-const STEEL = 0x8e3a26;
+const STONE = 0xb5aa98;
+const STONE_DARK = 0x7e7669;
+const STEEL = 0xa04535;
 const H = HEIGHT_PX;
 
 /** Objeto ocupando um tile (origem = canto N), com espaço extra acima e abaixo. */
@@ -204,11 +204,11 @@ export function paintBridgePillar(axis: number, levels: number): PaintedSprite {
   const depth = levels * H;
   return tileSprite(`bridge.pillar.${axis}.${levels}`, 4, depth + 4, (pen, ctx) => {
     const [x, y] = pen.p(...M(0.5, 0.5), -depth);
-    ctx.fillStyle = css(0x000000, 0.18);
+    ctx.fillStyle = 'rgba(14, 30, 46, 0.22)';
     ctx.beginPath();
-    ctx.ellipse(x + 3, y + 1, 9, 3.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + 3.5, y + 1.2, 10, 4, 0, 0, Math.PI * 2);
     ctx.fill();
-    boxAB(pen, M, 0.42, 0.3, 0.58, 0.7, -depth, -3.5, 0xa8a196);
+    boxAB(pen, M, 0.42, 0.3, 0.58, 0.7, -depth, -3.5, 0xbab3a6);
   });
 }
 

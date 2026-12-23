@@ -52,7 +52,7 @@ export function groundTint(x: number, y: number, seed: number) {
   return fromRgb(255 * (b + m * 0.08), 255 * (b + 0.04), 255 * (b - m * 0.04));
 }
 
-const CROP_BASE = [0x6a4a2a, 0xbfa048, 0x5e6a32, 0x8a8a40];
+const CROP_BASE = [0x7e5f40, 0xc2a357, 0x786544, 0x8a7b4a];
 
 function multiply(c: number, tint: number) {
   const r = ((c >> 16) & 255) * (((tint >> 16) & 255) / 255);
@@ -64,18 +64,18 @@ function multiply(c: number, tint: number) {
 /** Cor média do chão de um tile — desenhada por baixo dos sprites para esconder frestas. */
 export function underlayColor(w: World, x: number, y: number): number {
   const i = w.idx(x, y);
-  if (w.obj[i] === Obj.Station) return 0xaca79a;
+  if (w.obj[i] === Obj.Station) return 0xbcb7aa;
   switch (w.terrain[i]) {
     case Terrain.Water:
-      return 0x3768b0;
+      return 0x26658c;
     case Terrain.Dirt:
-      return 0x7b6a52;
+      return 0x87765e;
     case Terrain.Paved:
-      return 0x9d998e;
+      return 0xb4afa4;
     case Terrain.Field:
-      return multiply(CROP_BASE[w.crop[i] & 7] ?? 0x7a6a40, groundTint(x, y, w.seed));
+      return multiply(CROP_BASE[w.crop[i] & 7] ?? 0x8a7b4a, groundTint(x, y, w.seed));
   }
-  return multiply(0x5a9634, groundTint(x, y, w.seed));
+  return multiply(0x689c54, groundTint(x, y, w.seed));
 }
 
 const isWaterOrOut =(w: World, x: number, y: number, self: boolean) => (w.inside(x, y) ? w.isWater(x, y) : self);

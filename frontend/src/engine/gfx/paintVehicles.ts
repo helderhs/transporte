@@ -1,4 +1,4 @@
-import { css, lighten, shade } from '../core/color';
+import { cool, css, lighten, shade, warm } from '../core/color';
 import { paint, type PaintedSprite } from './atlas';
 import { Pen, type FaceFn, type Pt } from './iso';
 
@@ -315,12 +315,13 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
       { n: r, fn: (s, t) => P(lerp(b.l0, b.l1, s), b.w1, lerp(b.z0, b.z1, t)), kind: 'side' },
       { n: [-r[0], -r[1]], fn: (s, t) => P(lerp(b.l1, b.l0, s), b.w0, lerp(b.z0, b.z1, t)), kind: 'side' },
     ];
-    const outline = shade(b.color, 0.42);
+    const outline = cool(shade(b.color, 0.56), 0.25);
     for (const face of faces) {
       if (face.n[0] + face.n[1] <= 0.01) continue;
       const lt = faceLight(face.n[0], face.n[1]);
       const q = Pen.quad(face.fn, 0, 0, 1, 1);
-      pen.fill(q, shade(b.color, lt));
+      const bodyC = lt > 0.8 ? warm(shade(b.color, lt * 1.03), 0.05) : cool(shade(b.color, lt), 0.14);
+      pen.fill(q, bodyC);
       if (face.kind === 'side') {
         if (b.stripe) pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
         if (b.windows) {
@@ -330,35 +331,37 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
             const s1 = (k + 0.82) / n;
             pen.fill(Pen.quad(face.fn, s0, b.windows.t0, s1, b.windows.t1), shade(b.windows.color, lt));
             // reflexo sutil de céu no vidro
-            pen.fill(Pen.quad(face.fn, s0, (b.windows.t0 + b.windows.t1) * 0.52, s0 + (s1 - s0) * 0.38, b.windows.t1), 0xd8ecff, 0.24);
+            pen.fill(Pen.quad(face.fn, s0, (b.windows.t0 + b.windows.t1) * 0.52, s0 + (s1 - s0) * 0.38, b.windows.t1), 0xd8ecff, 0.28);
           }
         }
       } else if (face.kind === 'front') {
         if (b.frontWin) {
           pen.fill(Pen.quad(face.fn, 0.14, b.frontWin.t0, 0.86, b.frontWin.t1), shade(b.frontWin.color, lt));
-          pen.fill(Pen.quad(face.fn, 0.16, (b.frontWin.t0 + b.frontWin.t1) * 0.5, 0.46, b.frontWin.t1), 0xd8ecff, 0.26);
+          pen.fill(Pen.quad(face.fn, 0.16, (b.frontWin.t0 + b.frontWin.t1) * 0.5, 0.46, b.frontWin.t1), 0xd8ecff, 0.3);
         } else if (b.stripe) {
           pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
         }
         if (b.headlight) {
           const [hx, hy] = face.fn(0.5, 0.32);
-          pen.circle(hx, hy, 1.8, 0xffe8a3, 0.32);
-          pen.circle(hx, hy, 0.85, 0xfff8dc, 0.95);
+          // feixe suave de luz projetado na frente do veículo
+          pen.fill([face.fn(0.32, 0.24), face.fn(0.68, 0.24), P(b.l1 + 0.18, b.w1 * 2.1, 1), P(b.l1 + 0.18, b.w0 * 2.1, 1)], 0xfff0b8, 0.14);
+          pen.circle(hx, hy, 2.1, 0xffe8a3, 0.36);
+          pen.circle(hx, hy, 0.9, 0xfffbe8, 0.98);
         }
       } else {
         if (b.stripe) pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
         if (b.taillight) {
           for (const sx of [0.22, 0.78]) {
             const [tx, ty] = face.fn(sx, 0.26);
-            pen.circle(tx, ty, 0.65, 0xff5a4f, 0.9);
+            pen.circle(tx, ty, 0.7, 0xff5a4f, 0.92);
           }
         }
       }
-      pen.stroke(q, outline, 0.4, 0.85);
+      pen.stroke(q, outline, 0.32, 0.34);
     }
     const top = [P(b.l0, b.w0, b.z1), P(b.l1, b.w0, b.z1), P(b.l1, b.w1, b.z1), P(b.l0, b.w1, b.z1)];
-    pen.fill(top, b.top ?? shade(b.color, 1.1));
-    pen.stroke(top, outline, 0.4, 0.85);
+    pen.fill(top, b.top ?? warm(shade(b.color, 1.12), 0.08));
+    pen.stroke(top, outline, 0.32, 0.28);
   }
 }
 
@@ -373,14 +376,14 @@ export function paintVehicle(kind: VehicleKind, dir: number): PaintedSprite {
     const ru = -Math.sin(a) * 0.105;
     const rv = Math.cos(a) * 0.105;
     pen.fill(
-      [pen.p(-fu - ru + 0.035, -fv - rv + 0.01), pen.p(fu - ru + 0.035, fv - rv + 0.01), pen.p(fu + ru + 0.035, fv + rv + 0.01), pen.p(-fu + ru + 0.035, -fv + rv + 0.01)],
-      0x000000,
-      0.18,
+      [pen.p(-fu - ru + 0.04, -fv - rv + 0.012), pen.p(fu - ru + 0.04, fv - rv + 0.012), pen.p(fu + ru + 0.04, fv + rv + 0.012), pen.p(-fu + ru + 0.04, -fv + rv + 0.012)],
+      0x13263d,
+      0.16,
     );
     pen.fill(
-      [pen.p(-fu - ru * 0.85 + 0.02, -fv - rv * 0.85), pen.p(fu - ru * 0.85 + 0.02, fv - rv * 0.85), pen.p(fu + ru * 0.85 + 0.02, fv + rv * 0.85), pen.p(-fu + ru * 0.85 + 0.02, -fv + rv * 0.85)],
-      0x000000,
-      0.14,
+      [pen.p(-fu - ru * 0.85 + 0.022, -fv - rv * 0.85), pen.p(fu - ru * 0.85 + 0.022, fv - rv * 0.85), pen.p(fu + ru * 0.85 + 0.022, fv + rv * 0.85), pen.p(-fu + ru * 0.85 + 0.022, -fv + rv * 0.85)],
+      0x13263d,
+      0.18,
     );
     drawVehicle(ctx, 24, 27, dir, VEHICLE_SHAPES[kind]);
   });

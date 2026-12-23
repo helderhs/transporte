@@ -16,9 +16,11 @@ function tileObject(key: string, height: number, fn: (pen: Pen, ctx: CanvasRende
 }
 
 function groundShadow(pen: Pen, u0: number, v0: number, u1: number, v1: number, h: number) {
-  const sh = Math.min(0.22, h / 90);
-  pen.fill([pen.p(u1, v0), pen.p(u1 + sh, v0 + sh * 0.3), pen.p(u1 + sh, v1 + sh * 0.3), pen.p(u1, v1)], 0x000000, 0.22);
-  pen.fill([pen.p(u0, v1), pen.p(u1, v1), pen.p(u1 + sh, v1 + sh * 0.3), pen.p(u0 + sh, v1 + sh * 0.3)], 0x000000, 0.12);
+  const sh = Math.min(0.28, h / 78);
+  // penumbra azulada suave + núcleo de contato
+  pen.fill([pen.p(u1, v0), pen.p(u1 + sh * 1.25, v0 + sh * 0.36), pen.p(u1 + sh * 1.25, v1 + sh * 0.42), pen.p(u1, v1)], 0x13263d, 0.11);
+  pen.fill([pen.p(u1, v0), pen.p(u1 + sh * 0.78, v0 + sh * 0.22), pen.p(u1 + sh * 0.78, v1 + sh * 0.26), pen.p(u1, v1)], 0x13263d, 0.14);
+  pen.fill([pen.p(u0, v1), pen.p(u1, v1), pen.p(u1 + sh * 1.05, v1 + sh * 0.32), pen.p(u0 + sh * 0.6, v1 + sh * 0.26)], 0x13263d, 0.09);
 }
 
 function windowGrid(
@@ -924,28 +926,39 @@ export function paintCrossingLight(state: 'off' | 'a' | 'b'): PaintedSprite {
 export function paintStationRoof(axis: number): PaintedSprite {
   return tileObject(`station.roof.${axis}`, 30, (pen) => {
     const P = (a: number, b: number, z: number) => (axis === 0 ? pen.p(a, b, z) : pen.p(b, a, z));
-    const zr = (b: number) => 15 + Math.sin(Math.min(1, Math.max(0, b)) * Math.PI) * 7;
+    const zr = (b: number) => 15.5 + Math.sin(Math.min(1, Math.max(0, b)) * Math.PI) * 7.5;
     const posts: [number, number][] = [];
-    for (const a of [0.2, 0.8]) for (const b of [0.1, 0.9]) posts.push([a, b]);
+    for (const a of [0.18, 0.82]) for (const b of [0.09, 0.91]) posts.push([a, b]);
     posts.sort((p, q) => p[0] + p[1] - (q[0] + q[1]));
+    // sombra sutil da cobertura sobre a plataforma
+    pen.fill([P(0, 0.02, 0.2), P(1, 0.02, 0.2), P(1, 0.98, 0.2), P(0, 0.98, 0.2)], 0x13263d, 0.12);
     for (const [a, b] of posts) {
-      pen.line(P(a, b, 0), P(a, b, zr(b) - 0.5), 0x2e3540, 1.3);
-      pen.line(P(a, b, 0), P(a, b, zr(b) - 0.5), 0x6a7686, 0.4);
+      pen.line(P(a, b, 0), P(a, b, zr(b) - 0.5), 0x263140, 1.4);
+      pen.line(P(a, b, 0), P(a, b, zr(b) - 0.5), 0x7b8ea3, 0.45);
     }
-    // bancos e placas nas plataformas
+    // bancos de madeira e luminárias quentes sob a cobertura
     for (const b of [0.12, 0.88]) {
-      pen.box(...((axis === 0 ? [0.42, b - 0.04, 0.58, b + 0.04] : [b - 0.04, 0.42, b + 0.04, 0.58]) as [number, number, number, number]), 0, 2, 0x6b4a2c, { outline: false });
+      pen.box(...((axis === 0 ? [0.42, b - 0.04, 0.58, b + 0.04] : [b - 0.04, 0.42, b + 0.04, 0.58]) as [number, number, number, number]), 0, 2, 0x8a6444, { outline: false });
     }
-    const N = 10;
+    for (const a of [0.3, 0.7]) {
+      const [lx, ly] = P(a, 0.5, zr(0.5) - 1.2);
+      pen.circle(lx, ly, 3.2, 0xffe4a3, 0.18);
+      pen.circle(lx, ly, 0.9, 0xfff5d6, 0.9);
+    }
+    // arco moderno de vidro azulado-esverdeado com brilho solar
+    const N = 12;
     const b0 = 0.02;
     const b1 = 0.98;
     for (let k = 0; k < N; k++) {
       const s0 = b0 + ((b1 - b0) * k) / N;
       const s1 = b0 + ((b1 - b0) * (k + 1)) / N;
-      const lit = 0.78 + 0.3 * ((s0 + s1) / 2);
+      const mid = (s0 + s1) / 2;
+      const lit = 0.8 + 0.34 * mid;
       const q = [P(0, s0, zr(s0)), P(1, s0, zr(s0)), P(1, s1, zr(s1)), P(0, s1, zr(s1))];
-      pen.fill(q, shade(0x9cb8d4, lit), 0.82);
-      pen.stroke(q, 0x4a5a70, 0.3, 0.7);
+      pen.fill(q, shade(0xa2cde0, lit), 0.76);
+      // reflexo de céu na parte superior da abóbada
+      if (mid > 0.32 && mid < 0.62) pen.fill(q, 0xeef8ff, 0.24);
+      pen.stroke(q, 0x4b6278, 0.28, 0.55);
     }
     for (const a of [0, 0.25, 0.5, 0.75, 1]) {
       const pts = [];
@@ -953,9 +966,11 @@ export function paintStationRoof(axis: number): PaintedSprite {
         const b = b0 + ((b1 - b0) * k) / 12;
         pts.push(P(a, b, zr(b)));
       }
-      pen.stroke(pts, 0x36404e, a === 1 ? 0.9 : 0.55, 0.9, false);
+      pen.stroke(pts, 0x2c3948, a === 1 ? 1.05 : 0.6, 0.92, false);
     }
-    pen.line(P(0, b0, zr(b0)), P(1, b0, zr(b0)), 0x36404e, 0.9);
-    pen.line(P(0, b1, zr(b1)), P(1, b1, zr(b1)), 0x36404e, 0.9);
+    // faixa de acento quente / assinatura arquitetônica
+    pen.line(P(0, b0, zr(b0)), P(1, b0, zr(b0)), 0x2c3948, 1);
+    pen.line(P(0, b1, zr(b1)), P(1, b1, zr(b1)), 0x2c3948, 1);
+    pen.line(P(0, b1, zr(b1) - 0.8), P(1, b1, zr(b1) - 0.8), 0xf5c04e, 0.75, 0.85);
   });
 }

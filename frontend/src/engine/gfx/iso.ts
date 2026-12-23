@@ -1,13 +1,13 @@
-import { css, shade } from '../core/color';
+import { cool, css, shade, warm } from '../core/color';
 import { HALF_H, HALF_W } from '../core/constants';
 
 export type Pt = [number, number];
 export type FaceFn = (s: number, t: number) => Pt;
 
-/** Fatores de luz: face esquerda (normal +v) clara, direita (normal +u) escura — como no OpenTTD. */
-export const LIGHT_LEFT = 0.9;
-export const LIGHT_RIGHT = 0.7;
-export const LIGHT_TOP = 1.06;
+/** Fatores de luz: face esquerda (normal +v) ensolarada, direita (normal +u) sombreada. */
+export const LIGHT_LEFT = 0.94;
+export const LIGHT_RIGHT = 0.72;
+export const LIGHT_TOP = 1.07;
 
 /**
  * "Caneta" isométrica: projeta coordenadas locais do tile (u, v, z) para o canvas.
@@ -74,7 +74,7 @@ export class Pen {
     return [f(s0, t0), f(s1, t0), f(s1, t1), f(s0, t1)];
   }
 
-  /** Caixa alinhada aos eixos com sombreamento e contorno. */
+  /** Caixa alinhada aos eixos com luz quente/fria, oclusão de ambiente na base e quina iluminada. */
   box(
     u0: number,
     v0: number,
@@ -89,14 +89,41 @@ export class Pen {
     const L = [this.p(u0, v1, z0), this.p(u1, v1, z0), this.p(u1, v1, z1), this.p(u0, v1, z1)];
     const R = [this.p(u1, v1, z0), this.p(u1, v0, z0), this.p(u1, v0, z1), this.p(u1, v1, z1)];
     const T = this.rect(u0, v0, u1, v1, z1);
-    this.fill(L, shade(color, LIGHT_LEFT), a);
-    this.fill(R, shade(color, LIGHT_RIGHT), a);
-    this.fill(T, opt.top ?? shade(color, LIGHT_TOP), a);
+    const leftC = warm(shade(color, LIGHT_LEFT), 0.06);
+    const rightC = cool(shade(color, LIGHT_RIGHT), 0.14);
+    const topC = opt.top ?? warm(shade(color, LIGHT_TOP), 0.08);
+    this.fill(L, leftC, a);
+    this.fill(R, rightC, a);
+    this.fill(T, topC, a);
+
+    // oclusão de ambiente vertical sutil (escurece suavemente a base)
+    if (z1 - z0 >= 4 && a >= 0.85) {
+      const ctx = this.ctx;
+      const aoH = Math.min(9, (z1 - z0) * 0.45);
+      const drawAO = (pts: Pt[], basePt: Pt) => {
+        ctx.save();
+        this.path(pts);
+        ctx.clip();
+        const g = ctx.createLinearGradient(0, basePt[1], 0, basePt[1] - aoH);
+        g.addColorStop(0, 'rgba(14, 26, 44, 0.2)');
+        g.addColorStop(1, 'rgba(14, 26, 44, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(basePt[0] - 48, basePt[1] - aoH - 12, 96, aoH + 24);
+        ctx.restore();
+      };
+      drawAO(L, L[1]);
+      drawAO(R, R[0]);
+    }
+
+    // quina superior iluminada (efeito de maquete / 3D estilizado)
+    this.line(T[3], T[2], 0xfff8e4, 0.45, 0.26 * a);
+    this.line(L[2], L[1], 0x162436, 0.35, 0.16 * a);
+
     if (opt.outline !== false) {
-      const oc = shade(color, 0.45);
-      this.stroke(L, oc, 0.45, 0.8 * a);
-      this.stroke(R, oc, 0.45, 0.8 * a);
-      this.stroke(T, oc, 0.45, 0.8 * a);
+      const oc = cool(shade(color, 0.56), 0.25);
+      this.stroke(L, oc, 0.32, 0.32 * a);
+      this.stroke(R, oc, 0.32, 0.32 * a);
+      this.stroke(T, oc, 0.32, 0.28 * a);
     }
   }
 
@@ -137,9 +164,10 @@ export function cylinder(
   };
   const grad = (c: number) => {
     const g = ctx.createLinearGradient(cx - r, 0, cx + r, 0);
-    g.addColorStop(0, css(shade(c, 0.85)));
-    g.addColorStop(0.3, css(shade(c, 1.05)));
-    g.addColorStop(1, css(shade(c, 0.6)));
+    g.addColorStop(0, css(warm(shade(c, 0.9), 0.06)));
+    g.addColorStop(0.28, css(warm(shade(c, 1.09), 0.1)));
+    g.addColorStop(0.75, css(cool(shade(c, 0.72), 0.14)));
+    g.addColorStop(1, css(cool(shade(c, 0.58), 0.2)));
     return g;
   };
   body();
@@ -169,8 +197,8 @@ export function cylinder(
   ctx.fill();
   if (opt.outline !== false) {
     body();
-    ctx.strokeStyle = css(shade(color, 0.4), 0.8);
-    ctx.lineWidth = 0.45;
+    ctx.strokeStyle = css(cool(shade(color, 0.5), 0.22), 0.36);
+    ctx.lineWidth = 0.38;
     ctx.stroke();
   }
 }

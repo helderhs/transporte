@@ -279,25 +279,25 @@ export class Renderer {
       rightFace: boolean,
     ) => {
       if (isWater) {
-        // corte lateral de água translúcida
-        const deep = rightFace ? 0x1c4378 : 0x255698;
-        const mid = rightFace ? 0x285a9c : 0x356eb8;
-        const foam = rightFace ? 0x5f94d6 : 0x7db3f0;
-        const bottom = 0x102847;
+        // corte lateral de água turquesa/petróleo translúcida
+        const deep = rightFace ? 0x16425e : 0x1f5678;
+        const mid = rightFace ? 0x24678a : 0x2f7ca3;
+        const foam = rightFace ? 0x67b8c9 : 0x8ad7e0;
+        const bottom = 0x0d293b;
         g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: deep, alpha: 0.96 });
-        g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + 10, f0.x, f0.y + 10]).fill({ color: mid, alpha: 0.8 });
-        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 2.5, p0.x, p0.y + 2.5]).fill({ color: foam, alpha: 0.72 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + 11, f0.x, f0.y + 11]).fill({ color: mid, alpha: 0.84 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 2.6, p0.x, p0.y + 2.6]).fill({ color: foam, alpha: 0.78 });
         g.poly([f0.x, f0.y + d - 6, f1.x, f1.y + d - 6, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: bottom, alpha: 0.75 });
       } else {
-        // corte geológico: grama/turfa, terra e base rochosa
-        const soil = rightFace ? 0x543c26 : 0x715337;
-        const sub = rightFace ? 0x3e2d1e : 0x553f2a;
-        const rock = rightFace ? 0x2a2118 : 0x382c20;
-        const turf = rightFace ? 0x396223 : 0x4b7e2c;
+        // corte geológico: grama/turfa, terra quente e base rochosa
+        const soil = rightFace ? 0x614c39 : 0x80664d;
+        const sub = rightFace ? 0x47392e : 0x5f4d3d;
+        const rock = rightFace ? 0x2f2822 : 0x3e352e;
+        const turf = rightFace ? 0x426f3c : 0x578c49;
         g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + d, f0.x, f0.y + d]).fill(soil);
-        g.poly([p0.x, p0.y + 10, p1.x, p1.y + 10, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: sub, alpha: 0.7 });
-        g.poly([f0.x, f0.y + d - 8, f1.x, f1.y + d - 8, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: rock, alpha: 0.85 });
-        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 3.2, p0.x, p0.y + 3.2]).fill({ color: turf, alpha: 0.95 });
+        g.poly([p0.x, p0.y + 10, p1.x, p1.y + 10, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: sub, alpha: 0.72 });
+        g.poly([f0.x, f0.y + d - 8, f1.x, f1.y + d - 8, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: rock, alpha: 0.86 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 3.4, p0.x, p0.y + 3.4]).fill({ color: turf, alpha: 0.96 });
       }
     };
 
@@ -430,11 +430,11 @@ export class Renderer {
     const x0 = -wdt / 2;
     const y0 = -h - 4;
     // sombra
-    g.roundRect(x0 + 1, y0 + 2, wdt, h, 6).fill({ color: 0x000000, alpha: 0.28 });
+    g.roundRect(x0 + 1, y0 + 2.5, wdt, h, 7).fill({ color: 0x0b1726, alpha: 0.34 });
     // ponteiro (setinha embaixo)
-    g.poly([-4, -4, 4, -4, 0, 1]).fill({ color: bg, alpha: 0.9 });
+    g.poly([-4, -4, 4, -4, 0, 1]).fill({ color: bg, alpha: 0.92 });
     // corpo
-    g.roundRect(x0, y0, wdt, h, 6).fill({ color: bg, alpha: 0.9 });
+    g.roundRect(x0, y0, wdt, h, 7).fill({ color: bg, alpha: 0.92 });
     if (accent !== undefined) {
       g.roundRect(x0 + 3, y0 + 4, 3, h - 8, 1.5).fill({ color: accent, alpha: 0.95 });
     }
@@ -456,7 +456,7 @@ export class Renderer {
     this.townLabels = [];
     for (const t of this.world.towns) {
       const accent = t.population >= 1500 ? 0xf5b942 : t.population >= 700 ? 0x6fa8ff : 0x8ea0b8;
-      const c = this.makeLabel(t.name, 0x161d2a, `${t.population.toLocaleString('pt-BR')} hab.`, accent);
+      const c = this.makeLabel(t.name, 0x131b28, `${t.population.toLocaleString('pt-BR')} hab.`, accent);
       const p = this.groundPoint(t.x + 0.5, t.y + 0.5);
       c.position.set(p.x, p.y - 38);
       this.labelLayer.addChild(c);

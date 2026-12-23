@@ -3,34 +3,34 @@ import { hash2 } from '../core/rng';
 import { INDUSTRY_TILE_KEYS, Obj, Terrain } from '../world/types';
 import type { World } from '../world/World';
 
-const CROP_COLORS = [0x6e4c2a, 0xc9ac4a, 0x5a8a32, 0x93a648];
+const CROP_COLORS = [0x7e5f40, 0xc9af62, 0x6b944f, 0x9db060];
 
 function tileColor(w: World, x: number, y: number): number {
   const i = w.idx(x, y);
   const o = w.obj[i];
-  if (o === Obj.Station || o === Obj.RailDepot) return 0xe8463c;
-  if (o === Obj.RoadStop || o === Obj.Depot) return 0xf5b942;
-  if (w.track[i]) return 0x2a1c12;
-  if (w.road[i]) return w.roadTown[i] ? 0x9a968c : 0x7c7a72;
-  if (o === Obj.House) return hash2(x, y, 3) < 0.5 ? 0xb4583e : 0xc7a37a;
+  if (o === Obj.Station || o === Obj.RailDepot) return 0xe85a4a;
+  if (o === Obj.RoadStop || o === Obj.Depot) return 0xf5c04e;
+  if (w.track[i]) return 0x362a20;
+  if (w.road[i]) return w.roadTown[i] ? 0xb8b2a6 : 0x8e8a80;
+  if (o === Obj.House) return hash2(x, y, 3) < 0.5 ? 0xc26e54 : 0xd6b896;
   if (o === Obj.Industry) {
     const k = INDUSTRY_TILE_KEYS[w.objData[i]] ?? '';
-    return k.startsWith('coal') ? 0x3a3532 : k.startsWith('power') ? 0xd6b440 : 0xc24a3a;
+    return k.startsWith('coal') ? 0x45403c : k.startsWith('power') ? 0xe0be54 : 0xcc604d;
   }
-  if (o === Obj.Trees) return hash2(x, y, 5) < 0.5 ? 0x2c5e22 : 0x376e28;
+  if (o === Obj.Trees) return hash2(x, y, 5) < 0.5 ? 0x356944 : 0x407a4a;
   switch (w.terrain[i]) {
     case Terrain.Water:
-      return 0x3768b0;
+      return 0x26658c;
     case Terrain.Field:
-      return CROP_COLORS[w.crop[i] & 7] ?? 0x8a7a40;
+      return CROP_COLORS[w.crop[i] & 7] ?? 0x8a7b4a;
     case Terrain.Rough:
-      return 0x6b8c3c;
+      return 0x7e9458;
     case Terrain.Dirt:
-      return 0x7b6a52;
+      return 0x87765e;
     case Terrain.Paved:
-      return 0x9d998e;
+      return 0xb4afa4;
   }
-  return hash2(x, y, 7) < 0.5 ? 0x5a9634 : 0x5f9c38;
+  return hash2(x, y, 7) < 0.5 ? 0x689c54 : 0x6da358;
 }
 
 /** Desenha o mapa (1 px por tile) num canvas N x N, sem rotação. */
