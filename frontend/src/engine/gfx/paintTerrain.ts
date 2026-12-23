@@ -105,11 +105,25 @@ export function paintFoundation(mask: number): PaintedSprite {
         }
       }
       ctx.restore();
-      ctx.strokeStyle = css(shade(color, 0.6), 0.8);
-      ctx.lineWidth = 0.6;
+      // sombra suave de contato na base do muro
+      ctx.strokeStyle = css(0x000000, 0.28);
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
+      ctx.moveTo(la[0], la[1] + 0.2);
+      ctx.lineTo(lb[0], lb[1] + 0.2);
+      ctx.stroke();
+      // capeamento de pedra claro no topo da fundação
+      ctx.strokeStyle = css(shade(color, 1.24), 0.9);
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1] + 0.45);
+      ctx.lineTo(b[0], b[1] + 0.45);
+      ctx.stroke();
+      ctx.strokeStyle = css(shade(color, 0.52), 0.78);
+      ctx.lineWidth = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1] + 1.05);
+      ctx.lineTo(b[0], b[1] + 1.05);
       ctx.stroke();
     };
     if (!(mask & 8 && mask & 4)) face(top.W, top.S, low.S, low.W, 0xa79a84, 0x6d6252);
@@ -174,21 +188,34 @@ export function paintWater(v: number, frame: number) {
   return ground(
     `g.water.${v}.${frame}`,
     (pen, ctx) => {
-      blotches(pen, r, 4, [0x2f5ea4, 0x4274bc], 0.35);
-      ctx.lineWidth = 0.75;
-      for (let k = 0; k < 9; k++) {
+      blotches(pen, r, 5, [0x2a569a, 0x3f73be, 0x305ea6], 0.42);
+      const t = (frame / 4) * Math.PI * 2;
+      // suaves faixas de luz diagonal dando sensação de profundidade e ondulação
+      for (let k = 0; k < 4; k++) {
+        const phase = r() * Math.PI * 2 + t;
+        const [x, y] = pen.p(0.15 + r() * 0.7, 0.15 + r() * 0.7);
+        const shift = Math.sin(phase) * 2.2;
+        pen.ellipse(x + shift, y, 7 + r() * 5, 2 + r() * 1.4, 0x5c8fd1, 0.14 + 0.08 * Math.sin(phase));
+      }
+      ctx.lineWidth = 0.72;
+      for (let k = 0; k < 10; k++) {
         const [x, y] = pen.p(r(), r());
-        const len = 2.5 + r() * 4;
-        const phase = r() * Math.PI * 2 + (frame / 3) * Math.PI * 2;
-        const dx = Math.sin(phase) * 1.6;
-        ctx.strokeStyle = css(0x86afe2, 0.35 + 0.35 * (0.5 + 0.5 * Math.sin(phase)));
+        const len = 2.6 + r() * 4.2;
+        const phase = r() * Math.PI * 2 + t;
+        const dx = Math.sin(phase) * 1.9;
+        const glow = 0.5 + 0.5 * Math.sin(phase);
+        ctx.strokeStyle = css(0x9ac1ee, 0.28 + 0.36 * glow);
         ctx.beginPath();
         ctx.moveTo(x + dx - len, y);
-        ctx.quadraticCurveTo(x + dx, y - 1.1, x + dx + len, y);
+        ctx.quadraticCurveTo(x + dx, y - 1.25, x + dx + len, y);
         ctx.stroke();
+        if (k % 3 === 0 && glow > 0.78) {
+          ctx.fillStyle = css(0xe8f4ff, 0.55 * (glow - 0.7));
+          ctx.fillRect(x + dx - 0.9, y - 1.1, 1.8, 0.75);
+        }
       }
     },
-    0x3768b0,
+    0x3363ab,
   );
 }
 

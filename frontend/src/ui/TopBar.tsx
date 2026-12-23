@@ -14,9 +14,11 @@ export function TopBar() {
   const money = useGame((s) => s.money);
   const day = useGame((s) => s.day);
   const speed = useGame((s) => s.speed);
+  const vehicleCount = useGame((s) => s.vehicles.length);
+  const paused = speed === 0;
 
   return (
-    <div className="topbar panel">
+    <div className={`topbar panel ${paused ? 'paused' : ''}`}>
       <div className="brand">
         <div className="logo">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden>
@@ -26,7 +28,9 @@ export function TopBar() {
         </div>
         <div>
           <div className="brand-title">Ferrovias Horizonte</div>
-          <div className="brand-sub">Protótipo de layout</div>
+          <div className={`brand-sub ${paused ? 'is-paused' : ''}`}>
+            {paused ? 'Simulação pausada' : `${vehicleCount} veículo${vehicleCount === 1 ? '' : 's'} em operação`}
+          </div>
         </div>
       </div>
       <div className="divider" />

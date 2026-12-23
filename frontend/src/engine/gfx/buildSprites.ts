@@ -40,7 +40,7 @@ import type { SpriteRegistry } from './registry';
 export const GRASS_VARIANTS = 8;
 export const ROUGH_VARIANTS = 4;
 export const WATER_VARIANTS = 4;
-export const WATER_FRAMES = 3;
+export const WATER_FRAMES = 4;
 export const DIRT_VARIANTS = 4;
 export const PAVED_VARIANTS = 4;
 export const TREE_VARIANTS = 2;

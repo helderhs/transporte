@@ -37,10 +37,12 @@ export interface ObjectLayer {
 
 let tintNoise: Noise2D | null = null;
 let tintNoise2: Noise2D | null = null;
+let tintSeed = -1;
 
 /** Variação de cor em larga escala (deixa o gramado menos repetitivo). */
 export function groundTint(x: number, y: number, seed: number) {
-  if (!tintNoise) {
+  if (!tintNoise || tintSeed !== seed) {
+    tintSeed = seed;
     tintNoise = makeNoise2D(seed + 501);
     tintNoise2 = makeNoise2D(seed + 777);
   }

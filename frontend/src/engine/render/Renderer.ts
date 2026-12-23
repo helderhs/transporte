@@ -94,6 +94,21 @@ interface Popup {
   life: number;
 }
 
+interface Cloud {
+  g: Graphics;
+  x: number;
+  y: number;
+  speed: number;
+}
+
+interface Sparkle {
+  s: Sprite;
+  wx: number;
+  wy: number;
+  age: number;
+  life: number;
+}
+
 const LABEL_FONT = 'Inter, "Segoe UI", system-ui, sans-serif';
 
 export class Renderer {
@@ -104,6 +119,7 @@ export class Renderer {
   private overlay = new Graphics();
   private objectLayer = new Container({ isRenderGroup: true });
   private fxLayer = new Container();
+  private cloudLayer = new Container();
   private labelLayer = new Container();
   private chunks: Container[] = [];
   /** por chunk: [terreno base, camadas por cima (estrada, trilho, costa...)] */
@@ -113,6 +129,10 @@ export class Renderer {
   private ground: (Sprite[] | undefined)[] = [];
   private objects: (Sprite[] | undefined)[] = [];
   private water = new Map<number, { s: Sprite; v: number }>();
+  private waterTiles: number[] = [];
+  private sparkles: Sparkle[] = [];
+  private sparkleTimer = 0;
+  private clouds: Cloud[] = [];
   private vehicles = new Map<string, Sprite>();
   private signals = new Map<string, Sprite>();
   private particles: Particle[] = [];
@@ -156,7 +176,7 @@ export class Renderer {
     });
     host.appendChild(this.app.canvas);
     this.objectLayer.sortableChildren = true;
-    this.root.addChild(this.base, this.groundLayer, this.overlay, this.objectLayer, this.fxLayer, this.labelLayer);
+    this.root.addChild(this.base, this.groundLayer, this.overlay, this.objectLayer, this.fxLayer, this.cloudLayer, this.labelLayer);
     this.app.stage.addChild(this.root);
   }
 
@@ -192,9 +212,41 @@ export class Renderer {
       }
     }
     for (let k = 0; k < this.chunks.length; k++) this.drawUnderlay(k);
+    this.rebuildWaterIndex();
+    this.buildClouds();
     this.slopes.flush();
     this.buildTownLabels();
     this.syncStationLabels();
+  }
+
+  private rebuildWaterIndex() {
+    this.waterTiles = [...this.water.keys()];
+  }
+
+  /** Sombras macias de nuvens deslizando lentamente sobre o mapa. */
+  private buildClouds() {
+    for (const cl of this.clouds) cl.g.destroy();
+    this.clouds = [];
+    const N = this.world.size;
+    const count = 9;
+    for (let k = 0; k < count; k++) {
+      const g = new Graphics();
+      const s = 110 + ((k * 37) % 120);
+      const puffs = 4 + (k % 3);
+      for (let p = 0; p < puffs; p++) {
+        const ox = (p - puffs / 2) * s * 0.48 + ((k * 19 + p * 31) % 30) - 15;
+        const oy = (((p * 23 + k * 11) % 28) - 14) * 1.1;
+        const rx = s * (0.55 + ((p * 17 + k) % 10) * 0.03);
+        const ry = rx * 0.42;
+        g.ellipse(ox, oy, rx, ry).fill({ color: 0x0b1624, alpha: 0.032 });
+        g.ellipse(ox, oy, rx * 0.72, ry * 0.72).fill({ color: 0x0b1624, alpha: 0.025 });
+      }
+      const x = -N * 28 + (k / count) * N * 56;
+      const y = (k * 410 + 260) % (N * 28);
+      g.position.set(x, y);
+      this.cloudLayer.addChild(g);
+      this.clouds.push({ g, x, y, speed: 9 + (k % 4) * 3.5 });
+    }
   }
 
   private makeSprite(e: SpriteEntry) {
@@ -204,28 +256,69 @@ export class Renderer {
     return s;
   }
 
-  /** Base da "maquete": laterais de terra abaixo das bordas do mapa, acompanhando o relevo. */
+  /** Base da "maquete": corte geológico (turfa, terra, rocha) ou corte de água nas bordas de mar/rio. */
   drawBase() {
     const N = this.world.size;
+    const w = this.world;
     const W = tileToWorld(0, N);
     const S = tileToWorld(N, N);
     const E = tileToWorld(N, 0);
-    const d = 26;
+    const d = 28;
     const g = this.base;
     g.clear();
-    g.poly([W.x - 6, W.y + 10, S.x, S.y + d + 22, E.x + 6, E.y + 10, S.x, S.y + 6]).fill({ color: 0x000000, alpha: 0.25 });
-    // lateral esquerda (borda SW do mapa: cantos (cx, N)) e direita (borda SE: cantos (N, cy))
-    const side = (pts: { x: number; y: number }[], flatEnd: { x: number; y: number }, flatStart: { x: number; y: number }, color: number, strata: number) => {
-      const top = pts.flatMap((p) => [p.x, p.y]);
-      g.poly([...top, flatEnd.x, flatEnd.y + d, flatStart.x, flatStart.y + d]).fill(color);
-      g.poly([...top, ...pts.slice().reverse().flatMap((p) => [p.x, p.y + 3])]).fill({ color: strata, alpha: 0.55 });
+    // sombra projetada suave em duas camadas
+    g.poly([W.x - 14, W.y + 12, S.x, S.y + d + 34, E.x + 14, E.y + 12, S.x, S.y + 6]).fill({ color: 0x000000, alpha: 0.16 });
+    g.poly([W.x - 5, W.y + 10, S.x, S.y + d + 18, E.x + 5, E.y + 10, S.x, S.y + 6]).fill({ color: 0x000000, alpha: 0.24 });
+
+    const drawSegment = (
+      p0: { x: number; y: number },
+      p1: { x: number; y: number },
+      f0: { x: number; y: number },
+      f1: { x: number; y: number },
+      isWater: boolean,
+      rightFace: boolean,
+    ) => {
+      if (isWater) {
+        // corte lateral de água translúcida
+        const deep = rightFace ? 0x1c4378 : 0x255698;
+        const mid = rightFace ? 0x285a9c : 0x356eb8;
+        const foam = rightFace ? 0x5f94d6 : 0x7db3f0;
+        const bottom = 0x102847;
+        g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: deep, alpha: 0.96 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + 10, f0.x, f0.y + 10]).fill({ color: mid, alpha: 0.8 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 2.5, p0.x, p0.y + 2.5]).fill({ color: foam, alpha: 0.72 });
+        g.poly([f0.x, f0.y + d - 6, f1.x, f1.y + d - 6, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: bottom, alpha: 0.75 });
+      } else {
+        // corte geológico: grama/turfa, terra e base rochosa
+        const soil = rightFace ? 0x543c26 : 0x715337;
+        const sub = rightFace ? 0x3e2d1e : 0x553f2a;
+        const rock = rightFace ? 0x2a2118 : 0x382c20;
+        const turf = rightFace ? 0x396223 : 0x4b7e2c;
+        g.poly([p0.x, p0.y, p1.x, p1.y, f1.x, f1.y + d, f0.x, f0.y + d]).fill(soil);
+        g.poly([p0.x, p0.y + 10, p1.x, p1.y + 10, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: sub, alpha: 0.7 });
+        g.poly([f0.x, f0.y + d - 8, f1.x, f1.y + d - 8, f1.x, f1.y + d, f0.x, f0.y + d]).fill({ color: rock, alpha: 0.85 });
+        g.poly([p0.x, p0.y, p1.x, p1.y, p1.x, p1.y + 3.2, p0.x, p0.y + 3.2]).fill({ color: turf, alpha: 0.95 });
+      }
     };
-    const left: { x: number; y: number }[] = [];
-    for (let cx = 0; cx <= N; cx++) left.push(this.cornerPoint(cx, N));
-    const right: { x: number; y: number }[] = [];
-    for (let cy = N; cy >= 0; cy--) right.push(this.cornerPoint(N, cy));
-    side(left, S, W, 0x6a4e34, 0x3e2c1c);
-    side(right, E, S, 0x4e3926, 0x2e2014);
+
+    // lateral esquerda (borda SW: tiles (x, N - 1))
+    for (let x = 0; x < N; x++) {
+      const p0 = this.cornerPoint(x, N);
+      const p1 = this.cornerPoint(x + 1, N);
+      const f0 = tileToWorld(x, N);
+      const f1 = tileToWorld(x + 1, N);
+      drawSegment(p0, p1, f0, f1, w.isWater(x, N - 1), false);
+    }
+    // lateral direita (borda SE: tiles (N - 1, y))
+    for (let y = N - 1; y >= 0; y--) {
+      const p0 = this.cornerPoint(N, y + 1);
+      const p1 = this.cornerPoint(N, y);
+      const f0 = tileToWorld(N, y + 1);
+      const f1 = tileToWorld(N, y);
+      drawSegment(p0, p1, f0, f1, w.isWater(N - 1, y), true);
+    }
+    // friso de base sutil
+    g.moveTo(W.x, W.y + d).lineTo(S.x, S.y + d).lineTo(E.x, E.y + d).stroke({ width: 1, color: 0x0b0e14, alpha: 0.5 });
   }
 
   private chunkIndex(x: number, y: number) {
@@ -310,36 +403,49 @@ export class Renderer {
     }
     for (const k of chunks) this.drawUnderlay(k);
     this.buildObjects(x, y);
+    this.rebuildWaterIndex();
     this.slopes.flush();
   }
 
   // ------------------------------------------------------------ rótulos
 
-  private makeLabel(text: string, bg: number, sub?: string) {
+  private makeLabel(text: string, bg: number, sub?: string, accent?: number) {
     const c = new Container();
     const t = new Text({
       text,
-      style: { fontFamily: LABEL_FONT, fontSize: 13, fontWeight: '700', fill: 0xffffff, letterSpacing: 0.2 },
+      style: { fontFamily: LABEL_FONT, fontSize: 12.5, fontWeight: '700', fill: 0xffffff, letterSpacing: 0.25 },
       resolution: 2,
     });
-    let h = 20;
-    let wdt = t.width + 14;
+    const padL = accent !== undefined ? 11 : 8;
+    const padR = 9;
+    let h = 21;
+    let wdt = t.width + padL + padR;
     let st: Text | null = null;
     if (sub) {
-      st = new Text({ text: sub, style: { fontFamily: LABEL_FONT, fontSize: 10, fontWeight: '500', fill: 0xd8dde6 }, resolution: 2 });
-      h = 32;
-      wdt = Math.max(wdt, st.width + 14);
+      st = new Text({ text: sub, style: { fontFamily: LABEL_FONT, fontSize: 9.8, fontWeight: '500', fill: 0xdce3ee }, resolution: 2 });
+      h = 33;
+      wdt = Math.max(wdt, st.width + padL + padR);
     }
     const g = new Graphics();
-    g.roundRect(-wdt / 2 + 1, -h + 2, wdt, h, 6).fill({ color: 0x000000, alpha: 0.25 });
-    g.roundRect(-wdt / 2, -h, wdt, h, 6).fill({ color: bg, alpha: 0.86 });
-    g.roundRect(-wdt / 2, -h, wdt, h, 6).stroke({ width: 1, color: 0xffffff, alpha: 0.18 });
+    const x0 = -wdt / 2;
+    const y0 = -h - 4;
+    // sombra
+    g.roundRect(x0 + 1, y0 + 2, wdt, h, 6).fill({ color: 0x000000, alpha: 0.28 });
+    // ponteiro (setinha embaixo)
+    g.poly([-4, -4, 4, -4, 0, 1]).fill({ color: bg, alpha: 0.9 });
+    // corpo
+    g.roundRect(x0, y0, wdt, h, 6).fill({ color: bg, alpha: 0.9 });
+    if (accent !== undefined) {
+      g.roundRect(x0 + 3, y0 + 4, 3, h - 8, 1.5).fill({ color: accent, alpha: 0.95 });
+    }
+    g.roundRect(x0, y0, wdt, h, 6).stroke({ width: 1, color: 0xffffff, alpha: 0.16 });
+    const tx = accent !== undefined ? 2 : 0;
     t.anchor.set(0.5, 0);
-    t.position.set(0, -h + 3);
+    t.position.set(tx, y0 + 3);
     c.addChild(g, t);
     if (st) {
       st.anchor.set(0.5, 0);
-      st.position.set(0, -h + 18);
+      st.position.set(tx, y0 + 18);
       c.addChild(st);
     }
     return c;
@@ -349,9 +455,10 @@ export class Renderer {
     for (const l of this.townLabels) l.destroy({ children: true });
     this.townLabels = [];
     for (const t of this.world.towns) {
-      const c = this.makeLabel(t.name, 0x1b2230, `${t.population.toLocaleString('pt-BR')} habitantes`);
+      const accent = t.population >= 1500 ? 0xf5b942 : t.population >= 700 ? 0x6fa8ff : 0x8ea0b8;
+      const c = this.makeLabel(t.name, 0x161d2a, `${t.population.toLocaleString('pt-BR')} hab.`, accent);
       const p = this.groundPoint(t.x + 0.5, t.y + 0.5);
-      c.position.set(p.x, p.y - 40);
+      c.position.set(p.x, p.y - 38);
       this.labelLayer.addChild(c);
       this.townLabels.push(c);
     }
@@ -369,13 +476,15 @@ export class Renderer {
       seen.add(st.id);
       let c = this.stationLabels.get(st.id);
       if (!c) {
-        c = this.makeLabel(st.name, st.kind === 'rail' ? 0x1d5fbf : 0x9a5d0e, this.stationSubs.get(st.id) || undefined);
+        const bg = st.kind === 'rail' ? 0x173d78 : st.kind === 'truck' ? 0x6b3a16 : 0x6b470c;
+        const accent = st.kind === 'rail' ? 0x5da2ff : st.kind === 'truck' ? 0xff8a4c : 0xf5b942;
+        c = this.makeLabel(st.name, bg, this.stationSubs.get(st.id) || undefined, accent);
         this.labelLayer.addChild(c);
         this.stationLabels.set(st.id, c);
       }
       const mid = st.tiles[Math.floor(st.tiles.length / 2)];
       const p = this.groundPoint(mid.x + 0.5, mid.y + 0.5);
-      c.position.set(p.x, p.y - 30);
+      c.position.set(p.x, p.y - 28);
     }
     for (const [id, c] of this.stationLabels) {
       if (!seen.has(id)) {
@@ -504,12 +613,50 @@ export class Renderer {
 
   update(dt: number, simDt: number) {
     this.time += dt;
-    // animação da água
+    // animação da água (mais suave em 4 quadros)
     this.waterTimer += dt;
-    if (this.waterTimer > 0.6) {
+    if (this.waterTimer > 0.42) {
       this.waterTimer = 0;
       this.waterFrame = (this.waterFrame + 1) % WATER_FRAMES;
       for (const { s, v } of this.water.values()) s.texture = this.reg.get(`g.water.${v}.${this.waterFrame}`).texture;
+    }
+    // nuvens translúcidas deslizando devagar
+    const N = this.world.size;
+    for (const cl of this.clouds) {
+      cl.x += cl.speed * dt;
+      cl.y += cl.speed * 0.22 * dt;
+      if (cl.x > N * 36) cl.x = -N * 36;
+      if (cl.y > N * 34) cl.y = -240;
+      cl.g.position.set(cl.x, cl.y);
+    }
+    // brilhos do sol sobre a água (reaproveita fx.sparkle)
+    if (this.waterTiles.length && this.cam.zoom >= 0.35) {
+      this.sparkleTimer -= dt;
+      if (this.sparkleTimer <= 0 && this.sparkles.length < 28) {
+        this.sparkleTimer = 0.09;
+        const idx = this.waterTiles[Math.floor(Math.random() * this.waterTiles.length)];
+        const tx = idx % N;
+        const ty = (idx / N) | 0;
+        const p = tileToWorld(tx + 0.2 + Math.random() * 0.6, ty + 0.2 + Math.random() * 0.6, 0);
+        const s = this.makeSprite(this.reg.get('fx.sparkle'));
+        s.position.set(p.x, p.y);
+        s.alpha = 0;
+        this.fxLayer.addChild(s);
+        this.sparkles.push({ s, wx: p.x, wy: p.y, age: 0, life: 0.9 + Math.random() * 0.8 });
+      }
+    }
+    for (let k = this.sparkles.length - 1; k >= 0; k--) {
+      const sp = this.sparkles[k];
+      sp.age += dt;
+      const t = sp.age / sp.life;
+      if (t >= 1) {
+        sp.s.destroy();
+        this.sparkles.splice(k, 1);
+        continue;
+      }
+      const wave = Math.sin(t * Math.PI);
+      sp.s.alpha = 0.68 * wave;
+      sp.s.scale.set(0.5 * (0.65 + 0.55 * wave));
     }
     // partículas
     for (let k = this.particles.length - 1; k >= 0; k--) {
@@ -643,13 +790,19 @@ export class Renderer {
       this.lastZoom = z;
       const inv = 1 / z;
       const s = Math.min(inv, 2.2);
+      const townVis = z > 0.18;
+      const townAlpha = Math.max(0, Math.min(1, (z - 0.18) / 0.12));
       for (const l of this.townLabels) {
         l.scale.set(s);
-        l.visible = z > 0.18;
+        l.visible = townVis;
+        l.alpha = townAlpha;
       }
+      const stVis = z > 0.34;
+      const stAlpha = Math.max(0, Math.min(1, (z - 0.34) / 0.14));
       for (const l of this.stationLabels.values()) {
         l.scale.set(s * 0.9);
-        l.visible = z > 0.38;
+        l.visible = stVis;
+        l.alpha = stAlpha;
       }
     }
 

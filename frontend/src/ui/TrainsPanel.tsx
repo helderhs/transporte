@@ -51,7 +51,7 @@ export function VehicleRow({ v, compact }: { v: VehicleInfo; compact?: boolean }
           </div>
         )}
         <div className={`train-profit ${v.profit > 0 ? 'pos' : ''}`}>Lucro: {fmtMoney(v.profit)}</div>
-        <div className="veh-actions">
+        <div className="veh-actions" onClick={(e) => e.stopPropagation()}>
           <button
             className={`icon-btn xs ${v.stopped ? 'start' : ''}`}
             title={v.stopped ? (v.inDepot ? 'Partir do depósito' : 'Iniciar') : 'Parar'}
@@ -100,6 +100,7 @@ export function TrainsPanel() {
   const open = useGame((s) => s.vehiclesOpen);
   const trains = vehicles.filter((v) => v.type === 'train');
   const road = vehicles.filter((v) => v.type !== 'train');
+  const totalProfit = vehicles.reduce((sum, v) => sum + v.profit, 0);
 
   return (
     <div className={`trains panel ${open ? '' : 'closed'}`}>
@@ -107,6 +108,7 @@ export function TrainsPanel() {
         <TrainFront size={16} />
         <span>Veículos</span>
         <span className="badge">{vehicles.length}</span>
+        {totalProfit > 0 && <span className="fleet-profit">{fmtMoney(totalProfit)}</span>}
         <ChevronDown size={16} className="chev" />
       </button>
       {open && (

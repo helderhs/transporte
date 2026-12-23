@@ -22,6 +22,10 @@ interface VBox {
   windows?: { n: number; t0: number; t1: number; color: number };
   stripe?: { t0: number; t1: number; color: number };
   frontWin?: { t0: number; t1: number; color: number };
+  /** farol dianteiro quente (locomotivas / automotriz / ônibus / carros) */
+  headlight?: boolean;
+  /** lanterna traseira discreta */
+  taillight?: boolean;
 }
 
 export type VehicleKind =
@@ -78,7 +82,7 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
     { l0: -0.24, l1: -0.05, w0: -0.088, w1: 0.088, z0: 3.6, z1: 11, color: 0x2d5a3a, windows: { n: 1, t0: 0.45, t1: 0.82, color: 0x1c2630 } },
     { l0: -0.26, l1: -0.03, w0: -0.098, w1: 0.098, z0: 11, z1: 12, color: 0x1e1e1e, dep: 1 },
     { l0: -0.05, l1: 0.2, w0: -0.066, w1: 0.066, z0: 3.6, z1: 9.2, color: 0x2d5a3a, stripe: { t0: 0.55, t1: 0.66, color: 0xc9a23e } },
-    { l0: 0.2, l1: 0.255, w0: -0.066, w1: 0.066, z0: 3.6, z1: 9.2, color: 0x1a1a1a },
+    { l0: 0.2, l1: 0.255, w0: -0.066, w1: 0.066, z0: 3.6, z1: 9.2, color: 0x1a1a1a, headlight: true },
     { l0: 0.165, l1: 0.215, w0: -0.024, w1: 0.024, z0: 9.2, z1: 13.6, color: 0x161616, dep: 4 },
     { l0: 0.03, l1: 0.09, w0: -0.028, w1: 0.028, z0: 9.2, z1: 11, color: 0xc9a23e, dep: 3 },
     { l0: 0.245, l1: 0.27, w0: -0.08, w1: 0.08, z0: 1.8, z1: 3.8, color: 0xb02a20, dep: 4 },
@@ -96,6 +100,8 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
       stripe: { t0: 0.18, t1: 0.3, color: 0xf2efe6 },
       windows: { n: 2, t0: 0.55, t1: 0.82, color: GLASS },
       frontWin: { t0: 0.52, t1: 0.85, color: GLASS },
+      headlight: true,
+      taillight: true,
     },
     { l0: -0.2, l1: 0.2, w0: -0.07, w1: 0.07, z0: 11, z1: 12.2, color: 0x8d9094, dep: 1 },
   ],
@@ -104,7 +110,7 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
     { l0: -0.25, l1: -0.09, w0: -0.092, w1: 0.092, z0: 3.6, z1: 11.6, color: 0x1d2229, windows: { n: 1, t0: 0.48, t1: 0.82, color: 0x2a3644 } },
     { l0: -0.265, l1: -0.075, w0: -0.1, w1: 0.1, z0: 11.6, z1: 12.6, color: 0x111316, dep: 1 },
     { l0: -0.09, l1: 0.215, w0: -0.074, w1: 0.074, z0: 3.6, z1: 10, color: 0x23272d, stripe: { t0: 0.18, t1: 0.26, color: 0xc9a23e } },
-    { l0: 0.215, l1: 0.262, w0: -0.07, w1: 0.07, z0: 3.6, z1: 10, color: 0x141414 },
+    { l0: 0.215, l1: 0.262, w0: -0.07, w1: 0.07, z0: 3.6, z1: 10, color: 0x141414, headlight: true },
     { l0: 0.17, l1: 0.215, w0: -0.026, w1: 0.026, z0: 10, z1: 14.4, color: 0x121212, dep: 4 },
     { l0: 0.02, l1: 0.075, w0: -0.03, w1: 0.03, z0: 10, z1: 12, color: 0xd4ae48, dep: 3 },
     { l0: -0.05, l1: 0.0, w0: -0.022, w1: 0.022, z0: 10, z1: 11.2, color: 0xd4ae48, dep: 3 },
@@ -124,7 +130,7 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
       windows: { n: 3, t0: 0.6, t1: 0.82, color: GLASS },
     },
     // nariz rebaixado
-    { l0: 0.2, l1: 0.262, w0: -0.086, w1: 0.086, z0: 3, z1: 8.6, color: 0x1f4e8c, stripe: { t0: 0.36, t1: 0.56, color: 0xf5b942 }, frontWin: { t0: 0.7, t1: 0.95, color: GLASS } },
+    { l0: 0.2, l1: 0.262, w0: -0.086, w1: 0.086, z0: 3, z1: 8.6, color: 0x1f4e8c, stripe: { t0: 0.36, t1: 0.56, color: 0xf5b942 }, frontWin: { t0: 0.7, t1: 0.95, color: GLASS }, headlight: true },
     { l0: 0.17, l1: 0.205, w0: -0.08, w1: 0.08, z0: 8.6, z1: 11, color: 0x2b3a4c, dep: 1 },
     { l0: -0.22, l1: 0.16, w0: -0.07, w1: 0.07, z0: 11, z1: 11.9, color: 0xb8bec6, dep: 1 },
   ],
@@ -141,6 +147,8 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
       stripe: { t0: 0.46, t1: 0.88, color: 0xeee3c4 },
       windows: { n: 5, t0: 0.52, t1: 0.82, color: 0x2a3440 },
       frontWin: { t0: 0.5, t1: 0.85, color: GLASS },
+      headlight: true,
+      taillight: true,
     },
     { l0: -0.23, l1: 0.23, w0: -0.075, w1: 0.075, z0: 10.6, z1: 11.6, color: 0x5a5f63, dep: 1 },
     { l0: -0.05, l1: 0.05, w0: -0.04, w1: 0.04, z0: 11.6, z1: 12.6, color: 0x3a3d40, dep: 2 },
@@ -256,6 +264,7 @@ export const VEHICLE_SHAPES: Record<VehicleKind, VBox[]> = {
       stripe: { t0: 0.16, t1: 0.3, color: 0x1d3b6a },
       windows: { n: 5, t0: 0.5, t1: 0.86, color: GLASS },
       frontWin: { t0: 0.42, t1: 0.88, color: GLASS },
+      headlight: true,
     },
   ],
   truck_co: [
@@ -320,12 +329,30 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
             const s0 = (k + 0.18) / n;
             const s1 = (k + 0.82) / n;
             pen.fill(Pen.quad(face.fn, s0, b.windows.t0, s1, b.windows.t1), shade(b.windows.color, lt));
+            // reflexo sutil de céu no vidro
+            pen.fill(Pen.quad(face.fn, s0, (b.windows.t0 + b.windows.t1) * 0.52, s0 + (s1 - s0) * 0.38, b.windows.t1), 0xd8ecff, 0.24);
           }
         }
-      } else if (face.kind === 'front' && b.frontWin) {
-        pen.fill(Pen.quad(face.fn, 0.14, b.frontWin.t0, 0.86, b.frontWin.t1), shade(b.frontWin.color, lt));
-      } else if (b.stripe) {
-        pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
+      } else if (face.kind === 'front') {
+        if (b.frontWin) {
+          pen.fill(Pen.quad(face.fn, 0.14, b.frontWin.t0, 0.86, b.frontWin.t1), shade(b.frontWin.color, lt));
+          pen.fill(Pen.quad(face.fn, 0.16, (b.frontWin.t0 + b.frontWin.t1) * 0.5, 0.46, b.frontWin.t1), 0xd8ecff, 0.26);
+        } else if (b.stripe) {
+          pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
+        }
+        if (b.headlight) {
+          const [hx, hy] = face.fn(0.5, 0.32);
+          pen.circle(hx, hy, 1.8, 0xffe8a3, 0.32);
+          pen.circle(hx, hy, 0.85, 0xfff8dc, 0.95);
+        }
+      } else {
+        if (b.stripe) pen.fill(Pen.quad(face.fn, 0, b.stripe.t0, 1, b.stripe.t1), shade(b.stripe.color, lt));
+        if (b.taillight) {
+          for (const sx of [0.22, 0.78]) {
+            const [tx, ty] = face.fn(sx, 0.26);
+            pen.circle(tx, ty, 0.65, 0xff5a4f, 0.9);
+          }
+        }
       }
       pen.stroke(q, outline, 0.4, 0.85);
     }
@@ -337,18 +364,23 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
 
 export function paintVehicle(kind: VehicleKind, dir: number): PaintedSprite {
   return paint(`veh.${kind}.${dir}`, 48, 40, 24, 27, (ctx) => {
-    // sombra no chão
+    // sombra suave no chão (melhora o assentamento sobre trilhos e asfalto)
     const a = (dir * Math.PI) / 4;
-    const len = kind.startsWith('wagon') || ['steam', 'steam_big', 'diesel', 'diesel_fast', 'railcar'].includes(kind) ? 0.25 : 0.14;
+    const len = kind.startsWith('wagon') || ['steam', 'steam_big', 'diesel', 'diesel_fast', 'railcar'].includes(kind) ? 0.26 : 0.14;
     const pen = new Pen(ctx, 24, 27);
     const fu = Math.cos(a) * len;
     const fv = Math.sin(a) * len;
-    const ru = -Math.sin(a) * 0.09;
-    const rv = Math.cos(a) * 0.09;
+    const ru = -Math.sin(a) * 0.105;
+    const rv = Math.cos(a) * 0.105;
     pen.fill(
-      [pen.p(-fu - ru + 0.03, -fv - rv), pen.p(fu - ru + 0.03, fv - rv), pen.p(fu + ru + 0.03, fv + rv), pen.p(-fu + ru + 0.03, -fv + rv)],
+      [pen.p(-fu - ru + 0.035, -fv - rv + 0.01), pen.p(fu - ru + 0.035, fv - rv + 0.01), pen.p(fu + ru + 0.035, fv + rv + 0.01), pen.p(-fu + ru + 0.035, -fv + rv + 0.01)],
       0x000000,
-      0.22,
+      0.18,
+    );
+    pen.fill(
+      [pen.p(-fu - ru * 0.85 + 0.02, -fv - rv * 0.85), pen.p(fu - ru * 0.85 + 0.02, fv - rv * 0.85), pen.p(fu + ru * 0.85 + 0.02, fv + rv * 0.85), pen.p(-fu + ru * 0.85 + 0.02, -fv + rv * 0.85)],
+      0x000000,
+      0.14,
     );
     drawVehicle(ctx, 24, 27, dir, VEHICLE_SHAPES[kind]);
   });
