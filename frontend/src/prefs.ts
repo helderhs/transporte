@@ -1,3 +1,4 @@
+import { COMPANY_COLORS } from '@engine/world/company';
 import { useEffect, useState } from 'react';
 import type { GraphicsPref } from './scene/graphics';
 
@@ -7,6 +8,10 @@ export interface Prefs {
   scale: number;
   fps: boolean;
   graphics: GraphicsPref;
+  /** volume do som (0 = mudo) */
+  volume: number;
+  /** cor da companhia do jogador */
+  company: number;
   /** roteiro dos primeiros passos à vista */
   steps: boolean;
 }
@@ -24,8 +29,16 @@ export const GRAPHICS_OPTS: [GraphicsPref, string][] = [
   ['low', 'Leve'],
 ];
 
+export const VOLUMES: [number, string][] = [
+  [0, 'Mudo'],
+  [0.35, 'Baixo'],
+  [0.65, 'Médio'],
+  [1, 'Alto'],
+];
+export const DEFAULT_VOLUME = 0.65;
+
 const KEY = 'ferrovias.interface';
-const DEFAULTS: Prefs = { scale: 1, fps: import.meta.env.DEV, graphics: 'auto', steps: true };
+const DEFAULTS: Prefs = { scale: 1, fps: import.meta.env.DEV, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true };
 
 function load(): Prefs {
   try {
@@ -34,6 +47,8 @@ function load(): Prefs {
       scale: SCALES.some(([k]) => k === p.scale) ? p.scale : 1,
       fps: !!p.fps,
       graphics: GRAPHICS_OPTS.some(([k]) => k === p.graphics) ? p.graphics : 'auto',
+      volume: VOLUMES.some(([k]) => k === p.volume) ? p.volume : DEFAULT_VOLUME,
+      company: COMPANY_COLORS.some((c) => c.hex === p.company) ? p.company : COMPANY_COLORS[0].hex,
       steps: !!p.steps,
     };
   } catch {

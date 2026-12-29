@@ -5,8 +5,10 @@ import { bit, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { bakeMeshes } from './bake';
+import { buildFences } from './fence';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { InstancePool, instanceSphere } from './instances';
+import { companyPaint } from './livery';
 import { RailBuilder } from './rails';
 import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP } from './roads';
 import type { DetailLevel } from './scenery';
@@ -363,7 +365,10 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const by = tunY !== null ? tunY : zLocal(x, y, g.b[0], g.b[1]);
           // na boca do túnel o trilho acaba no fundo escuro: corta a ponta de dentro
           const inward = o === Obj.Tunnel ? structureInward(w, x, y) : -1;
-          const path = rails.piece(w, x, y, p, ay, by, inward === e0 ? 0.22 : 0, inward === e1 ? 0.78 : 1);
+          // no depósito, dentro do galpão, antes da parede do fundo
+          const back = o === Obj.RailDepot ? opposite(w.railDepots[w.objData[i]]?.dir ?? 0) : -1;
+          const cut = (e: number) => (e === inward ? 0.22 : e === back ? 0.08 : 0);
+          const path = rails.piece(w, x, y, p, ay, by, cut(e0), 1 - cut(e1));
 
           const stand = (list: THREE.Matrix4[], ox: number, oy: number, oz: number, ang: number) =>
             list.push(new THREE.Matrix4().makeRotationY(ang).setPosition(ox, oy, oz));
@@ -402,15 +407,15 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       } else if (o === Obj.Depot) {
         const dep = w.depots[w.objData[i]];
         if (dep) {
-          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), false);
+          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5));
           cur = [x, y];
           addDepotApron(roads, x, y, dep.dir);
         }
       } else if (o === Obj.RailDepot) {
         const dep = w.railDepots[w.objData[i]];
-        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), true);
+        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), w.railOwner[i]);
       } else if (o === Obj.Tunnel) {
-        buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, mats.stone);
+        buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, mats.stone, w.railOwner[i]);
       } else if (o === Obj.BridgeHead) {
         const br = w.bridges[w.objData[i]];
         if (br && !br.removed) {
@@ -418,11 +423,11 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const entryY = bridgeHeadEntryLvl(w, br, x, y) * ELEV;
           const deckY = bridgeDeckVisualY(w, br);
           const groundBaseY = w.tileBase(x, y) * ELEV;
-          buildBridgeHead3D(group, x, y, inward, entryY, deckY, groundBaseY, br.kind === 'road', mats);
+          buildBridgeHead3D(group, x, y, inward, entryY, deckY, groundBaseY, br.kind === 'road', mats, w.railOwner[i]);
         }
       } else if (o === Obj.Waypoint) {
         const wp = w.waypoints[w.objData[i]];
-        if (wp) buildWaypoint3D(group, x, y, wp.axis, zOf(x + 0.5, y + 0.5));
+        if (wp) buildWaypoint3D(group, x, y, wp.axis, zOf(x + 0.5, y + 0.5), w.railOwner[i]);
       }
 
       const bid = w.bridgeAt[i];
@@ -435,7 +440,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const spanPos = axis === 0 ? Math.abs(x - br.x0) : Math.abs(y - br.y0);
         const spanLen = axis === 0 ? Math.abs(br.x1 - br.x0) : Math.abs(br.y1 - br.y0);
         const wantPillar = !obstructedBelow && (w.isWater(x, y) ? spanPos % 2 === 1 : spanLen <= 2 || spanPos % 2 === 1 || spanPos === 1);
-        buildBridgeDeck3D(group, x, y, axis, deckY, groundY, br.kind === 'road', mats, wantPillar);
+        buildBridgeDeck3D(group, x, y, axis, deckY, groundY, br.kind === 'road', mats, wantPillar, w.railOwner[w.idx(br.x0, br.y0)]);
       }
     }
   }
@@ -488,6 +493,10 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
 
   bakeMeshes(group, live);
 
+  const fences = buildFences(w, { x0: bx0, y0: by0, x1: bx1, y1: by1 });
+  for (const m of [...fences.near, ...fences.far]) group.add(m);
+  for (const m of fences.far) m.visible = false;
+
   if (!roads.empty) group.add(roads.build(mats.road));
   if (!rails.bed.empty) group.add(rails.bed.build(mats.bed));
   if (!rails.web.empty) group.add(rails.web.build(mats.web));
@@ -519,6 +528,8 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
     props,
     setDetail: (level) => {
       if (ties) ties.visible = level < 2;
+      for (const m of fences.near) m.visible = level === 0;
+      for (const m of fences.far) m.visible = level > 0;
     },
     updateSignals: (redFn) => {
       signals.forEach((s, k) => {
@@ -649,15 +660,22 @@ function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y:
   return { tileIdx, barA: a.pivot, barB: b.pivot, lampA: a.lamp, lampB: b.lamp };
 }
 
+/** Estação perto de indústria e longe de cidade: visual de carga (doca, guindaste) em vez da cobertura de vidro. */
+export function isFreightStation(w: World, x: number, y: number) {
+  const nearInd = w.industries.some((ind) => Math.hypot(ind.x + ind.w * 0.5 - x, ind.y + ind.h * 0.5 - y) < 6.5);
+  return nearInd && !w.towns.some((t) => Math.hypot(t.x - x, t.y - y) < 7);
+}
+
+/** O trilho da plataforma corre ao longo de y (e não de x)? */
+export const stationTurned = (w: World, x: number, y: number, axis: number) => axis !== 0 && w.track[w.idx(x, y)] !== 1 << TRACK_X;
+
 function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axis: number, baseY: number, lampMats: THREE.Matrix4[]) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
-  if (axis !== 0 && w.track[w.idx(x, y)] !== 1 << TRACK_X) g.rotation.y = -Math.PI / 2;
+  if (stationTurned(w, x, y, axis)) g.rotation.y = -Math.PI / 2;
 
   // estação próxima a indústria (longe de cidade) ganha visual industrial de carga!
-  const nearInd = w.industries.some((ind) => Math.hypot(ind.x + ind.w * 0.5 - x, ind.y + ind.h * 0.5 - y) < 6.5);
-  const nearTown = w.towns.some((t) => Math.hypot(t.x - x, t.y - y) < 7);
-  const isFreight = nearInd && !nearTown;
+  const isFreight = isFreightStation(w, x, y);
 
   const platMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xaba396 : 0xcfcac0, roughness: 0.85 });
   const stripeMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xd97d38 : 0xf5c04e, roughness: 0.48 });
@@ -687,11 +705,7 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
     // galpão lateral de carga (variado por posição) e guindaste apoiado em colunas reais!
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x36414f, roughness: 0.45, metalness: 0.62 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.68, metalness: 0.35 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x8f6b47, roughness: 0.9 });
     const brickMat = new THREE.MeshStandardMaterial({ color: 0x9c5742, roughness: 0.86 });
-    const cargoMatA = new THREE.MeshStandardMaterial({ color: 0x292826, roughness: 0.96, flatShading: true });
-    const cargoMatB = new THREE.MeshStandardMaterial({ color: 0xb88b4a, roughness: 0.85 });
-    const cargoMatC = new THREE.MeshStandardMaterial({ color: 0x3a6a9c, roughness: 0.65 });
 
     const variant = Math.abs(x + y) % 3;
     const isEnd = Math.abs(x * 3 + y) % 4 === 0;
@@ -754,27 +768,6 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
       g.add(trolley);
     }
 
-    // carga variada na plataforma aberta (pilhas de carvão, engradados, contêiner!)
-    if (variant === 0) {
-      const pile = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), cargoMatA);
-      pile.scale.set(1.6, 0.6, 0.72);
-      pile.position.set(0, 0.2, 0.34);
-      pile.castShadow = true;
-      g.add(pile);
-    } else if (variant === 1) {
-      for (const [cx, cz, h, mat] of [[-0.2, 0.34, 0.14, cargoMatB], [0.06, 0.34, 0.18, woodMat], [0.28, 0.35, 0.12, cargoMatB]] as const) {
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.18, h, 0.16), mat);
-        crate.position.set(cx, 0.14 + h * 0.5, cz);
-        crate.castShadow = true;
-        g.add(crate);
-      }
-    } else {
-      const cont = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.2, 0.2), cargoMatC);
-      cont.position.set(0.06, 0.24, 0.34);
-      cont.castShadow = true;
-      g.add(cont);
-    }
-
     // luminária quente sob a marquise
     lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5, baseY + 0.58, y + 0.5 + (g.rotation.y === 0 ? -0.26 : 0)));
     parent.add(g);
@@ -816,9 +809,9 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
     g.add(arch);
   }
 
-  // frisos laterais dourados
+  // frisos laterais na cor da companhia
   for (const s of [-0.49, 0.49]) {
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(1, 0.025, 0.025), stripeMat);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.028), companyPaint(w.railOwner[w.idx(x, y)]));
     trim.position.set(0, 0.55, s);
     g.add(trim);
   }
@@ -874,14 +867,16 @@ function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number
   parent.add(g);
 }
 
-function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, isRail: boolean) {
+/** Garagem ou, com `owner`, depósito ferroviário daquela companhia. */
+function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, owner = 0) {
+  const isRail = owner > 0;
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
 
   const wallMat = new THREE.MeshStandardMaterial({ color: isRail ? 0xa65842 : 0xd8cbb0, roughness: 0.84 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x414b57, roughness: 0.72 });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf5c04e, roughness: 0.42 });
+  const stripeMat = isRail ? companyPaint(owner) : new THREE.MeshStandardMaterial({ color: 0xf5c04e, roughness: 0.42 });
   const doorMat = new THREE.MeshStandardMaterial({ color: 0x16191f, roughness: 0.9 });
 
   const bw = isRail ? 0.88 : 0.62;
@@ -920,7 +915,7 @@ function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, ba
   parent.add(g);
 }
 
-function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, stoneMat: THREE.Material) {
+function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, stoneMat: THREE.Material, owner: number) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
@@ -954,6 +949,11 @@ function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: num
   coping.castShadow = true;
   coping.receiveShadow = true;
   g.add(coping);
+
+  // faixa da companhia logo abaixo da cornija, na face da boca
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.055, 1.0), companyPaint(owner));
+  band.position.set(0.135, 0.725, 0);
+  g.add(band);
 
   // fundo escuro profundo da galeria (totalmente contido dentro do portal — nada vaza pela frente nem por trás!)
   const back = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.56, 0.54), darkMat);
@@ -1064,6 +1064,7 @@ function buildBridgeHead3D(
   groundBaseY: number,
   isRoad: boolean,
   m: BridgeMaterials,
+  owner: number,
 ) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, entryY, y + 0.5);
@@ -1121,7 +1122,7 @@ function buildBridgeHead3D(
   // guarda-corpo metálico leve e elegante nas duas laterais
   const guardMat = isRoad ? m.roadGuard : m.steel;
   for (const s of [-0.32, 0.32]) {
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.024, 0.024), guardMat);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.024, 0.024), isRoad ? guardMat : companyPaint(owner));
     topBar.position.set(0, 0.17, s);
     deckGroup.add(topBar);
     const midBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.014, 0.016), guardMat);
@@ -1147,6 +1148,7 @@ function buildBridgeDeck3D(
   isRoad: boolean,
   m: BridgeMaterials,
   wantPillar: boolean,
+  owner: number,
 ) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, deckY, y + 0.5);
@@ -1201,7 +1203,7 @@ function buildBridgeDeck3D(
       const bot = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.038, 0.044), m.steelDark);
       bot.position.set(0, 0.02, s);
       g.add(bot);
-      const top = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.042, 0.048), m.steel);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.042, 0.048), companyPaint(owner));
       top.position.set(0, trussH, s);
       top.castShadow = true;
       g.add(top);
@@ -1267,13 +1269,12 @@ function buildBridgeDeck3D(
   parent.add(g);
 }
 
-function buildWaypoint3D(parent: THREE.Group, x: number, y: number, axis: number, baseY: number) {
+function buildWaypoint3D(parent: THREE.Group, x: number, y: number, axis: number, baseY: number, owner: number) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   if (axis === 1) g.rotation.y = -Math.PI / 2;
 
   const mat = new THREE.MeshStandardMaterial({ color: 0x36414f, roughness: 0.42, metalness: 0.65 });
-  const signMat = new THREE.MeshStandardMaterial({ color: 0xf5c04e, roughness: 0.35, emissive: 0x705010, emissiveIntensity: 0.25 });
   for (const s of [-0.38, 0.38]) {
     const p = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.68, 0.06), mat);
     p.position.set(0, 0.34, s);
@@ -1283,7 +1284,7 @@ function buildWaypoint3D(parent: THREE.Group, x: number, y: number, axis: number
   const beam = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.84), mat);
   beam.position.set(0, 0.66, 0);
   g.add(beam);
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.34), signMat);
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.34), companyPaint(owner));
   sign.position.set(0, 0.72, 0);
   g.add(sign);
   parent.add(g);

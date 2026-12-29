@@ -8,14 +8,16 @@ export interface GraphicsLevel {
   samples: number;
   shadowSize: number;
   bloom: boolean;
+  /** capim e flores perto da câmera */
+  cover: boolean;
   /** distância da câmera ao bloco em que ele passa para o nível de detalhe 1 e 2 */
   lod: [number, number];
 }
 
 export const GRAPHICS: Record<Exclude<GraphicsPref, 'auto'>, GraphicsLevel> = {
-  high: { pixelRatio: 2, samples: 4, shadowSize: 2048, bloom: true, lod: [42, 100] },
-  medium: { pixelRatio: 1.25, samples: 4, shadowSize: 2048, bloom: true, lod: [28, 70] },
-  low: { pixelRatio: 0.85, samples: 0, shadowSize: 1024, bloom: false, lod: [16, 45] },
+  high: { pixelRatio: 2, samples: 4, shadowSize: 2048, bloom: true, cover: true, lod: [42, 100] },
+  medium: { pixelRatio: 1.25, samples: 4, shadowSize: 2048, bloom: true, cover: true, lod: [28, 70] },
+  low: { pixelRatio: 0.85, samples: 0, shadowSize: 1024, bloom: false, cover: false, lod: [16, 45] },
 };
 
 const AUTO_STEPS = ['high', 'medium', 'low'] as const;

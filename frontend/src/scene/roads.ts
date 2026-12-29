@@ -8,7 +8,7 @@ import { ROAD_COLS } from './textures';
 /** Topo do asfalto acima do terreno. */
 export const ROAD_TOP = 0.04;
 /** Calçada: topo e borda externa. */
-const WALK_TOP = 0.062;
+export const WALK_TOP = 0.062;
 const WALK_OUT = 0.34;
 const SHOULDER_OUT = 0.3;
 /** faixa junto à borda (linha branca / sarjeta) que acompanha as esquinas */

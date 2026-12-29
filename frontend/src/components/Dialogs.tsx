@@ -1,6 +1,8 @@
 import { CircleHelp, Dices, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
+import { COMPANY_COLORS } from '@engine/world/company';
 import { useEffect, useState, type ReactNode } from 'react';
-import { GRAPHICS_OPTS, SCALES, type Prefs } from '../prefs';
+import { hexColor } from '../format';
+import { GRAPHICS_OPTS, SCALES, VOLUMES, type Prefs } from '../prefs';
 import type { CarView } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { Logo } from './icons';
@@ -34,6 +36,8 @@ const HELP: [string, [string[], string][]][] = [
       [['Clique'], 'Abrir trem, estação, cidade, indústria ou depósito'],
       [['Espaço'], 'Pausar e continuar'],
       [['Esc'], 'Cancelar, fechar ou abrir o menu'],
+      [['P'], 'Modo foto'],
+      [['M'], 'Ligar e desligar o som'],
       [['?'], 'Esta ajuda'],
     ],
   ],
@@ -70,6 +74,22 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
   );
 }
 
+/** Escolha entre poucas opções, uma sempre ligada. */
+function Pick<T extends string | number>({ label, title, value, options, onPick }: { label: string; title?: string; value: T; options: [T, string][]; onPick: (v: T) => void }) {
+  return (
+    <div className="opt">
+      <span title={title}>{label}</span>
+      <div className="seg">
+        {options.map(([k, name]) => (
+          <button key={k} className={value === k ? 'active' : ''} aria-pressed={value === k} onClick={() => onPick(k)}>
+            {name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export interface MenuDialogProps {
   seed: number;
   prefs: Prefs;
@@ -103,27 +123,17 @@ export function MenuDialog(p: MenuDialogProps) {
         {item(<CircleHelp size={18} />, 'Controles', p.onHelp)}
         {item(full ? <Minimize size={18} /> : <Maximize size={18} />, full ? 'Sair da tela cheia' : 'Tela cheia', toggleFull)}
       </div>
+      <h3 id="company-color">Cor da companhia</h3>
+      <div className="swatches" role="radiogroup" aria-labelledby="company-color">
+        {COMPANY_COLORS.map((c) => (
+          <button key={c.hex} role="radio" aria-checked={p.prefs.company === c.hex} aria-label={c.name} title={c.name} style={{ background: hexColor(c.hex) }} onClick={() => p.onPrefs({ company: c.hex })} />
+        ))}
+      </div>
+      <p className="muted swatches-hint">Pinta a cerca da sua ferrovia, as estações, os depósitos e as pontes.</p>
       <h3>Interface</h3>
-      <div className="opt">
-        <span>Tamanho</span>
-        <div className="seg">
-          {SCALES.map(([k, label]) => (
-            <button key={k} className={p.prefs.scale === k ? 'active' : ''} aria-pressed={p.prefs.scale === k} onClick={() => p.onPrefs({ scale: k })}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="opt">
-        <span title="No automático, a qualidade baixa sozinha se o jogo ficar lento">Gráficos</span>
-        <div className="seg">
-          {GRAPHICS_OPTS.map(([k, label]) => (
-            <button key={k} className={p.prefs.graphics === k ? 'active' : ''} aria-pressed={p.prefs.graphics === k} onClick={() => p.onPrefs({ graphics: k })}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Pick label="Tamanho" value={p.prefs.scale} options={SCALES} onPick={(scale) => p.onPrefs({ scale })} />
+      <Pick label="Gráficos" title="No automático, a qualidade baixa sozinha se o jogo ficar lento" value={p.prefs.graphics} options={GRAPHICS_OPTS} onPick={(graphics) => p.onPrefs({ graphics })} />
+      <Pick label="Som" value={p.prefs.volume} options={VOLUMES} onPick={(volume) => p.onPrefs({ volume })} />
       <Toggle label="Primeiros passos" on={p.prefs.steps} onChange={(steps) => p.onPrefs({ steps })} />
       <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
       <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />

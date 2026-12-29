@@ -7,15 +7,21 @@ import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { instanceSphere } from './instances';
 import { ELEV } from './terrain';
+import type { Spinner } from './spinners';
 import type { ProceduralTextures } from './textures';
+import { swayInWind } from './wind';
 
 export interface SceneryResult {
   group: THREE.Group;
   chimneys: { x: number; y: number; z: number; size: number; color: number }[];
+  /** cata-ventos e polias (desenhados e girados por fora) */
+  spinners: Spinner[];
   /** 0 = completo (perto), 1 = simplificado, 2 = silhueta (longe) */
   setDetail: (level: DetailLevel) => void;
+  /** câmera quase em cima do bloco: só aí as copas usam a malha mais fina */
+  setClose: (on: boolean) => void;
   /** o que se vê no nível 2 (o `FarScenery` junta isso de vários blocos) */
-  farParts: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry }[];
+  farParts: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry; count: number }[];
   /** troca a vegetação por versões leves só enquanto o mapa de sombras é desenhado */
   shadowGeos: (on: boolean) => void;
   dispose: () => void;
@@ -55,7 +61,7 @@ function makeInstanced(
 }
 
 /** Copa de árvore esculpida organicamente com AO por vértice (base escura -> topo luminoso). */
-function makeSculptedFoliageGeo(radius: number, detail = 2): THREE.BufferGeometry {
+function makeSculptedFoliageGeo(radius: number, detail = 2, light = 1): THREE.BufferGeometry {
   const geo = new THREE.IcosahedronGeometry(radius, detail);
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -69,7 +75,7 @@ function makeSculptedFoliageGeo(radius: number, detail = 2): THREE.BufferGeometr
     z *= n;
     pos.setXYZ(i, x, y, z);
     const h = Math.max(0, Math.min(1, (y / radius + 1) * 0.5));
-    const shade = 0.62 + h * 0.52;
+    const shade = (0.62 + h * 0.52) * light;
     colors[i * 3] = shade * (0.94 + h * 0.1);
     colors[i * 3 + 1] = shade * (0.97 + h * 0.06);
     colors[i * 3 + 2] = shade * (1.06 - h * 0.12);
@@ -202,7 +208,7 @@ function makeCropRowGeo(segs: number, lumpy: boolean, round = false): THREE.Buff
 }
 
 /** Monte de carvão: baixo, largo e irregular, com a base no chão (raio 0,65, altura 1). */
-function makeHeapGeo(): THREE.BufferGeometry {
+export function makeHeapGeo(): THREE.BufferGeometry {
   const ico = new THREE.IcosahedronGeometry(1, 3);
   ico.deleteAttribute('normal');
   ico.deleteAttribute('uv');
@@ -245,7 +251,11 @@ const SHARED_BOX_GEO = markShared(new THREE.BoxGeometry(1, 1, 1));
 // a vegetação é quase toda a geometria do mapa (~170 mil copas): longe da câmera usa versões leves
 const FOLIAGE_LOW_GEO = markShared(makeSculptedFoliageGeo(0.24, 0));
 const FOLIAGE_MID_GEO = markShared(makeSculptedFoliageGeo(0.24, 1));
-const FOLIAGE_LOD: LodGeos = [markShared(makeSculptedFoliageGeo(0.24, 2)), FOLIAGE_MID_GEO, FOLIAGE_LOW_GEO];
+/** de longe a árvore é uma copa só, do tamanho das três juntas */
+const FOLIAGE_FAR_GEO = markShared(makeSculptedFoliageGeo(0.295, 0, 1.06));
+const FOLIAGE_LOD: LodGeos = [FOLIAGE_MID_GEO, FOLIAGE_MID_GEO, FOLIAGE_FAR_GEO];
+/** a copa fina tem 4× mais triângulos: a diferença só se vê a uns 20 tiles da câmera */
+const FOLIAGE_CLOSE_GEO = markShared(makeSculptedFoliageGeo(0.24, 2));
 const HEDGE_LOD: LodGeos = [FOLIAGE_MID_GEO, FOLIAGE_LOW_GEO, FOLIAGE_LOW_GEO];
 const PINE_LOD: LodGeos = [markShared(makeSoftPineGeo()), markShared(makeSoftPineGeo(7, 1, true)), markShared(makeSoftPineGeo(5, 1, true))];
 const TRUNK_LOD: LodGeos = [
@@ -299,6 +309,8 @@ function makeMaterials(tex: ProceduralTextures) {
   return {
     // folhagem suave com AO por vértice (visual estilo Dorfromantik / Tiny Glade!)
     foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }),
+    crown: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0.034, lean: 0.09, sheen: 0 }),
+    crop: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0, lean: 0.4, sheen: 0.22 }),
     trunk: new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 }),
     rock: new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true }),
     houseA: facade(tex.facadeHouse),
@@ -331,10 +343,14 @@ export function buildScenery(
   const by1 = bounds ? Math.min(N - 1, bounds.y1) : N - 1;
   const group = new THREE.Group();
   const chimneys: SceneryResult['chimneys'] = [];
+  const spinners: Spinner[] = [];
 
   const trunks: Item[] = [];
   const roundCrowns: Item[] = [];
+  /** as copas menores de cada árvore (as primeiras a sumir de longe) */
+  const sideCrowns: Item[] = [];
   const coneCrowns: Item[] = [];
+  const spires: Item[] = [];
   const hedges: Item[] = [];
   const rocks: Item[] = [];
   const ridges: Item[] = [];
@@ -429,7 +445,7 @@ export function buildScenery(
         const rs = scale * (k === 0 ? 1.06 : 0.72 + hash2(seed, k + 9, 61) * 0.18);
         dummy.scale.set(rs, rs * 0.88, rs);
         dummy.updateMatrix();
-        roundCrowns.push({ matrix: dummy.matrix.clone(), color: col.clone().multiplyScalar(0.94 + k * 0.06) });
+        (k ? sideCrowns : roundCrowns).push({ matrix: dummy.matrix.clone(), color: col.clone().multiplyScalar(0.94 + k * 0.06) });
       }
     }
   };
@@ -546,7 +562,7 @@ export function buildScenery(
           put(housesBodyA, cx + 0.06, by + 0.28, cz, 0.68, 0.56, 0.5, def.wall);
           put(roofsGable, cx + 0.06, by + 0.56, cz, 0.74, 0.28, 0.58, def.roof);
           put(plainWalls, cx - 0.25, by + 0.62, cz + 0.14, 0.24, 1.24, 0.24, def.wall);
-          put(coneCrowns, cx - 0.25, by + 1.56, cz + 0.14, 0.22, 0.72, 0.22, 0x46586a);
+          put(spires, cx - 0.25, by + 1.56, cz + 0.14, 0.22, 0.72, 0.22, 0x46586a);
           // cruz dourada
           put(plainWalls, cx - 0.25, by + 1.98, cz + 0.14, 0.03, 0.16, 0.03, 0xe5c058);
           put(plainWalls, cx - 0.25, by + 2.0, cz + 0.14, 0.1, 0.03, 0.03, 0xe5c058);
@@ -705,7 +721,8 @@ export function buildScenery(
           // fardos de feno e o cata-vento do poço
           for (const [ox, oy, oz] of [[0.12, 0.09, 0.26], [0.3, 0.09, 0.26], [0.21, 0.235, 0.26], [0.32, 0.09, 0.02]]) put(cyls, cx + ox, by + oy, cz + oz, 0.17, 0.18, 0.17, 0xdcb95a, Math.PI / 2);
           for (const [ox, oz] of [[-0.09, -0.09], [0.09, -0.09], [-0.09, 0.09], [0.09, 0.09]]) beam(plainWalls, [cx - 0.24 + ox, by, cz - 0.2 + oz], [cx - 0.24 + ox * 0.2, by + 0.78, cz - 0.2 + oz * 0.2], 0.016, 0.016, 0x8d8f90);
-          for (let k = 0; k < 4; k++) put(plainWalls, cx - 0.24, by + 0.82, cz - 0.15, 0.34, 0.05, 0.012, 0xe9ebec, 0, 0, (k * Math.PI) / 4);
+          spinners.push({ kind: 'fan', x: cx - 0.24, y: by + 0.82, z: cz - 0.13, seed: x * 3 + y });
+          put(plainWalls, cx - 0.24, by + 0.82, cz - 0.23, 0.014, 0.014, 0.18, 0x8d8f90);
           put(plainWalls, cx - 0.24, by + 0.82, cz - 0.33, 0.012, 0.1, 0.15, 0xc24a3a);
         } else if (key === 'coal_tower') {
           // torre do poço: cavalete de aço com as duas polias no alto e as escoras até a casa do guincho
@@ -721,10 +738,10 @@ export function buildScenery(
             for (const ox of [-0.19, 0.19]) put(plainWalls, cx + ox * k, by + oy, tz, 0.022, 0.022, 0.32 * k, 0x4b5662);
           }
           put(plainWalls, cx, top + 0.01, tz, 0.26, 0.03, 0.24, 0x39424d);
-          for (const s of [-1, 1]) {
-            put(cyls, cx + s * 0.055, top + 0.13, tz, 0.25, 0.03, 0.25, 0xb7402f, 0, 0, Math.PI / 2);
-            put(cyls, cx + s * 0.055, top + 0.13, tz, 0.09, 0.045, 0.09, 0x2b3038, 0, 0, Math.PI / 2);
-          }
+          [-1, 1].forEach((s, k) => {
+            spinners.push({ kind: 'sheave', x: cx + s * 0.055, y: top + 0.13, z: tz, seed: (x * 5 + y) * 2 + k });
+            for (const oz of [-0.03, 0.03]) put(plainWalls, cx + s * 0.09, top + 0.07, tz + oz, 0.012, 0.14, 0.02, 0x39424d, oz * 5);
+          });
         } else if (key === 'factory_hall') {
           put(factoryBody, cx, by + 0.28, cz, 0.86, 0.56, 0.78, 0xb86d52);
           put(roofsSaw, cx, by + 0.56, cz, 0.88, 0.22, 0.8, 0x707882);
@@ -756,21 +773,47 @@ export function buildScenery(
   }
 
   const mats = sceneryMaterials(tex);
-  const lods: { mesh: THREE.InstancedMesh; geos: LodGeos }[] = [];
-  const addLod = (geos: LodGeos, mat: THREE.Material, items: Item[], castShadow = true) => {
-    const mesh = makeInstanced(group, geos[0]!, mat, items, castShadow);
-    if (mesh) lods.push({ mesh, geos });
+  interface Lod {
+    mesh: THREE.InstancedMesh;
+    geos: LodGeos;
+    close?: THREE.BufferGeometry;
+    /** sombra: sempre, só no nível 0 (peça miúda) ou nunca */
+    shadow: 'all' | 'near' | 'none';
+    /** cópias ao todo e no nível 2 (as primeiras da lista) */
+    total: number;
+    few: number;
+    /** malha da sombra no nível 0, se não for a do nível 2 */
+    shade?: THREE.BufferGeometry;
+  }
+  const lods: Lod[] = [];
+  const addLod = (geos: LodGeos, mat: THREE.Material, items: Item[], shadow: Lod['shadow'] = 'all', extra: Partial<Lod> = {}) => {
+    const mesh = makeInstanced(group, geos[0]!, mat, items, shadow !== 'none');
+    if (mesh) lods.push({ mesh, geos, shadow, total: items.length, few: items.length, ...extra });
   };
-  addLod(TRUNK_LOD, mats.trunk, trunks);
-  addLod(FOLIAGE_LOD, mats.foliage, roundCrowns);
-  addLod(PINE_LOD, mats.foliage, coneCrowns);
-  addLod(HEDGE_LOD, mats.foliage, hedges);
-  addLod(ROCK_LOD, mats.rock, rocks);
-  addLod(RIDGE_LOD, mats.foliage, ridges, false);
-  addLod(LUMPS_LOD, mats.foliage, lumps, false);
-  addLod(FENCE_LOD, mats.wall, fences);
+  addLod(TRUNK_LOD, mats.trunk, trunks, 'near');
+  addLod(FOLIAGE_LOD, mats.crown, [...roundCrowns, ...sideCrowns], 'all', { close: FOLIAGE_CLOSE_GEO, shade: FOLIAGE_LOW_GEO, few: roundCrowns.length });
+  addLod(PINE_LOD, mats.crown, coneCrowns);
+  addLod(PINE_LOD, mats.foliage, spires);
+  addLod(HEDGE_LOD, mats.foliage, hedges, 'near');
+  addLod(ROCK_LOD, mats.rock, rocks, 'near');
+  addLod(RIDGE_LOD, mats.crop, ridges, 'none');
+  addLod(LUMPS_LOD, mats.crop, lumps, 'none');
+  addLod(FENCE_LOD, mats.wall, fences, 'near');
 
-  let level0 = true;
+  let level: DetailLevel = 0;
+  let near = false;
+  const show = (l: Lod, geo: THREE.BufferGeometry | null, lv: DetailLevel) => {
+    l.mesh.count = lv === 2 ? l.few : l.total;
+    l.mesh.visible = !!geo && l.mesh.count > 0;
+    if (geo) l.mesh.geometry = geo;
+  };
+  const drawn = (l: Lod) => (near && level === 0 && l.close) || l.geos[level];
+  const refresh = () => {
+    for (const l of lods) {
+      show(l, drawn(l), level);
+      l.mesh.castShadow = l.shadow === 'all' || (l.shadow === 'near' && level === 0);
+    }
+  };
   const solids: THREE.InstancedMesh[] = [];
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, items: Item[]) => {
     const mesh = makeInstanced(group, geo, mat, items);
@@ -794,19 +837,23 @@ export function buildScenery(
   return {
     group,
     chimneys,
-    setDetail: (level) => {
-      level0 = level === 0;
-      for (const { mesh, geos } of lods) {
-        const geo = geos[level];
-        mesh.visible = !!geo;
-        if (geo) mesh.geometry = geo;
-      }
+    spinners,
+    setDetail: (l) => {
+      level = l;
+      refresh();
     },
-    farParts: [...lods.flatMap(({ mesh, geos }) => (geos[2] ? [{ mesh, geo: geos[2] }] : [])), ...solids.map((mesh) => ({ mesh, geo: mesh.geometry }))],
+    setClose: (on) => {
+      if (on === near) return;
+      near = on;
+      refresh();
+    },
+    farParts: [...lods.flatMap(({ mesh, geos, few }) => (geos[2] && few ? [{ mesh, geo: geos[2], count: few }] : [])), ...solids.map((mesh) => ({ mesh, geo: mesh.geometry, count: mesh.count }))],
     shadowGeos: (on) => {
       for (const l of lods) {
-        if (on && l.geos[1] && l.mesh.geometry === l.geos[0]) l.mesh.geometry = l.geos[1];
-        else if (!on && l.mesh.geometry === l.geos[1] && level0) l.mesh.geometry = l.geos[0]!;
+        if (!l.mesh.castShadow || !l.mesh.visible) continue;
+        if (!on) show(l, drawn(l), level);
+        else if (level) show(l, l.geos[2] ?? drawn(l), 2);
+        else show(l, (near ? l.geos[1] : (l.shade ?? l.geos[2])) ?? drawn(l), 0);
       }
     },
     dispose: () => disposeObject3D(group),

@@ -84,6 +84,11 @@ function clearTile(w: World, x: number, y: number) {
   }
 }
 
+function clearTrack(w: World, i: number) {
+  w.track[i] = 0;
+  w.railOwner[i] = 0;
+}
+
 function blockedByObject(o: number): string | null {
   switch (o) {
     case Obj.House:
@@ -176,6 +181,7 @@ export function applyTrack(w: World, x: number, y: number, piece: number) {
   clearTile(w, x, y);
   if (!edgesLevel(w, x, y, PIECE_EDGES[piece])) w.foundation[i] = 1;
   w.track[i] |= bit(piece);
+  w.railOwner[i] = w.player;
   // um sinal só pode existir em peça isolada; ao criar junção, remove sinais do tile
   if (w.signal[i] && !signalsStillValid(w, i)) w.clearSignals(i);
   w.touch(x, y);
@@ -318,6 +324,7 @@ export function buildStation(w: World, tiles: { x: number; y: number }[], axis: 
     ensureFoundation(w, t.x, t.y);
     w.terrain[i] = Terrain.Grass;
     w.track[i] = bit(piece);
+    w.railOwner[i] = w.player;
     w.clearSignals(i);
     w.obj[i] = Obj.Station;
     w.objData[i] = axis;
@@ -625,6 +632,7 @@ export function buildTunnel(w: World, p: StructurePlan): number {
     w.obj[i] = Obj.Tunnel;
     w.objData[i] = id;
     w.track[i] = bit(axisPiece(p.dir));
+    w.railOwner[i] = w.player;
     w.touch(x, y);
   }
   for (let k = 1; k <= p.span; k++) w.tunnelAt[w.idx(p.x0 + EDGE_DX[p.dir] * k, p.y0 + EDGE_DY[p.dir] * k)] = id;
@@ -715,7 +723,10 @@ export function buildBridge(w: World, p: StructurePlan, kind: 'rail' | 'road' = 
         w.roadTown[i] = 0;
       }
       w.road[i] = p.dir === SE || p.dir === NW ? ROAD_ALONG_X : ROAD_ALONG_Y;
-    } else w.track[i] = bit(axisPiece(p.dir));
+    } else {
+      w.track[i] = bit(axisPiece(p.dir));
+      w.railOwner[i] = w.player;
+    }
     w.touch(x, y);
   }
   for (let k = 1; k <= p.span; k++) {
@@ -753,7 +764,7 @@ function removeStructure(w: World, kind: 'tunnel' | 'bridge', id: number) {
     if (k === 0 || k === tiles.length - 1) {
       w.obj[i] = Obj.None;
       w.objData[i] = 0;
-      w.track[i] = 0;
+      clearTrack(w, i);
       w.clearSignals(i);
       if (kind === 'bridge' && (s as Bridge).kind === 'road') {
         w.road[i] = 0;
@@ -822,6 +833,7 @@ export function buildRailDepot(w: World, x: number, y: number, dir: number): num
   w.obj[i] = Obj.RailDepot;
   w.objData[i] = id;
   w.track[i] = bit(axisPiece(dir));
+  w.railOwner[i] = w.player;
   w.touch(x, y);
   return id;
 }
@@ -910,7 +922,7 @@ export function demolish(w: World, x: number, y: number) {
     if (d) d.removed = true;
     w.obj[i] = Obj.None;
     w.objData[i] = 0;
-    w.track[i] = 0;
+    clearTrack(w, i);
     w.foundation[i] = 0;
     w.touch(x, y);
     return;
@@ -919,7 +931,7 @@ export function demolish(w: World, x: number, y: number) {
     removeStationTile(w, i, x, y);
     w.obj[i] = Obj.None;
     w.objData[i] = 0;
-    w.track[i] = 0;
+    clearTrack(w, i);
     w.clearSignals(i);
   } else if (o === Obj.RoadStop) {
     removeStationTile(w, i, x, y);
@@ -949,7 +961,7 @@ export function demolish(w: World, x: number, y: number) {
     w.objData[i] = 0;
     w.terrain[i] = Terrain.Grass;
   } else if (w.track[i]) {
-    w.track[i] = 0;
+    clearTrack(w, i);
     w.clearSignals(i);
   } else if (w.road[i] && w.roadOwner[i]) {
     w.road[i] = 0;

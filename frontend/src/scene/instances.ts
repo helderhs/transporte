@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { SceneryResult } from './scenery';
 
 /** Esfera em volta de todas as cópias. A conta do Three passa pela geometria de cada uma: com 300 mil cópias, trava o carregamento. */
-export function instanceSphere(meshes: readonly THREE.InstancedMesh[]) {
+export function instanceSphere(meshes: readonly { instanceMatrix: THREE.InstancedBufferAttribute; count: number }[]) {
   const box = new THREE.Box3();
   const p = new THREE.Vector3();
   for (const m of meshes) {
@@ -68,6 +68,78 @@ export class InstancePool {
   }
 }
 
+/**
+ * Cópias refeitas a cada quadro (veículos, pessoas): `add` uma por uma e `commit` no fim. Um modelo com vários materiais tem uma
+ * malha para cada, todas lendo a mesma lista de posições.
+ */
+export class LiveBatch {
+  readonly group = new THREE.Group();
+  private meshes: THREE.InstancedMesh[] = [];
+  private poses = new THREE.InstancedBufferAttribute(new Float32Array(16 * 8), 16);
+  private tints: THREE.InstancedBufferAttribute | null = null;
+  private n = 0;
+
+  constructor(private parts: readonly { geo: THREE.BufferGeometry; mat: THREE.Material; castShadow: boolean }[], tinted = false) {
+    if (tinted) this.tints = new THREE.InstancedBufferAttribute(new Float32Array(3 * 8).fill(1), 3);
+    this.build();
+  }
+
+  private build() {
+    this.poses.setUsage(THREE.DynamicDrawUsage);
+    this.meshes = this.parts.map(({ geo, mat, castShadow }) => {
+      const m = new THREE.InstancedMesh(geo, mat, 0);
+      m.instanceMatrix = this.poses;
+      m.instanceColor = this.tints;
+      m.castShadow = castShadow;
+      m.receiveShadow = mat instanceof THREE.MeshStandardMaterial;
+      m.frustumCulled = false;
+      return m;
+    });
+    this.group.clear();
+    this.group.add(...this.meshes);
+  }
+
+  private grow() {
+    const twice = (a: THREE.InstancedBufferAttribute) => {
+      const b = new THREE.InstancedBufferAttribute(new Float32Array(a.array.length * 2), a.itemSize);
+      b.array.set(a.array);
+      return b;
+    };
+    this.dropMeshes();
+    this.poses = twice(this.poses);
+    if (this.tints) this.tints = twice(this.tints);
+    this.build();
+  }
+
+  add(m: THREE.Matrix4, tint?: THREE.Color) {
+    if (this.n * 16 >= this.poses.array.length) this.grow();
+    if (tint && this.tints) tint.toArray(this.tints.array, this.n * 3);
+    m.toArray(this.poses.array, this.n++ * 16);
+  }
+
+  /** Fecha o quadro: o que entrou por `add` é o que aparece. */
+  commit() {
+    this.group.visible = this.n > 0;
+    for (const m of this.meshes) m.count = this.n;
+    for (const a of this.n ? [this.poses, this.tints] : []) {
+      if (!a) continue;
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.n * a.itemSize);
+      a.needsUpdate = true;
+    }
+    this.n = 0;
+  }
+
+  private dropMeshes() {
+    for (const m of this.meshes) m.dispose();
+  }
+
+  dispose() {
+    this.dropMeshes();
+    this.group.removeFromParent();
+  }
+}
+
 interface Cell {
   keys: string[];
   group: THREE.Group;
@@ -122,29 +194,29 @@ export class FarScenery {
 
   private rebuild(c: Cell, chunks: ReadonlyMap<string, SceneryResult>) {
     this.drop(c);
-    const kinds = new Map<string, { geo: THREE.BufferGeometry; list: THREE.InstancedMesh[] }>();
+    const kinds = new Map<string, { geo: THREE.BufferGeometry; list: SceneryResult['farParts'] }>();
     for (const k of c.keys) {
-      for (const { mesh, geo } of chunks.get(k)?.farParts ?? []) {
-        const id = `${geo.uuid}|${(mesh.material as THREE.Material).uuid}`;
+      for (const part of chunks.get(k)?.farParts ?? []) {
+        const id = `${part.geo.uuid}|${(part.mesh.material as THREE.Material).uuid}`;
         const kind = kinds.get(id);
-        if (kind) kind.list.push(mesh);
-        else kinds.set(id, { geo, list: [mesh] });
+        if (kind) kind.list.push(part);
+        else kinds.set(id, { geo: part.geo, list: [part] });
       }
     }
     for (const { geo, list } of kinds.values()) {
       const n = list.reduce((s, m) => s + m.count, 0);
-      const out = new THREE.InstancedMesh(geo, list[0].material, n);
+      const out = new THREE.InstancedMesh(geo, list[0].mesh.material, n);
       const tint = new Float32Array(n * 3).fill(1);
       let k = 0;
-      for (const m of list) {
-        (out.instanceMatrix.array as Float32Array).set(m.instanceMatrix.array as Float32Array, k * 16);
-        if (m.instanceColor) tint.set(m.instanceColor.array as Float32Array, k * 3);
-        k += m.count;
+      for (const { mesh, count } of list) {
+        out.instanceMatrix.array.set(mesh.instanceMatrix.array.subarray(0, count * 16), k * 16);
+        if (mesh.instanceColor) tint.set(mesh.instanceColor.array.subarray(0, count * 3), k * 3);
+        k += count;
       }
       out.instanceColor = new THREE.InstancedBufferAttribute(tint, 3);
-      out.boundingSphere = instanceSphere(list);
-      out.castShadow = list[0].castShadow;
-      out.receiveShadow = list[0].receiveShadow;
+      out.boundingSphere = instanceSphere(list.map(({ mesh, count }) => ({ instanceMatrix: mesh.instanceMatrix, count })));
+      out.castShadow = list[0].mesh.castShadow;
+      out.receiveShadow = list[0].mesh.receiveShadow;
       c.meshes.push(out);
       c.group.add(out);
     }

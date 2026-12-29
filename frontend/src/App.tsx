@@ -1,17 +1,19 @@
-import { CalendarDays, CircleAlert, CircleCheck, Info, Newspaper, Pause } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { CalendarDays, CircleAlert, CircleCheck, Info, Newspaper, Pause, Volume2, VolumeX } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BuildDock } from './components/BuildDock';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
 import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
-import { Minimap } from './components/Minimap';
+import { LIGHTS, Minimap } from './components/Minimap';
+import { PhotoBar } from './components/PhotoBar';
 import { SidePanels } from './components/SidePanels';
+import { SkyClock } from './components/SkyClock';
 import { VehiclePanel } from './components/VehiclePanel';
-import { fmtDate, fmtMoney } from './format';
-import { usePrefs } from './prefs';
+import { fmtDate, fmtMoney, hexColor } from './format';
+import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
-import type { GameUIState } from './types';
+import type { GameUIState, LightingMode } from './types';
 
 const SPEEDS = [
   { v: 0, label: 'Pausar (Espaço)', icon: <Pause size={15} fill="currentColor" strokeWidth={1.5} /> },
@@ -40,7 +42,8 @@ const INITIAL: GameUIState = {
   day: 0,
   money: 750000,
   speed: 1,
-  light: 'golden',
+  light: 'auto',
+  hour: 6,
   fps: 60,
   trainCount: 0,
   roadCount: 0,
@@ -66,6 +69,7 @@ const INITIAL: GameUIState = {
   hover: null,
   cursorTag: null,
   toasts: [],
+  photo: false,
   dialog: null,
   steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, earned: false },
 };
@@ -97,7 +101,7 @@ export default function App() {
   useEffect(() => {
     const cancel = afterPaint(() => {
       if (!hostRef.current) return;
-      const scene = new Scene3D(hostRef.current, setUi, prefs.graphics);
+      const scene = new Scene3D(hostRef.current, setUi, prefs.graphics, prefs.company);
       sceneRef.current = scene;
       // acesso pelo console e pelos testes automáticos
       if (import.meta.env.DEV) Object.assign(window, { __scene: scene });
@@ -114,9 +118,29 @@ export default function App() {
 
   useEffect(() => sceneRef.current?.setGraphics(prefs.graphics), [prefs.graphics]);
 
+  useEffect(() => sceneRef.current?.setCompanyColor(prefs.company), [prefs.company]);
+
+  useEffect(() => sceneRef.current?.setVolume(prefs.volume), [prefs.volume, loading]);
+
+  /** volume a retomar quando o som voltar */
+  const loud = useRef(prefs.volume || DEFAULT_VOLUME);
+  if (prefs.volume) loud.current = prefs.volume;
+  const toggleSound = () => setPrefs({ volume: prefs.volume ? 0 : loud.current });
+  const soundKey = useRef(toggleSound);
+  soundKey.current = toggleSound;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'm' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement | null)?.matches?.('input, select, textarea')) return;
+      soundKey.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const s = useCallback(() => sceneRef.current, []);
   const cursorRef = useCallback((el: HTMLDivElement | null) => sceneRef.current?.attachCursorTag(el), []);
   const closeDialog = () => s()?.setDialog(null);
+  const setLight = (light: LightingMode) => s()?.setLighting(light);
   const select = (key: string) => {
     s()?.selectVehicle(key);
     s()?.focusVehicle(key);
@@ -132,7 +156,13 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div
+      className={`app ${ui.photo ? 'photo' : ''}`}
+      style={{ '--company': hexColor(prefs.company) } as CSSProperties}
+      onClickCapture={(e) => {
+        if ((e.target as HTMLElement).closest('button')) s()?.audio.play('click');
+      }}
+    >
       <div ref={hostRef} className="viewport" />
       <div className="vignette" />
 
@@ -146,6 +176,7 @@ export default function App() {
       </div>
 
       <div className={`clock panel ${ui.speed === 0 ? 'paused' : ''}`}>
+        <SkyClock hour={ui.hour} fixed={ui.light !== 'auto'} onAuto={() => setLight('auto')} />
         <span className="clock-date">
           <CalendarDays size={16} />
           {fmtDate(ui.day)}
@@ -157,6 +188,9 @@ export default function App() {
             </button>
           ))}
         </div>
+        <button className="sound-btn" aria-pressed={prefs.volume > 0} onClick={toggleSound} title={prefs.volume ? 'Desligar o som (M)' : 'Ligar o som (M)'} aria-label={prefs.volume ? 'Desligar o som' : 'Ligar o som'}>
+          {prefs.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
+        </button>
       </div>
 
       <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onVisit={(k, id) => s()?.visit(k, id)} />
@@ -196,7 +230,7 @@ export default function App() {
         <FirstSteps ui={ui} onStart={(k) => s()?.startStep(k)} onClose={() => setPrefs({ steps: false })} />
       )}
 
-      <Minimap getScene={s} ui={ui} scale={prefs.scale} />
+      <Minimap getScene={s} ui={ui} scale={prefs.scale} onLight={setLight} />
 
       {ui.hover && (
         <div className="tile-info panel">
@@ -270,6 +304,7 @@ export default function App() {
       )}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
+      {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}
       {loading && <LoadingScreen />}
     </div>
   );

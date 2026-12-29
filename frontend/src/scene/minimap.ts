@@ -2,13 +2,15 @@ import { hash2 } from '@engine/core/rng';
 import { rgb, shade } from '@engine/core/color';
 import { INDUSTRY_TILE_KEYS, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
+import { hexColor } from '../format';
 import type { TileBounds } from './dispose';
 
 /** Pixels por tile no canvas-base do minimapa. */
 export const MINIMAP_PX = 2;
 
 const CROP_COLORS = [0x8f6b40, 0xdfbe5c, 0x6aa34e, 0xa6bd5e];
-const TRACK_COLOR = '#2b1d14';
+/** contorno escuro da via: o miolo é a cor da companhia dona dela */
+const TRACK_CASING = '#1d1713';
 const ROAD_COLOR = '#d9d2c2';
 
 function groundColor(w: World, x: number, y: number): number {
@@ -49,13 +51,13 @@ export function paintMinimap(w: World, canvas: HTMLCanvasElement, area?: TileBou
   const ctx = canvas.getContext('2d')!;
   const wpx = (x1 - x0 + 1) * S;
   const img = ctx.createImageData(wpx, (y1 - y0 + 1) * S);
-  const lines: { x: number; y: number; rail: boolean }[] = [];
+  const lines: { x: number; y: number; owner: number }[] = [];
 
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
       const i = w.idx(x, y);
-      if (w.track[i]) lines.push({ x, y, rail: true });
-      else if (w.road[i]) lines.push({ x, y, rail: false });
+      if (w.track[i]) lines.push({ x, y, owner: w.railOwner[i] });
+      else if (w.road[i]) lines.push({ x, y, owner: 0 });
       let c = groundColor(w, x, y);
       if (w.terrain[i] !== Terrain.Water) {
         // relevo: mais claro no alto e nas encostas viradas para o noroeste
@@ -78,10 +80,15 @@ export function paintMinimap(w: World, canvas: HTMLCanvasElement, area?: TileBou
 
   // vias por cima; o trilho sai um pouco mais grosso para não sumir com o mapa inteiro no quadro
   for (const l of lines) {
-    if (l.rail) continue;
+    if (l.owner) continue;
     ctx.fillStyle = ROAD_COLOR;
     ctx.fillRect(l.x * S, l.y * S, S, S);
   }
-  ctx.fillStyle = TRACK_COLOR;
-  for (const l of lines) if (l.rail) ctx.fillRect(l.x * S - 0.5, l.y * S - 0.5, S + 1, S + 1);
+  const rails = lines.filter((l) => l.owner);
+  ctx.fillStyle = TRACK_CASING;
+  for (const l of rails) ctx.fillRect(l.x * S - 1, l.y * S - 1, S + 2, S + 2);
+  for (const c of w.companies) {
+    ctx.fillStyle = hexColor(c.color);
+    for (const l of rails) if (l.owner === c.id) ctx.fillRect(l.x * S, l.y * S, S, S);
+  }
 }

@@ -1,3 +1,4 @@
+import { COMPANY_COLORS, type Company } from './company';
 import {
   EDGE_DX,
   EDGE_DY,
@@ -40,6 +41,8 @@ export class World {
   readonly roadTown: Uint8Array;
   /** 1 = estrada construída pela companhia (pode ser demolida) */
   readonly roadOwner: Uint8Array;
+  /** companhia dona do trilho deste tile (0 = nenhuma) */
+  readonly railOwner: Uint8Array;
   readonly obj: Uint8Array;
   readonly objData: Uint16Array;
   readonly fieldId: Uint16Array;
@@ -92,6 +95,10 @@ export class World {
   /** passagens de nível fechadas neste instante (trem chegando ou passando) — atualizado pelo Game */
   closedCrossings = new Set<number>();
   money = 750_000;
+  /** quem joga neste mapa */
+  companies: Company[] = [{ id: 1, name: 'Sua companhia', color: COMPANY_COLORS[0].hex }];
+  /** id de quem está construindo */
+  player = 1;
 
   private listeners = new Set<(x: number, y: number) => void>();
 
@@ -107,6 +114,7 @@ export class World {
     this.road = new Uint8Array(n);
     this.roadTown = new Uint8Array(n);
     this.roadOwner = new Uint8Array(n);
+    this.railOwner = new Uint8Array(n);
     this.obj = new Uint8Array(n);
     this.objData = new Uint16Array(n);
     this.fieldId = new Uint16Array(n);

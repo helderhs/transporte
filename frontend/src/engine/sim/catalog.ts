@@ -156,7 +156,7 @@ export interface Car {
   /** carga atual (null = locomotiva sem salão) */
   cargo: CargoId | null;
   hold: Hold | null;
-  /** desenhado de costas (o trem inverteu e ele vai de ré / empurrado) */
+  /** desenhado de costas: o trem inverteu e o vagão ficou onde estava (a locomotiva da frente nunca fica assim) */
   flip: boolean;
   /** dia da compra e preço pago (para o valor de revenda) */
   built: number;

@@ -86,16 +86,18 @@ export class Sky {
     this.group.add(dome, this.sun, this.moon, this.stars);
   }
 
-  setLook(look: SkyLook, sunDir: readonly [number, number, number], night: boolean) {
+  /** `disc` = onde está o sol ou a lua; `night` = 0 (dia) a 1 (noite fechada). */
+  setLook(look: SkyLook, disc: readonly [number, number, number], night: number) {
     const u = SKY_UNIFORMS;
     u.uSkyHorizon.value.setHex(look.horizon);
     u.uSkyMid.value.setHex(look.mid);
     u.uSkyTop.value.setHex(look.top);
     u.uSkyGlow.value.setHex(look.glow).multiplyScalar(look.glowInt);
-    u.uSkySun.value.set(...sunDir).normalize();
-    this.sun.visible = !night;
-    this.moon.visible = night;
-    this.stars.visible = night;
+    u.uSkySun.value.set(...disc).normalize();
+    this.sun.visible = night < 0.5;
+    this.moon.visible = !this.sun.visible;
+    this.stars.visible = night > 0.35;
+    (this.stars.material as THREE.PointsMaterial).opacity = 0.92 * THREE.MathUtils.smoothstep(night, 0.35, 1);
     for (const d of [this.sun, this.moon]) d.position.copy(u.uSkySun.value).multiplyScalar(1000);
   }
 

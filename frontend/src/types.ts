@@ -17,7 +17,8 @@ export type Tool =
   | 'terraform'
   | 'demolish';
 
-export type LightingMode = 'day' | 'golden' | 'night';
+/** `auto` = o dia passa sozinho */
+export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 
 /** Abas da lista à direita. */
 export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries';
@@ -255,6 +256,8 @@ export interface GameUIState {
   money: number;
   speed: number;
   light: LightingMode;
+  /** hora do dia (0 a 24), só da luz: não acompanha o calendário */
+  hour: number;
   fps: number;
   trainCount: number;
   /** ônibus e caminhões da companhia (o trânsito das cidades não conta) */
@@ -282,6 +285,7 @@ export interface GameUIState {
   hover: HoverTileData | null;
   cursorTag: CursorTagData | null;
   toasts: ToastItem[];
+  photo: boolean;
   dialog: DialogId | null;
   steps: FirstSteps;
 }

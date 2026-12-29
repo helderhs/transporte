@@ -19,6 +19,13 @@ export const CAR_LEN = 0.5;
 export const CAR_SPACING = 0.54;
 /** distância do centro do veículo até cada truque (par de rodas) */
 const BOGIE = 0.17;
+/** segundos para a locomotiva trocar de ponta quando o trem inverte */
+const SWAP_TIME = 0.9;
+/** 0–1 com começo e fim suaves */
+const ease = (t: number) => {
+  const k = Math.max(0, Math.min(1, t));
+  return k * k * (3 - 2 * k);
+};
 const DECEL = 1.4;
 const LOOKAHEAD = 4.5;
 /** 1 tile/s ≈ 40 km/h na interface */
@@ -67,6 +74,8 @@ export interface CarPose {
   yaw: number;
   layer: number;
   hidden: boolean;
+  /** tamanho (0–1): a locomotiva some numa ponta e aparece na outra quando o trem inverte */
+  scale: number;
 }
 
 export interface ArrivalEvent {
@@ -85,6 +94,10 @@ export class Train {
   speed = 0;
   state: TrainState = 'run';
   timer = 0;
+  /** segundos que faltam para a locomotiva terminar de trocar de ponta (estado `turn`) */
+  swap = 0;
+  /** quantos veículos, a partir da frente, trocaram de ponta na última inversão */
+  swapped = 0;
   ahead: Seg[] = [];
   deadEnd = false;
   profit = 0;
@@ -470,16 +483,31 @@ export class Train {
       if (!c) curves.set(s, (c = segCurve(w, s)));
       return curveAt(c, t);
     };
-    for (let i = 0; i < this.consist.length; i++) {
+    const n = this.consist.length;
+    const u = this.swapProgress;
+    for (let i = 0; i < n; i++) {
       const car = this.consist[i];
-      const mid = this.carCenter(i);
+      let mid = this.carCenter(i);
+      let scale = 1;
+      let back = car.flip;
+      if (u < 1) {
+        if (i >= this.swapped) mid += this.swapped * CAR_SPACING * (1 - ease((u - 0.25) / 0.5));
+        else if (u < 0.3) {
+          // ainda na ponta de onde está saindo, virada para o lado antigo
+          mid = this.carCenter(n - 1 - i);
+          scale = 1 - ease(u / 0.3);
+          back = !back;
+        } else scale = ease((u - 0.65) / 0.35);
+      }
       const pf = onRail(mid + BOGIE);
       const pb = onRail(mid - BOGIE);
       const c = this.sampleAt(w, mid);
+      // no fundo do galpão, onde começam os trechos virtuais
+      const inside = this.locate(mid + BOGIE).s.layer === LAYER_DEPOT || this.locate(mid - BOGIE).s.layer === LAYER_DEPOT;
       let yaw = Math.atan2(pf.y - pb.y, pf.x - pb.x);
-      if (car.flip) yaw += Math.PI;
+      if (back) yaw += Math.PI;
       const dir = ((Math.round(yaw / (Math.PI / 4)) % 8) + 8) % 8;
-      out.push({ kind: carSprite(car), x: (pf.x + pb.x) / 2, y: (pf.y + pb.y) / 2, z: c.z, dir, yaw, layer: c.layer, hidden: isHiddenLayer(c.layer) });
+      out.push({ kind: carSprite(car), x: (pf.x + pb.x) / 2, y: (pf.y + pb.y) / 2, z: c.z, dir, yaw, layer: c.layer, hidden: isHiddenLayer(c.layer) || inside || scale < 0.02, scale });
     }
     return out;
   }
@@ -509,24 +537,32 @@ export class Train {
     return Math.min(MAX_ACCEL, (F - R) / m);
   }
 
+  /** Quanto da troca de ponta da locomotiva já passou (1 = não está trocando). */
+  get swapProgress() {
+    return this.state === 'turn' && this.swap > 0 ? 1 - this.swap / SWAP_TIME : 1;
+  }
+
   /**
-   * Inverte o sentido. `physical`: a composição também vira — a locomotiva passa a ir atrás, empurrando
-   * (como no OpenTTD). Saindo do depósito o trem já sai "arrumado", locomotiva na frente.
+   * Inverte o sentido. Como no OpenTTD, a locomotiva passa para a nova frente e continua puxando; os vagões ficam onde
+   * estão (andam só o espaço dela). Com uma locomotiva em cada ponta nada troca de lugar: assume a outra.
    */
-  reverse(physical = true) {
+  reverse() {
     const C = this.chainLen();
     const tail = this.head - this.length;
     this.segs = this.segs.reverse().map((s) => ({ ...s, from: s.to, to: s.from }));
     this.head = C - tail;
-    if (physical) {
-      this.consist.reverse();
-      for (const c of this.consist) c.flip = !c.flip;
-    } else {
-      // dentro do galpão (invisível): arruma a composição com a locomotiva na frente
-      const isEngine = (c: Car) => CAR_SPECS[c.spec].type === 'engine';
-      if (!isEngine(this.consist[0]) && this.consist.some(isEngine)) this.consist.reverse();
-      for (const c of this.consist) c.flip = false;
-    }
+    const isEngine = (c?: Car) => !!c && CAR_SPECS[c.spec].type === 'engine';
+    let k = 0;
+    while (isEngine(this.consist[k])) k++;
+    if (k < this.consist.length && isEngine(this.consist[this.consist.length - 1])) k = 0;
+    const engines = this.consist.splice(0, k);
+    this.consist.reverse();
+    for (const c of this.consist) c.flip = !c.flip;
+    this.consist.unshift(...engines);
+    if (isEngine(this.consist[0])) this.consist[0].flip = false;
+    this.swapped = k;
+    // no galpão ou no túnel ninguém vê a troca
+    this.swap = k && !isHiddenLayer(this.segs[this.segs.length - 1].layer) ? SWAP_TIME : 0;
     this.refreshConsist();
     this.ahead = [];
     this.route = [];
@@ -741,14 +777,19 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
       return null;
     }
   } else if (t.state === 'turn' || t.state === 'service') {
-    t.timer -= dt;
-    if (t.timer > 0) return null;
-    // saindo da revisão: o trem dá meia-volta lá dentro e sai pelo portão, locomotiva à frente
-    t.reverse(t.state !== 'service');
-    releaseAhead(w, t);
-    t.inDepotId = -1;
+    if (t.swap <= 0) {
+      t.timer -= dt;
+      if (t.timer > 0) return null;
+      // saindo da revisão, a meia-volta é lá dentro
+      t.reverse();
+      releaseAhead(w, t);
+      t.inDepotId = -1;
+      t.ahead = [];
+    } else t.swap -= dt;
+    // parado enquanto a locomotiva troca de ponta
+    if (t.swap > 0) return null;
+    t.swap = 0;
     t.state = 'run';
-    t.ahead = [];
   } else if (t.state === 'broken') {
     t.timer -= dt;
     if (t.timer > 0) return null;

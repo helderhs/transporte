@@ -16,6 +16,9 @@ interface Bucket {
 /** Materiais iguais de estações diferentes caem na mesma malha. */
 function bucketFor(mat: THREE.MeshStandardMaterial): { key: string; mat: THREE.Material; tinted: boolean } {
   // o aço polido (boleto do trilho) fica com o brilho dele
+  // peça pintada na cor da companhia: vai para o material dela
+  const own = mat.userData.bakeInto as THREE.Material | undefined;
+  if (own) return { key: own.uuid, mat: own, tinted: true };
   const plain = mat.roughness > 0.3 && !mat.map && !mat.bumpMap && !mat.transparent && !mat.vertexColors && mat.emissive.getHex() === 0;
   if (plain) return mat.metalness > 0.3 ? { key: 'metal', mat: METAL, tinted: true } : { key: 'matte', mat: MATTE, tinted: true };
   if (mat.map || mat.bumpMap) return { key: mat.uuid, mat, tinted: false };

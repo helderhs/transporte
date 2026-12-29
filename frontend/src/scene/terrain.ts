@@ -111,6 +111,8 @@ export interface TerrainResult {
   group: THREE.Group;
   water: Water;
   sampleVisualY: (fx: number, fy: number) => number;
+  /** Cor do chão naquele ponto (a do vértice mais próximo, sem a textura). */
+  colorAt: (fx: number, fy: number, out: THREE.Color) => void;
   /** Raymarch O(1) contra a superfície do terreno — instantâneo mesmo em mapas gigantes. */
   pickRay: (ray: THREE.Ray, out: THREE.Vector3) => boolean;
   /** Reconstrói somente os chunks de terreno afetados pela área alterada. */
@@ -457,6 +459,14 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     group,
     water,
     sampleVisualY: (fx, fy) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV,
+    colorAt: (fx, fy, out) => {
+      const cx = Math.floor(fx / CHUNK_SIZE);
+      const cy = Math.floor(fy / CHUNK_SIZE);
+      const color = chunkMeshes.get(`${cx}_${cy}`)?.geometry.attributes.color;
+      if (!color) return;
+      const cols = (Math.min(N, (cx + 1) * CHUNK_SIZE) - cx * CHUNK_SIZE) * sub + 1;
+      out.fromBufferAttribute(color as THREE.BufferAttribute, Math.round((fy - cy * CHUNK_SIZE) * sub) * cols + Math.round((fx - cx * CHUNK_SIZE) * sub));
+    },
     pickRay,
     updateArea,
     dispose: () => {

@@ -1,4 +1,4 @@
-import { Compass, Globe, Minus, Moon, Orbit, Plus, Sun, Sunset, Tag, Video } from 'lucide-react';
+import { Camera, Compass, Globe, Minus, Moon, Orbit, Plus, Sun, SunMoon, Sunset, Tag, Video } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { MINIMAP_PX } from '../scene/minimap';
 import type { Scene3D } from '../scene/Scene3D';
@@ -9,10 +9,11 @@ const SIZE = 216;
 const ZOOMS = [1, 2.4, 5];
 const FRAME_MS = 50;
 
-const LIGHTS: Record<LightingMode, { label: string; next: LightingMode; icon: JSX.Element }> = {
+export const LIGHTS: Record<LightingMode, { label: string; next: LightingMode; icon: JSX.Element }> = {
+  auto: { label: 'automática', next: 'day', icon: <SunMoon size={17} /> },
   day: { label: 'dia', next: 'golden', icon: <Sun size={17} /> },
   golden: { label: 'entardecer', next: 'night', icon: <Sunset size={17} /> },
-  night: { label: 'noite', next: 'day', icon: <Moon size={17} /> },
+  night: { label: 'noite', next: 'auto', icon: <Moon size={17} /> },
 };
 
 interface Projection {
@@ -23,7 +24,7 @@ interface Projection {
 }
 
 /** Minimapa que gira com a câmera (o "para cima" daqui é o "para a frente" da tela). Clicar ou arrastar leva a câmera. */
-export function Minimap({ getScene, ui, scale: uiScale }: { getScene: () => Scene3D | null; ui: GameUIState; scale: number }) {
+export function Minimap({ getScene, ui, scale: uiScale, onLight }: { getScene: () => Scene3D | null; ui: GameUIState; scale: number; onLight: (mode: LightingMode) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const proj = useRef<Projection | null>(null);
   const [zoom, setZoom] = useState(0);
@@ -163,7 +164,8 @@ export function Minimap({ getScene, ui, scale: uiScale }: { getScene: () => Scen
         </button>
         <button className={ui.orbit ? 'active' : ''} onClick={() => getScene()?.toggleAutoOrbit()} data-tip="Girar devagar" aria-label="Girar a câmera devagar"><Orbit size={17} /></button>
         <button className={ui.labels ? 'active' : ''} onClick={() => getScene()?.toggleLabels()} data-tip="Nomes no mapa" aria-label="Nomes no mapa"><Tag size={17} /></button>
-        <button onClick={() => getScene()?.setLighting(light.next)} data-tip={`Luz: ${light.label}`} aria-label={`Luz: ${light.label}. Trocar`}>{light.icon}</button>
+        <button onClick={() => onLight(light.next)} data-tip={`Luz: ${light.label}`} aria-label={`Luz: ${light.label}. Trocar`}>{light.icon}</button>
+        <button onClick={() => getScene()?.setPhoto(true)} data-tip="Modo foto (P)" aria-label="Modo foto"><Camera size={17} /></button>
       </div>
       <canvas
         ref={ref}
