@@ -97,7 +97,7 @@ const C_CROPS = [
 export interface TerrainResult {
   group: THREE.Group;
   waterMaterial: THREE.ShaderMaterial;
-  outerWaterMaterial: THREE.MeshStandardMaterial;
+  outerWaterMaterial: THREE.MeshBasicMaterial;
   sampleVisualY: (fx: number, fy: number) => number;
   /** Raymarch O(1) contra a superfície do terreno — instantâneo mesmo em mapas gigantes. */
   pickRay: (ray: THREE.Ray, out: THREE.Vector3) => boolean;
@@ -443,12 +443,16 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         vec3 reflCol = mix(uShallow, uSky, 0.32);
         col = mix(col, reflCol, fresnel * mix(0.22, 0.16, uNight));
 
-        // apenas um brilho fino e cintilante do sol (sem halo branco largo!)
-        vec3 h = normalize(uSunDir + viewDir);
-        float spec = pow(max(dot(n, h), 0.0), 180.0);
-        col += uSunColor * spec * mix(0.45, 0.15, uNight);
-
+        // sol na água: de perto, faíscas curtas nas cristas; de longe elas virariam manchas
+        // chapadas, então dão lugar a um clarão largo e bem fraco
         float dist = length(cameraPosition - vWorldPos);
+        float near = smoothstep(75.0, 18.0, dist);
+        vec3 h = normalize(uSunDir + viewDir);
+        float crest = vnoise(vWorldPos.xz * 19.0 + vec2(uTime * 1.4, -uTime * 1.1)) * vnoise(vWorldPos.xz * 11.3 - vec2(uTime * 0.9, uTime * 0.6));
+        float sparkle = pow(max(dot(n, h), 0.0), 60.0) * smoothstep(0.52, 0.8, crest) * near;
+        float glow = pow(max(h.y, 0.0), 48.0);
+        col += uSunColor * (sparkle * 0.4 + glow * 0.045) * mix(1.0, 0.3, uNight);
+
         float fogF = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
         col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
 
@@ -468,8 +472,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   let foundGroup = buildFoundations(w, tex);
 
   const seaFrame = new THREE.Group();
-  // mar externo fosco para não gerar reflexo branco estourado na direção do sol!
-  const outerWaterMaterial = markShared(new THREE.MeshStandardMaterial({ color: 0x164a6c, roughness: 0.72, metalness: 0.0 }));
+  // sem iluminação, como o shader da água do mapa: assim as duas têm exatamente a mesma cor na emenda
+  const outerWaterMaterial = markShared(new THREE.MeshBasicMaterial({ color: 0x164a6c }));
   const E = Math.max(420, N * 2);
   const addSeaStrip = (cx: number, cz: number, sx: number, sz: number) => {
     const g = new THREE.PlaneGeometry(sx, sz);

@@ -21,7 +21,8 @@ engine/       módulos puros de simulação (alias @engine/* -> ./src/engine):
   rail/       track.ts — 6 peças, Seg (com camada), railDragPath; graph.ts — nextSegs/prevSegs/trackZ (inclui túnel/ponte/depósito);
               route.ts — findRoute (Dijkstra só para frente, predicado de destino, bloqueio e custo extra opcionais)
   sim/        Train (física, curvas, colisões), catalog (locomotivas/vagões/composições prontas), orders (ordens,
-              condicionais, horário), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
+              condicionais, horário), orderEdit (editar/compartilhar ordens de qualquer veículo), accidents (colisões e
+              passagens de nível), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
               ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção), vehicleKinds
   economy/    cargo.ts (tipos de carga, pagamento, Hold), Economy.ts (produção, captação, avaliação, carga/descarga)
 scene/        renderização 3D em Three.js:
@@ -29,16 +30,30 @@ scene/        renderização 3D em Three.js:
   textures.ts texturas procedurais PBR (terreno, pedra, asfalto, brita, fachadas, telhas, halo de luz)
   terrain.ts  terreno contínuo em chunks 32x32, água GLSL, saia geológica, fundações, picking O(1) via raymarch (pickRay)
   network.ts  estradas, trilhos suaves (Hermite + lastro trapezoidal + perfil duplo), passagens de nível, pontes multinível, túneis, estações, sinais, para-choques/postes instanciados
-  scenery.ts  árvores, cercas vivas, casas, prédios e indústrias em chunks 32x32 com InstancedMesh e geometrias compartilhadas
-  vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros + SmokeSystem
+  scenery.ts  árvores, cercas vivas, casas, prédios e indústrias em chunks 32x32 com InstancedMesh, geometrias e materiais compartilhados, 3 níveis de detalhe da vegetação (`setDetail`)
+  vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros (um modelo por tipo, peças fundidas por material) + SmokeSystem
   buildOverlay.ts ghost preview 3D sobre o relevo
+  routeOverlay.ts faixa animada com a rota do trem selecionado
+  minimap.ts  pinta o mapa inteiro num canvas 2D (`paintMinimap`, aceita só a área alterada)
   Scene3D.ts  orquestra cena, câmera, iluminação (Dia/Dourado/Noite), chunks incrementais (world.onTileChange), ferramentas, economia e UI
-components/   componentes React (BuildDock, SidePanels)
+components/   BuildDock, SidePanels (frota, cidade, indústria, depósitos), VehiclePanel (janela do veículo: comandos, ordens,
+              horário), Minimap (gira com a câmera), Dialogs (ajuda, novo mapa, tela de carregamento)
+format.ts     dinheiro, datas e números em pt-BR
 types.ts      tipos de estado entre Scene3D e React
 App.tsx       interface (barra superior, dock categorizado de builds, painéis laterais, etiquetas, ajuda)
 ```
 
 A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em coordenadas de tile + direção 0–7; `scene/` converte para 3D. Os chunks (`32×32`) permitem reconstruir só a área alterada (`flushDirtyChunks`) e fazer `disposeObject3D` seguro sem descartar geometrias/materiais marcados com `markShared`.
+
+## Cena 3D: o que saber antes de mexer
+- **O gargalo é número de desenhos/CPU, não triângulos.** Não crie `Mesh` solto por casa/árvore/peça de vagão: use InstancedMesh por chunk (cenário) ou `mergeParts` (veículos). Vegetação troca de geometria por distância (`LOD_DIST`, `updateDetail`); carros da cidade somem além de `CAR_VIEW_DIST`. Materiais do cenário são os mesmos em todos os chunks — não altere um pensando que é só daquele.
+- **Simulação em passos fixos**: `stepSim(dt)` com `SIM_STEP` 0,05 s (4× = vários passos por quadro). Tudo que altera o jogo entra ali; o desenho fica em `loop`.
+- **Seleção**: `selectedKey` (`"t<id>"` trem, `"r<id>"` rodoviário). Ao remover um veículo chame `forget(key)`. Ordens sempre por `editOrders(ação)` (`OrderAction`), que já ajusta quem compartilha a lista.
+- **Modelo de vagão** é ligado ao objeto `Car` (`carId`), não à posição na composição — inverter o trem não troca os modelos de lugar. Mudou `carSprite` (vazio/cheio): `syncVehicle` troca o modelo.
+- **Névoa** é proporcional à distância da câmera (`FOG_REF_DIST`); densidade fixa apaga a visão geral.
+- **Letreiros**: a ordem em `buildLabels` é a prioridade quando dois se sobrepõem; o tamanho é estimado pelo texto (não medir no DOM a cada quadro). A etiqueta do cursor é movida direto no DOM (`placeCursorTag`), fora do estado React.
+- **Faixa da rota** repete a curva de `network.ts` (bissetriz nas emendas, tangente 0,92). Mudou uma, mude a outra.
+- Quantidade de cidades/indústrias cresce com o tamanho do mapa (`contentScale` em `generate.ts`).
 
 ## Convenções que não são óbvias
 
@@ -104,10 +119,11 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 
 ## Como validar mudanças
 - `npx tsc --noEmit` sempre.
-- Em dev existe `window.__game` (ver `main.tsx`). Testes visuais/funcionais têm sido feitos com **puppeteer-core** usando o Chrome instalado (`C:\Program Files\Google\Chrome\Application\chrome.exe`, args `--use-angle=swiftshader --enable-unsafe-swiftshader`), rodando scripts fora do repo que: tiram screenshots, chamam `__game.update(dt)` em loop para acelerar a simulação, e simulam ferramentas setando `game.mouse`/`game.drag` e chamando `game.commit()`. FPS no headless é de software (não representativo); custo de CPU da simulação ~0,6 ms/quadro com 10 trens e 80 veículos rodoviários. `import('/src/...')` dentro do `page.evaluate` dá acesso aos módulos da engine (mesma instância do app).
+- Em dev existe `window.__scene` (a `Scene3D`, ver `App.tsx`); pronto quando ela existe e `.loading` sumiu. Testes visuais/funcionais têm sido feitos com **puppeteer-core** usando o Chrome instalado (`C:\Program Files\Google\Chrome\Application\chrome.exe`), rodando scripts fora do repo que tiram screenshots, chamam `__scene.stepSim(0.05)` em loop para acelerar a simulação e clicam no mapa projetando o tile com `__scene.camera`. Para comparar desempenho, meça as duas versões uma logo após a outra (o valor absoluto varia com a carga da GPU). Custo da simulação: ~0,5 ms por passo. `import('/src/...')` dentro do `page.evaluate` dá acesso aos módulos da engine (mesma instância do app).
 - Invariante útil para sinais: dois trens nunca ocupam a mesma (tile, peça) quando há sinais.
 
 ## Estado / próximos passos possíveis
 Feito: montagem de trens no depósito (5 locomotivas, 3 vagões reformáveis, composições prontas), física por potência/peso, limite em curvas, colisões e acidentes, pré-sinais e sinais de caminho (PBS), estações com várias plataformas e junção (Ctrl), pontos de passagem, ordens compartilhadas/condicionais/via/horário, fila e ultrapassagem rodoviária, cancelas, pontes rodoviárias, manutenção de ônibus/caminhões, terraplanagem, fundações, crescimento das cidades e avaliação da prefeitura, depósito ferroviário (manutenção automática, confiabilidade e quebras, ordem "ir para o depósito"), ordens para ônibus/caminhões, ordens de trem com pathfinding até a estação (carga completa / descarregar tudo / não carregar, inverter sentido), carga e descarga estilo OpenTTD (5 cargas, captação, avaliação, pagamento por distância/tempo, carga completa, janela da estação, fábrica), mapa procedural com relevo (rio, mar, cidades em platô, indústrias, plantações), trilhos estilo OpenTTD subindo rampas, túneis e pontes ferroviárias, estações, trens (vapor/diesel, perdem velocidade na subida), sinais de bloco, estradas, pontos de ônibus/carga, garagens com compra de veículos e rota automática, minimapa com relevo, painel de veículos.
-Atalhos: 1 trilhos, 2 sinais, 3 ponte, 4 túnel, 5 estação, 6 depósito ferroviário, 7 estrada, 8 ponto, 9 garagem, T terreno, Delete/B demolir, H mover. Ctrl+clique junta estações. Clique (Mover) num trem/ônibus/caminhão abre a lista de veículos focada nele (`Game.vehicleAtMouse` → `selectVehicle`; estado `vehiclesOpen`/`selectedVehicle` no store).
+Atalhos: 1 trilhos, 2 sinais, 3 ponte, 4 túnel, 5 estação, 6 depósito ferroviário, 7 estrada, 8 ponto, 9 garagem, T terreno, Delete/B demolir, H mover. Ctrl+clique junta estações. Clique (Mover) num trem/ônibus/caminhão abre a janela dele (`vehicleAt` → `selectVehicle`); numa indústria ou cidade, o painel correspondente.
+Existia na versão 2D e ainda não foi refeito no 3D: montar trem vagão a vagão no depósito (hoje só composições prontas) e juntar estações com Ctrl. Onde este arquivo cita `Game`, `Renderer` ou `gfx/`, leia `Scene3D` e `scene/`.
 Falta: salvar/carregar, finanças (custo de operação, empréstimo, balanço), modelos de veículo por ano/envelhecimento/substituição automática, túneis rodoviários, bondes, tipos de trilho (eletrificado), navios, aviões, mais cadeias de indústria, concorrentes, gráficos e jornal.

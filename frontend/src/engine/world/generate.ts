@@ -300,11 +300,20 @@ function landRatio(w: World, cx: number, cy: number, r: number) {
   return land / total;
 }
 
+/**
+ * Quantas vezes o conteúdo-base (6 cidades e 7 indústrias, pensado para 128×128) se repete neste mapa.
+ * Cresce com o lado, não com a área: mapas maiores ficam mais espaçados, mas nunca vazios.
+ */
+const contentScale = (w: World) => Math.max(1, w.size / MAP_SIZE);
+
 function placeTowns(w: World, rng: Rng) {
   const N = w.size;
   const names = rng.shuffle([...TOWN_NAMES]);
   const towns: Town[] = [];
-  for (let tries = 0; tries < 1200 && towns.length < 6; tries++) {
+  const scale = contentScale(w);
+  const count = Math.min(names.length, Math.round(6 * scale));
+  const maxTries = Math.round(1200 * scale);
+  for (let tries = 0; tries < maxTries && towns.length < count; tries++) {
     const x = rng.int(12, N - 13);
     const y = rng.int(12, N - 13);
     if (w.isWater(x, y)) continue;
@@ -320,8 +329,9 @@ function placeTowns(w: World, rng: Rng) {
         hi = Math.max(hi, hc);
       }
     }
-    if (hi - lo > (tries < 700 ? 3 : 6)) continue;
-    const radius = towns.length === 0 ? 10 : towns.length === 1 ? 8 : rng.int(5, 7);
+    if (hi - lo > (tries < maxTries * 0.58 ? 3 : 6)) continue;
+    // uma metrópole e uma cidade média a cada "mapa-base"; o resto são vilas
+    const radius = towns.length === 0 ? 10 : towns.length % 6 === 1 ? 8 : rng.int(5, 7);
     towns.push({ id: towns.length, name: names[towns.length], x, y, radius, population: 0 });
   }
   w.towns = towns;
@@ -473,7 +483,8 @@ function computeRoadMasks(w: World) {
 
 function placeIndustries(w: World, rng: Rng) {
   const N = w.size;
-  const plan: IndustryKind[] = ['coal', 'power', 'farm', 'factory', 'coal', 'farm', 'farm'];
+  const base: IndustryKind[] = ['coal', 'power', 'farm', 'factory', 'coal', 'farm', 'farm'];
+  const plan = Array.from({ length: Math.round(base.length * contentScale(w)) }, (_, k) => base[k % base.length]);
   for (const kind of plan) {
     const layout = INDUSTRY_LAYOUTS[kind];
     const h = layout.length;
@@ -695,13 +706,19 @@ function buildDemoLines(w: World, _rng: Rng): TrainSpawn[] {
     }
   }
 
-  const coal = w.industries.find((i) => i.kind === 'coal');
-  const power = w.industries.find((i) => i.kind === 'power');
-  if (coal && power) {
-    const c = { x: coal.x + 1, y: coal.y + 1, radius: 2 };
-    const p = { x: power.x + 1, y: power.y + 1, radius: 2 };
-    const s = tryBuildLine(w, c, p, 'coal');
-    if (s) spawns.push(s);
+  // mina e usina mais próximas entre si (com vários pares, a primeira de cada tipo podia ficar longe demais)
+  const mines = w.industries.filter((i) => i.kind === 'coal');
+  const plants = w.industries.filter((i) => i.kind === 'power');
+  const routes = mines
+    .flatMap((c) => plants.map((p) => ({ c, p, d: Math.hypot(c.x - p.x, c.y - p.y) })))
+    .filter((r) => r.d >= 22)
+    .sort((a, b) => a.d - b.d);
+  for (const { c, p } of routes.slice(0, 6)) {
+    const s = tryBuildLine(w, { x: c.x + 1, y: c.y + 1, radius: 2 }, { x: p.x + 1, y: p.y + 1, radius: 2 }, 'coal');
+    if (s) {
+      spawns.push(s);
+      break;
+    }
   }
   return spawns;
 }

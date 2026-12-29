@@ -11,8 +11,14 @@ export interface SceneryResult {
   group: THREE.Group;
   emissiveMaterials: THREE.MeshStandardMaterial[];
   chimneys: { x: number; y: number; z: number; size: number; color: number }[];
+  /** 0 = completo (perto), 1 = simplificado, 2 = silhueta (longe) */
+  setDetail: (level: DetailLevel) => void;
   dispose: () => void;
 }
+
+export type DetailLevel = 0 | 1 | 2;
+/** Geometria por nível de detalhe; `null` = não desenha naquele nível. */
+type LodGeos = readonly [THREE.BufferGeometry, THREE.BufferGeometry | null, THREE.BufferGeometry | null];
 
 function makeInstanced(
   parent: THREE.Group,
@@ -22,7 +28,7 @@ function makeInstanced(
   castShadow = true,
   receiveShadow = true,
 ) {
-  if (!items.length) return;
+  if (!items.length) return undefined;
   const mesh = new THREE.InstancedMesh(geo, mat, items.length);
   mesh.castShadow = castShadow;
   mesh.receiveShadow = receiveShadow;
@@ -33,6 +39,7 @@ function makeInstanced(
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   parent.add(mesh);
+  return mesh;
 }
 
 /** Copa de árvore esculpida organicamente com AO por vértice (base escura -> topo luminoso). */
@@ -61,8 +68,8 @@ function makeSculptedFoliageGeo(radius: number, detail = 2): THREE.BufferGeometr
 }
 
 /** Camada orgânica de pinheiro com borda ondulada e AO vertical. */
-function makeSoftPineGeo(): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(0.26, 0.44, 10, 3);
+function makeSoftPineGeo(radial = 10, rows = 3, open = false): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(0.26, 0.44, radial, rows, open);
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
@@ -140,10 +147,17 @@ const FLOWER_COLORS = [0xf7f2e4, 0xf5dc78, 0xdcccf5, 0xf2b8a8];
 
 // geometrias compartilhadas entre todos os chunks de cenário (evita duplicação em GPU)
 const SHARED_BOX_GEO = markShared(new THREE.BoxGeometry(1, 1, 1));
-const SHARED_TRUNK_GEO = markShared(new THREE.CylinderGeometry(0.03, 0.048, 0.29, 6));
-const SHARED_FOLIAGE_GEO = markShared(makeSculptedFoliageGeo(0.24, 2));
-const SHARED_HEDGE_GEO = markShared(makeSculptedFoliageGeo(0.24, 1));
-const SHARED_PINE_GEO = markShared(makeSoftPineGeo());
+// a vegetação é quase toda a geometria do mapa (~170 mil copas): longe da câmera usa versões leves
+const FOLIAGE_LOW_GEO = markShared(makeSculptedFoliageGeo(0.24, 0));
+const FOLIAGE_MID_GEO = markShared(makeSculptedFoliageGeo(0.24, 1));
+const FOLIAGE_LOD: LodGeos = [markShared(makeSculptedFoliageGeo(0.24, 2)), FOLIAGE_MID_GEO, FOLIAGE_LOW_GEO];
+const HEDGE_LOD: LodGeos = [FOLIAGE_MID_GEO, FOLIAGE_LOW_GEO, FOLIAGE_LOW_GEO];
+const PINE_LOD: LodGeos = [markShared(makeSoftPineGeo()), markShared(makeSoftPineGeo(7, 1, true)), markShared(makeSoftPineGeo(5, 1, true))];
+const TRUNK_LOD: LodGeos = [
+  markShared(new THREE.CylinderGeometry(0.03, 0.048, 0.29, 6)),
+  markShared(new THREE.CylinderGeometry(0.03, 0.048, 0.29, 4, 1, true)),
+  null,
+];
 const SHARED_ROCK_GEO = markShared(new THREE.DodecahedronGeometry(0.35, 0));
 const SHARED_GABLE_GEO = markShared(makeGableGeometry());
 const SHARED_SAW_GEO = markShared(makeSawtoothGeo());
@@ -151,6 +165,52 @@ const SHARED_CYL_GEO = markShared(new THREE.CylinderGeometry(0.46, 0.52, 1, 12))
 const SHARED_DOME_GEO = markShared(new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2));
 const SHARED_COOLING_GEO = markShared(makeCoolingTowerGeo());
 const SHARED_HEAP_GEO = markShared(new THREE.ConeGeometry(0.65, 1, 7));
+
+type SceneryMaterials = ReturnType<typeof makeMaterials>;
+const materialCache = new WeakMap<ProceduralTextures, SceneryMaterials>();
+
+/** Materiais do cenário, um conjunto só para todos os blocos (menos trocas de estado na GPU). */
+function sceneryMaterials(tex: ProceduralTextures): SceneryMaterials {
+  let m = materialCache.get(tex);
+  if (!m) {
+    m = makeMaterials(tex);
+    Object.values(m).forEach(markShared);
+    materialCache.set(tex, m);
+  }
+  return m;
+}
+
+function makeMaterials(tex: ProceduralTextures) {
+  const facade = (f: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture }, rough = 0.82, metal = 0.05) =>
+    new THREE.MeshStandardMaterial({
+      map: f.map,
+      emissive: new THREE.Color(0xffd28a),
+      emissiveMap: f.emissive,
+      emissiveIntensity: 0.06,
+      roughness: rough,
+      metalness: metal,
+    });
+  return {
+    // folhagem suave com AO por vértice (visual estilo Dorfromantik / Tiny Glade!)
+    foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }),
+    trunk: new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 }),
+    rock: new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true }),
+    houseA: facade(tex.facadeHouse),
+    houseB: facade(tex.facadeHouseB),
+    aptA: facade(tex.facadeApt, 0.8),
+    aptB: facade(tex.facadeAptB, 0.8),
+    office: facade(tex.facadeOffice, 0.4, 0.38),
+    factory: facade(tex.facadeFactory, 0.86),
+    wall: new THREE.MeshStandardMaterial({ roughness: 0.86 }),
+    roofFlat: new THREE.MeshStandardMaterial({ roughness: 0.78 }),
+    roofTile: new THREE.MeshStandardMaterial({ bumpMap: tex.roofTileBump, bumpScale: 0.06, roughness: 0.78 }),
+    roofSaw: new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.18 }),
+    cylinder: new THREE.MeshStandardMaterial({ roughness: 0.8 }),
+    dome: new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.68 }),
+    cooling: new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }),
+    heap: new THREE.MeshStandardMaterial({ roughness: 0.98, flatShading: true }),
+  };
+}
 
 export function buildScenery(
   w: World,
@@ -643,10 +703,7 @@ export function buildScenery(
   }
 
   const boxGeo = SHARED_BOX_GEO;
-  const trunkGeo = SHARED_TRUNK_GEO;
-  const foliageGeo = SHARED_FOLIAGE_GEO;
-  const hedgeFoliageGeo = SHARED_HEDGE_GEO;
-  const pineGeo = SHARED_PINE_GEO;
+
   const rockGeo = SHARED_ROCK_GEO;
   const gableGeo = SHARED_GABLE_GEO;
   const sawGeo = SHARED_SAW_GEO;
@@ -655,14 +712,17 @@ export function buildScenery(
   const coolingGeo = SHARED_COOLING_GEO;
   const heapGeo = SHARED_HEAP_GEO;
 
-  // folhagem suave com AO por vértice (visual estilo Dorfromantik / Tiny Glade!)
-  const foliageMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
-  makeInstanced(group, trunkGeo, new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 }), trunks);
-  makeInstanced(group, foliageGeo, foliageMat, roundCrowns);
-  makeInstanced(group, pineGeo, foliageMat, coneCrowns);
-  makeInstanced(group, hedgeFoliageGeo, foliageMat, bushes);
-  makeInstanced(group, hedgeFoliageGeo, foliageMat, hedges);
-  makeInstanced(group, rockGeo, new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true }), rocks);
+  const mats = sceneryMaterials(tex);
+  const lods: { mesh: THREE.InstancedMesh; geos: LodGeos }[] = [];
+  const addLod = (geos: LodGeos, mat: THREE.Material, items: { matrix: THREE.Matrix4; color?: THREE.Color }[]) => {
+    const mesh = makeInstanced(group, geos[0], mat, items);
+    if (mesh) lods.push({ mesh, geos });
+  };
+  addLod(TRUNK_LOD, mats.trunk, trunks);
+  addLod(FOLIAGE_LOD, mats.foliage, roundCrowns);
+  addLod(PINE_LOD, mats.foliage, coneCrowns);
+  addLod(HEDGE_LOD, mats.foliage, [...bushes, ...hedges]);
+  makeInstanced(group, rockGeo, mats.rock, rocks);
 
   // evita avisos de variáveis não usadas
   void CROP_TINTS;
@@ -670,49 +730,32 @@ export function buildScenery(
   void flowers;
   void fields;
 
-  const makeFacadeMat = (f: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture }, rough = 0.82, metal = 0.05) =>
-    new THREE.MeshStandardMaterial({
-      map: f.map,
-      emissive: new THREE.Color(0xffd28a),
-      emissiveMap: f.emissive,
-      emissiveIntensity: 0.06,
-      roughness: rough,
-      metalness: metal,
-    });
-
-  const houseMatA = makeFacadeMat(tex.facadeHouse);
-  const houseMatB = makeFacadeMat(tex.facadeHouseB);
-  const aptMatA = makeFacadeMat(tex.facadeApt, 0.8);
-  const aptMatB = makeFacadeMat(tex.facadeAptB, 0.8);
-  const officeMat = makeFacadeMat(tex.facadeOffice, 0.4, 0.38);
-  const factoryMat = makeFacadeMat(tex.facadeFactory, 0.86);
-
-  makeInstanced(group, boxGeo, houseMatA, housesBodyA);
-  makeInstanced(group, boxGeo, houseMatB, housesBodyB);
-  makeInstanced(group, boxGeo, aptMatA, aptsBodyA);
-  makeInstanced(group, boxGeo, aptMatB, aptsBodyB);
-  makeInstanced(group, boxGeo, officeMat, officesBody);
-  makeInstanced(group, boxGeo, factoryMat, factoryBody);
-  makeInstanced(group, boxGeo, new THREE.MeshStandardMaterial({ roughness: 0.86 }), plainWalls);
-
-  const roofMat = new THREE.MeshStandardMaterial({
-    bumpMap: tex.roofTileBump,
-    bumpScale: 0.06,
-    roughness: 0.78,
-  });
-  makeInstanced(group, boxGeo, new THREE.MeshStandardMaterial({ roughness: 0.78 }), roofsFlat);
-  makeInstanced(group, gableGeo, roofMat, roofsGable);
-  makeInstanced(group, sawGeo, new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.18 }), roofsSaw);
-
-  makeInstanced(group, cylGeo, new THREE.MeshStandardMaterial({ roughness: 0.8 }), cyls);
-  makeInstanced(group, domeGeo, new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.68 }), domes);
-  makeInstanced(group, coolingGeo, new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }), coolingTowers);
-  makeInstanced(group, heapGeo, new THREE.MeshStandardMaterial({ roughness: 0.98, flatShading: true }), coalHeaps);
+  makeInstanced(group, boxGeo, mats.houseA, housesBodyA);
+  makeInstanced(group, boxGeo, mats.houseB, housesBodyB);
+  makeInstanced(group, boxGeo, mats.aptA, aptsBodyA);
+  makeInstanced(group, boxGeo, mats.aptB, aptsBodyB);
+  makeInstanced(group, boxGeo, mats.office, officesBody);
+  makeInstanced(group, boxGeo, mats.factory, factoryBody);
+  makeInstanced(group, boxGeo, mats.wall, plainWalls);
+  makeInstanced(group, boxGeo, mats.roofFlat, roofsFlat);
+  makeInstanced(group, gableGeo, mats.roofTile, roofsGable);
+  makeInstanced(group, sawGeo, mats.roofSaw, roofsSaw);
+  makeInstanced(group, cylGeo, mats.cylinder, cyls);
+  makeInstanced(group, domeGeo, mats.dome, domes);
+  makeInstanced(group, coolingGeo, mats.cooling, coolingTowers);
+  makeInstanced(group, heapGeo, mats.heap, coalHeaps);
 
   return {
     group,
-    emissiveMaterials: [houseMatA, houseMatB, aptMatA, aptMatB, officeMat, factoryMat],
+    emissiveMaterials: [mats.houseA, mats.houseB, mats.aptA, mats.aptB, mats.office, mats.factory],
     chimneys,
+    setDetail: (level) => {
+      for (const { mesh, geos } of lods) {
+        const geo = geos[level];
+        mesh.visible = !!geo;
+        if (geo) mesh.geometry = geo;
+      }
+    },
     dispose: () => disposeObject3D(group),
   };
 }

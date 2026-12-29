@@ -6,7 +6,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { Rng } from '@engine/core/rng';
-import { CARGO, CARGO_IDS } from '@engine/economy/cargo';
+import { CARGO, CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import { Economy } from '@engine/economy/Economy';
 import {
   bit,
@@ -14,15 +14,20 @@ import {
   LAYER_DEPOT,
   LAYER_TUNNEL,
   makeSeg,
+  type Seg,
   PIECE_EDGES,
   pickPiece,
   railDragPath,
   TRACK_X,
   type Placement,
 } from '@engine/rail/track';
-import { CAR_SPECS, carValue, presetCars, presetCost, type TrainKind } from '@engine/sim/catalog';
+import { goalTest, segPoint, trackZ } from '@engine/rail/graph';
+import { findRoute } from '@engine/rail/route';
+import { crossingHits, resolveCollisions } from '@engine/sim/accidents';
+import { CAR_SPECS, carValue, presetCars, presetCost, type Car, type TrainKind } from '@engine/sim/catalog';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
-import { stationOrder } from '@engine/sim/orders';
+import { editOrders, sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
+import { stationOrder, type Order } from '@engine/sim/orders';
 import { releaseAll } from '@engine/sim/pbs';
 import { RoadVehicle, trafficKey, type RoadTraffic } from '@engine/sim/RoadVehicle';
 import { busyKeys, SIGNAL_TYPE_NAMES, signalRed } from '@engine/sim/signals';
@@ -75,25 +80,30 @@ import {
   townZone,
   updateRadius,
 } from '@engine/world/towns';
-import { CROP_NAMES, Obj, Terrain } from '@engine/world/types';
+import { CROP_NAMES, INDUSTRY_CARGO, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CursorTagData,
   DepotPanelData,
   GameUIState,
   HoverTileData,
+  IndustryPanelData,
   LightingMode,
+  OrderRowData,
   RailDepotPanelData,
   StationPanelData,
   ToastItem,
   Tool,
   TownPanelData,
+  VehiclePanelData,
   VehicleRowData,
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewTile } from './buildOverlay';
 import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
+import { paintMinimap } from './minimap';
 import { bridgeDeckVisualY, bridgeVisualY, buildNetwork, type NetworkResult } from './network';
-import { buildScenery, type SceneryResult } from './scenery';
+import { RouteOverlay, type RoutePoint } from './routeOverlay';
+import { buildScenery, type DetailLevel, type SceneryResult } from './scenery';
 import { buildTerrain, ELEV, type TerrainResult } from './terrain';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import { buildVehicleMesh, HEADLIGHT_BEAM_MAT, SmokeSystem } from './vehicles';
@@ -101,14 +111,40 @@ import { buildVehicleMesh, HEADLIGHT_BEAM_MAT, SmokeSystem } from './vehicles';
 const fmtMoney = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
 /** ~10,5x a área do mapa original (128x128 -> 416x416, múltiplo exato de CHUNK_SIZE = 32 -> 13x13 chunks). */
 const MAP_SIZE_3D = 416;
+/** Passo máximo da simulação (s): em 2×/4× roda vários passos curtos em vez de um longo. */
+const SIM_STEP = 0.05;
+/** A névoa vale inteira até esta distância de câmera e vai rareando ao afastar (senão some com o mapa). */
+const FOG_REF_DIST = 46;
+/** Distância da câmera ao bloco em que a vegetação passa para o nível de detalhe 1 e 2. */
+const LOD_DIST = [42, 100];
+/** Carros das cidades somem daqui em diante (menores que 2 px). */
+const CAR_VIEW_DIST = 170;
 
 interface LabelAnchor {
+  /** `town_<id>`, `st_<id>` ou `ind_<id>` */
   id: string;
   text: string;
   sub?: string;
-  kind: 'town' | 'rail' | 'road';
+  kind: 'town' | 'rail' | 'road' | 'industry';
   pos: THREE.Vector3;
   el?: HTMLDivElement;
+}
+
+/** O que o minimapa precisa para desenhar um quadro (coordenadas em tiles). */
+export interface MinimapView {
+  base: HTMLCanvasElement;
+  size: number;
+  /** alvo da câmera */
+  x: number;
+  y: number;
+  /** giro que deixa a frente da câmera para cima */
+  yaw: number;
+  /** contorno da área visível */
+  frustum: [number, number][];
+  vehicles: { x: number; y: number; train: boolean; selected: boolean; alert: boolean }[];
+  towns: { x: number; y: number; name: string; population: number }[];
+  industries: { x: number; y: number; color: string }[];
+  stations: { x: number; y: number; rail: boolean }[];
 }
 
 interface FloatingPopup {
@@ -278,12 +314,21 @@ export class Scene3D {
   private fleet: CompanyVehicle[] = [];
   private nextTrainId = 1;
   private nextRoadId = 1;
-  private vehMeshes = new Map<string, { group: THREE.Group; lastX: number; lastY: number; lastZ: number; yaw: number; pitch: number }>();
+  private vehMeshes = new Map<string, { group: THREE.Group; kind: string; lastX: number; lastY: number; lastZ: number; yaw: number; pitch: number }>();
+  /** número fixo de cada vagão: o modelo 3D acompanha o vagão mesmo quando a composição inverte */
+  private carIds = new WeakMap<Car, number>();
+  private nextCarId = 1;
+  private chunkDetail = new Map<string, DetailLevel>();
   private labelAnchors: LabelAnchor[] = [];
   private labelsLayer: HTMLDivElement;
   private popupsLayer: HTMLDivElement;
   private popups: FloatingPopup[] = [];
   private projTmp = new THREE.Vector3();
+  private routeOverlay = new RouteOverlay();
+  private routeTimer = 0;
+  private minimapCanvas = document.createElement('canvas');
+  /** deslocamento suave da câmera até um ponto do mapa */
+  private flyTarget: THREE.Vector3 | null = null;
 
   private raf = 0;
   private lastT = 0;
@@ -315,8 +360,13 @@ export class Scene3D {
   private followKey: string | null = null;
   private vehiclesOpen = true;
   private showHelp = false;
+  /** veículo com a janela aberta (`t<id>` trem, `r<id>` rodoviário) */
+  private selectedKey: string | null = null;
+  /** próximo clique no mapa adiciona um destino às ordens do veículo selecionado */
+  private orderPick = false;
 
   private openStationId: number | null = null;
+  private openIndustryId: number | null = null;
   private openTownId: number | null = null;
   private openRailDepotId: number | null = null;
   private openDepotId: number | null = null;
@@ -324,6 +374,7 @@ export class Scene3D {
   private toasts: ToastItem[] = [];
   private nextToastId = 1;
   private cursorTag: CursorTagData | null = null;
+  private cursorEl: HTMLElement | null = null;
   private hoverTile: { fx: number; fy: number; x: number; y: number } | null = null;
   private pointerScreen = { x: 0, y: 0 };
   private dragStart: { fx: number; fy: number; x: number; y: number } | null = null;
@@ -387,6 +438,7 @@ export class Scene3D {
     this.controls.autoRotateSpeed = 0.7;
     this.controls.addEventListener('start', () => {
       this.followKey = null;
+      this.flyTarget = null;
       if (this.autoOrbit) {
         this.autoOrbit = false;
         this.controls.autoRotate = false;
@@ -394,6 +446,9 @@ export class Scene3D {
     });
 
     this.composer = new EffectComposer(this.renderer);
+    // o antialias do canvas não vale para os alvos do pós-processamento: precisa de MSAA próprio
+    this.composer.renderTarget1.samples = 4;
+    this.composer.renderTarget2.samples = 4;
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.1, 0.42, 1.15);
     this.composer.addPass(this.bloom);
@@ -481,6 +536,7 @@ export class Scene3D {
     this.buildClouds();
     this.scene.add(this.worldRoot);
     this.scene.add(this.buildOverlay.group);
+    this.scene.add(this.routeOverlay.mesh);
     this.scene.add(this.cloudsGroup);
     this.scene.add(this.smoke.group);
 
@@ -533,6 +589,7 @@ export class Scene3D {
     this.nextTrainId = 1;
     this.nextRoadId = 1;
     this.closePanels();
+    this.flyTarget = null;
     this.dragStart = null;
     this.buildOverlay.clear();
 
@@ -633,11 +690,31 @@ export class Scene3D {
     const sc = buildScenery(this.world, this.tex, this.terrain.sampleVisualY, b);
     this.sceneryChunks.set(key, sc);
     this.sceneryGroup.add(sc.group);
+    this.chunkDetail.delete(key);
+    this.updateDetail(cx, cy, sc);
 
     const p = PRESETS[this.light];
     for (const m of sc.emissiveMaterials) m.emissiveIntensity = p.winEmissive;
     for (const m of net.emissiveMaterials) m.emissiveIntensity = p.lampEmissive;
     net.lampGlowMaterial.opacity = this.light === 'night' ? 0.58 : this.light === 'golden' ? 0.24 : 0.0;
+  }
+
+  /** Escolhe o nível de detalhe da vegetação do bloco pela distância até a câmera. */
+  private updateDetail(cx: number, cy: number, sc: SceneryResult) {
+    const c = this.camera.position;
+    const x0 = cx * CHUNK_SIZE;
+    const z0 = cy * CHUNK_SIZE;
+    const dx = Math.max(x0 - c.x, 0, c.x - x0 - CHUNK_SIZE);
+    const dz = Math.max(z0 - c.z, 0, c.z - z0 - CHUNK_SIZE);
+    const d = Math.hypot(dx, c.y, dz);
+    const key = `${cx}_${cy}`;
+    const cur = this.chunkDetail.get(key);
+    // folga na volta: não fica trocando de nível com a câmera parada no limite
+    const slack = (n: DetailLevel) => (cur !== undefined && cur < n ? 3 : 0);
+    const level: DetailLevel = d < LOD_DIST[0] + slack(1) ? 0 : d < LOD_DIST[1] + slack(2) ? 1 : 2;
+    if (level === cur) return;
+    this.chunkDetail.set(key, level);
+    sc.setDetail(level);
   }
 
   /** Reconstrói somente os chunks afetados pelas mudanças registradas em `world.touch()`. */
@@ -652,6 +729,7 @@ export class Scene3D {
     const x1 = Math.min(N - 1, d.x1 + margin);
     const y1 = Math.min(N - 1, d.y1 + margin);
     this.terrain.updateArea({ x0, y0, x1, y1 });
+    paintMinimap(this.world, this.minimapCanvas, { x0, y0, x1, y1 });
     const chunksPerSide = Math.ceil(N / CHUNK_SIZE);
     const cx0 = Math.floor(x0 / CHUNK_SIZE);
     const cy0 = Math.floor(y0 / CHUNK_SIZE);
@@ -674,6 +752,7 @@ export class Scene3D {
     for (let cy = 0; cy < chunksPerSide; cy++) {
       for (let cx = 0; cx < chunksPerSide; cx++) this.rebuildChunk(cx, cy);
     }
+    paintMinimap(this.world, this.minimapCanvas);
     this.buildLabels();
     this.applyLightingToMaterials();
     this.signalTimer = 0;
@@ -689,7 +768,7 @@ export class Scene3D {
       (w.roadTown[i] ? town : country).push(i);
     }
     const pop = w.towns.reduce((s, t) => s + t.population, 0);
-    const total = Math.min(72, Math.round(pop / 150) + 12);
+    const total = Math.min(130, Math.round(pop / 220) + 12);
     const kinds: [string, number][] = [
       ['car_0', 1], ['car_1', 1], ['car_2', 0.7], ['car_3', 1], ['car_4', 0.7], ['car_5', 0.5], ['bus', 0.9], ['truck', 0.8],
     ];
@@ -712,6 +791,8 @@ export class Scene3D {
   }
 
   // ------------------------------------------------------------ labels & popups
+
+  private labelRects: { x: number; y: number; half: number; h: number }[] = [];
 
   private clearLabelNodes() {
     for (const a of this.labelAnchors) a.el?.remove();
@@ -739,7 +820,8 @@ export class Scene3D {
       this.labelAnchors.push(a);
     };
 
-    for (const t of this.world.towns) {
+    // a ordem é a prioridade quando dois letreiros disputam o mesmo lugar: cidades maiores primeiro
+    for (const t of [...this.world.towns].sort((a, b) => b.population - a.population)) {
       add({
         id: `town_${t.id}`,
         text: t.name,
@@ -760,6 +842,30 @@ export class Scene3D {
         pos: new THREE.Vector3(mid.x + 0.5, this.world.surfaceZ(mid.x + 0.5, mid.y + 0.5) * ELEV + 1.35, mid.y + 0.5),
       });
     }
+    for (const ind of this.world.industries) {
+      const cx = ind.x + ind.w / 2;
+      const cy = ind.y + ind.h / 2;
+      add({
+        id: `ind_${ind.id}`,
+        text: ind.name,
+        kind: 'industry',
+        pos: new THREE.Vector3(cx, this.world.surfaceZ(cx, cy) * ELEV + 2.2, cy),
+      });
+    }
+    this.markOrderLabels();
+  }
+
+  /** Numera os letreiros das estações que fazem parte da rota do veículo selecionado. */
+  private markOrderLabels() {
+    const orders = this.orderable(this.selectedKey)?.orders ?? [];
+    for (const a of this.labelAnchors) {
+      if (!a.el) continue;
+      const nums = a.id.startsWith('st_')
+        ? orders.flatMap((o, i) => (o.kind === 'station' && `st_${o.target}` === a.id ? [i + 1] : []))
+        : [];
+      if (nums.length) a.el.dataset.order = nums.join('·');
+      else delete a.el.dataset.order;
+    }
   }
 
   private updateLabelsDOM(dt: number) {
@@ -771,22 +877,31 @@ export class Scene3D {
       this.labelsLayer.style.display = 'none';
     } else {
       this.labelsLayer.style.display = '';
-      for (const a of this.labelAnchors) {
-        const el = a.el;
-        if (!el) continue;
+      const placed = this.labelRects;
+      placed.length = 0;
+      const place = (a: LabelAnchor) => {
+        const el = a.el!;
         proj.copy(a.pos).project(this.camera);
         const d = this.camera.position.distanceTo(a.pos);
-        const maxD = a.kind === 'town' ? 145 : 58;
+        const maxD = el.dataset.order ? 320 : a.kind === 'town' ? 460 : a.kind === 'industry' ? 105 : 58;
         const sx = (proj.x * 0.5 + 0.5) * width;
         const sy = (-proj.y * 0.5 + 0.5) * height;
-        const ok = proj.z > -1 && proj.z < 1 && d < maxD && sy > 74 && sy < height - 102 && sx > 40 && sx < width - 40;
-        if (!ok) {
+        // tamanho estimado pelo texto: medir no DOM a cada quadro forçaria layout
+        const half = Math.max(a.text.length * 3.7, (a.sub?.length ?? 0) * 3) + 12;
+        const h = a.sub ? 36 : 22;
+        const inView = proj.z > -1 && proj.z < 1 && d < maxD && sy - h > 64 && sy < height - 102 && sx > 40 && sx < width - 40;
+        const free = inView && placed.every((r) => Math.abs(r.x - sx) > r.half + half || sy - h > r.y + 2 || r.y - r.h > sy + 2);
+        if (!free) {
           if (el.style.display !== 'none') el.style.display = 'none';
-          continue;
+          return;
         }
+        placed.push({ x: sx, y: sy, half, h });
         if (el.style.display === 'none') el.style.display = '';
         el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-      }
+      };
+      // paradas da rota selecionada têm preferência sobre qualquer outro letreiro
+      for (const a of this.labelAnchors) if (a.el?.dataset.order) place(a);
+      for (const a of this.labelAnchors) if (a.el && !a.el.dataset.order) place(a);
     }
 
     for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -806,7 +921,9 @@ export class Scene3D {
     }
   }
 
+  /** Escreve um valor flutuando sobre o tile (só perto o bastante para ser legível). */
   private popupMoney(tx: number, ty: number, text: string, color: string) {
+    if (this.popups.length > 40) return;
     const el = document.createElement('div');
     el.className = 'money-popup';
     el.style.color = color;
@@ -948,15 +1065,26 @@ export class Scene3D {
     let tag: CursorTagData | null = null;
 
     const costTag = (cost: number, reason?: string, sub?: string): CursorTagData | null => {
-      if (reason) return { x: this.pointerScreen.x, y: this.pointerScreen.y, text: reason, kind: 'error' };
-      if (cost > 0) return { x: this.pointerScreen.x, y: this.pointerScreen.y, text: fmtMoney(cost), sub, kind: cost <= w.money ? 'cost' : 'error' };
+      if (reason) return { text: reason, kind: 'error' };
+      if (cost > 0) return { text: fmtMoney(cost), sub, kind: cost <= w.money ? 'cost' : 'error' };
       return null;
     };
 
     switch (this.tool) {
-      case 'pan':
-        tiles.push({ x: m.x, y: m.y, color: 0xffffff, alpha: 0.14 });
+      case 'pan': {
+        if (this.orderPick) {
+          const d = this.orderTargetAt(m.x, m.y);
+          if (d) {
+            for (const t of d.tiles) tiles.push({ x: t.x, y: t.y, color: 0x6dffaa, alpha: 0.42 });
+            tag = { text: `+ ${d.name}`, sub: 'Adicionar às ordens', kind: 'cost' };
+          } else {
+            tag = { text: 'Escolha um destino no mapa', sub: 'Esc termina', kind: 'info' };
+          }
+        } else {
+          for (const t of this.inspectTiles(m.x, m.y)) tiles.push({ x: t.x, y: t.y, color: 0xffffff, alpha: 0.22 });
+        }
         break;
+      }
 
       case 'rail': {
         let cost = 0;
@@ -975,7 +1103,7 @@ export class Scene3D {
         const piece = this.trackPieceAt(m);
         if (piece < 0) {
           tiles.push({ x: m.x, y: m.y, color: 0xff5a52, alpha: 0.25 });
-          tag = { x: this.pointerScreen.x, y: this.pointerScreen.y, text: 'Clique sobre um trilho', kind: 'error' };
+          tag = { text: 'Clique sobre um trilho', kind: 'error' };
         } else {
           const c = checkSignal(w, m.x, m.y, piece);
           pieces.push({ x: m.x, y: m.y, piece, ok: c.ok });
@@ -1004,7 +1132,7 @@ export class Scene3D {
           tag = costTag(p.cost, undefined, `Ponte · ${p.span + 2} tiles`);
         } else {
           tiles.push({ x: m.x, y: m.y, color: 0xff5a52, alpha: 0.28 });
-          tag = { x: this.pointerScreen.x, y: this.pointerScreen.y, text: p.reason ?? 'Arraste entre duas pontas', kind: 'info' };
+          tag = { text: p.reason ?? 'Arraste entre duas pontas', kind: 'info' };
         }
         break;
       }
@@ -1356,13 +1484,87 @@ export class Scene3D {
     }
   }
 
+  /** Tiles da construção clicável sob o cursor (vazio se não há nada para abrir ali). */
+  private inspectTiles(x: number, y: number): { x: number; y: number }[] {
+    const w = this.world;
+    const i = w.idx(x, y);
+    const o = w.obj[i];
+    if (o === Obj.Station || o === Obj.RoadStop) return w.stations[w.station[i]]?.tiles ?? [];
+    if (o === Obj.Industry) {
+      const ind = w.industries[w.industryAt[i]];
+      if (!ind) return [];
+      return Array.from({ length: ind.w * ind.h }, (_, k) => ({ x: ind.x + (k % ind.w), y: ind.y + Math.floor(k / ind.w) }));
+    }
+    if (o === Obj.RailDepot || o === Obj.Depot || o === Obj.House) return [{ x, y }];
+    return [];
+  }
+
+  /** Destino válido para as ordens do veículo selecionado neste tile. */
+  private orderTargetAt(x: number, y: number): { kind: 'station' | 'depot' | 'waypoint'; id: number; name: string; tiles: { x: number; y: number }[] } | null {
+    const v = this.orderable(this.selectedKey);
+    if (!v) return null;
+    const w = this.world;
+    const i = w.idx(x, y);
+    const o = w.obj[i];
+    const isTrain = v instanceof Train;
+    // o tipo da parada vem do tile: uma estação pode misturar plataformas e pontos
+    const stop = isTrain ? o === Obj.Station : o === Obj.RoadStop && (w.objData[i] & 1 ? 'truck' : 'bus') === v.stopKind;
+    if (stop) {
+      const st = w.stations[w.station[i]];
+      return st && !st.removed ? { kind: 'station', id: st.id, name: st.name, tiles: st.tiles } : null;
+    }
+    if (o === (isTrain ? Obj.RailDepot : Obj.Depot)) {
+      const d = (isTrain ? w.railDepots : w.depots)[w.objData[i]];
+      return d && !d.removed ? { kind: 'depot', id: d.id, name: d.name, tiles: [{ x, y }] } : null;
+    }
+    if (isTrain && o === Obj.Waypoint) {
+      const p = w.waypoints[w.objData[i]];
+      return p && !p.removed ? { kind: 'waypoint', id: p.id, name: p.name, tiles: [{ x, y }] } : null;
+    }
+    return null;
+  }
+
+  /** Veículo da companhia sob o cursor (o mais próximo, com folga para clicar de longe). */
+  private vehicleAt(clientX: number, clientY: number): string | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const pxPerUnit = r.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    let best: string | null = null;
+    let bestD = Infinity;
+    for (const [id, e] of this.vehMeshes) {
+      if ((id[0] !== 't' && id[0] !== 'r') || !e.group.visible) continue;
+      const p = this.projTmp.copy(e.group.position);
+      p.y += 0.2;
+      const reach = Math.max(10, (0.34 * pxPerUnit) / this.camera.position.distanceTo(p));
+      p.project(this.camera);
+      if (p.z > 1) continue;
+      const d = Math.hypot(r.left + (p.x * 0.5 + 0.5) * r.width - clientX, r.top + (-p.y * 0.5 + 0.5) * r.height - clientY);
+      if (d < reach && d < bestD) {
+        bestD = d;
+        best = id.split('_')[0];
+      }
+    }
+    return best;
+  }
+
   private clickInspect() {
+    if (this.orderPick && this.selectedKey) {
+      const d = this.hoverTile && this.orderTargetAt(this.hoverTile.x, this.hoverTile.y);
+      if (d) this.editOrders(this.selectedKey, { type: 'add', kind: d.kind, target: d.id });
+      return;
+    }
+    const hit = this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y);
+    if (hit) {
+      this.selectVehicle(hit);
+      return;
+    }
     const m = this.hoverTile;
     if (!m) return;
     const w = this.world;
     const i = w.idx(m.x, m.y);
     const o = w.obj[i];
-    if (o === Obj.Station || o === Obj.RoadStop) {
+    if (o === Obj.Industry) {
+      this.openPanel('industry', w.industryAt[i]);
+    } else if (o === Obj.Station || o === Obj.RoadStop) {
       this.openPanel('station', w.station[i]);
     } else if (o === Obj.RailDepot) {
       this.openPanel('railDepot', w.objData[i]);
@@ -1414,8 +1616,35 @@ export class Scene3D {
   private onPointerMove = (e: PointerEvent) => {
     this.pointerScreen = { x: e.clientX, y: e.clientY };
     this.hoverTile = this.pickTerrain(e.clientX, e.clientY);
+    const before = this.cursorTag?.text;
     this.updatePreview();
+    this.updateCursor(e.buttons !== 0);
+    this.placeCursorTag();
+    // texto novo aparece no próximo quadro; a posição não passa pelo React
+    if (this.cursorTag?.text !== before) this.uiTimer = 0;
   };
+
+  /** Elemento da etiqueta do cursor: a cena o move direto, a cada evento do mouse. */
+  attachCursorTag(el: HTMLElement | null) {
+    this.cursorEl = el;
+    this.placeCursorTag();
+  }
+
+  private placeCursorTag() {
+    if (this.cursorEl) this.cursorEl.style.transform = `translate3d(${this.pointerScreen.x + 18}px, ${this.pointerScreen.y + 14}px, 0)`;
+  }
+
+  private updateCursor(dragging = false) {
+    const m = this.hoverTile;
+    let cursor = 'crosshair';
+    if (this.tool === 'pan') {
+      if (this.orderPick) cursor = m && this.orderTargetAt(m.x, m.y) ? 'copy' : 'default';
+      else if (dragging) cursor = 'grabbing';
+      else if (this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y) || (m && this.inspectTiles(m.x, m.y).length)) cursor = 'pointer';
+      else cursor = 'grab';
+    }
+    this.renderer.domElement.style.cursor = cursor;
+  }
 
   private onPointerDown = (e: PointerEvent) => {
     this.pointerScreen = { x: e.clientX, y: e.clientY };
@@ -1469,6 +1698,9 @@ export class Scene3D {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
+    // digitando num campo (ou usando um atalho do navegador): não é comando do jogo
+    const el = e.target as HTMLElement | null;
+    if (el?.matches?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (['w', 'a', 's', 'd', 'q', 'e', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       this.keys.add(k);
@@ -1483,15 +1715,18 @@ export class Scene3D {
       e.preventDefault();
       this.setSpeed(this.speed === 0 ? 1 : 0);
     } else if (k === 'escape') {
-      if (this.dragStart) {
+      if (this.showHelp) {
+        this.showHelp = false;
+      } else if (this.dragStart) {
         this.dragStart = null;
         this.updatePreview();
+      } else if (this.orderPick) {
+        this.setOrderPick(false);
       } else if (this.tool !== 'pan') {
         this.setTool('pan');
       } else {
         this.closePanels();
       }
-      this.showHelp = false;
       this.emitUI();
     } else if (k === '?' || k === 'f1') {
       e.preventDefault();
@@ -1507,10 +1742,11 @@ export class Scene3D {
 
   setTool(tool: Tool) {
     this.tool = tool;
+    if (tool !== 'pan') this.orderPick = false;
     this.dragStart = null;
     this.controls.mouseButtons.LEFT = tool === 'pan' ? THREE.MOUSE.PAN : null as unknown as THREE.MOUSE;
-    this.renderer.domElement.style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
     this.updatePreview();
+    this.updateCursor();
     this.emitUI();
   }
 
@@ -1635,8 +1871,10 @@ export class Scene3D {
     this.emitUI();
   }
 
-  openPanel(kind: 'station' | 'town' | 'railDepot' | 'depot', id: number) {
+  openPanel(kind: 'station' | 'industry' | 'town' | 'railDepot' | 'depot', id: number) {
+    this.clearSelection();
     this.openStationId = kind === 'station' ? id : null;
+    this.openIndustryId = kind === 'industry' ? id : null;
     this.openTownId = kind === 'town' ? id : null;
     this.openRailDepotId = kind === 'railDepot' ? id : null;
     this.openDepotId = kind === 'depot' ? id : null;
@@ -1644,15 +1882,146 @@ export class Scene3D {
   }
 
   closePanels() {
+    this.clearSelection();
     this.openStationId = null;
+    this.openIndustryId = null;
     this.openTownId = null;
     this.openRailDepotId = null;
     this.openDepotId = null;
     this.emitUI();
   }
 
+  private clearSelection() {
+    this.selectedKey = null;
+    this.orderPick = false;
+    this.routeOverlay.clear();
+    this.markOrderLabels();
+  }
+
+  /** Abre a janela do veículo (estado + ordens) no lugar de qualquer outra. */
+  selectVehicle(key: string) {
+    if (!this.orderable(key)) return;
+    this.closePanels();
+    this.selectedKey = key;
+    this.routeTimer = 0;
+    this.markOrderLabels();
+    this.emitUI();
+  }
+
+  private orderable(key: string | null): Orderable | undefined {
+    if (!key) return undefined;
+    const id = Number(key.slice(1));
+    return key[0] === 't' ? this.trains.find((t) => t.id === id) : this.fleet.find((v) => v.id === id);
+  }
+
+  setOrderPick(on: boolean) {
+    if (on && !this.selectedKey) return;
+    if (on && this.tool !== 'pan') this.setTool('pan');
+    this.orderPick = on;
+    this.updatePreview();
+    this.updateCursor();
+    this.emitUI();
+  }
+
+  editOrders(key: string, a: OrderAction) {
+    const v = this.orderable(key);
+    if (!v) return;
+    const ok = editOrders(this.world, [...this.trains, ...this.fleet], v, a, this.dayAcc);
+    if (!ok && a.type === 'add') this.toast('error', 'Ordem repetida', 'Esse destino já é o último da lista.', 2500);
+    this.routeTimer = 0;
+    this.markOrderLabels();
+    this.emitUI();
+  }
+
+  /** Busca o veículo pela chave (para compartilhar/copiar ordens a partir da interface). */
+  copyOrdersFrom(key: string, fromKey: string, share: boolean) {
+    const from = this.orderable(fromKey);
+    if (from) this.editOrders(key, { type: share ? 'share' : 'copy', from });
+  }
+
+  /** Leva a câmera até um ponto do mapa (deslizando, ou na hora ao arrastar no minimapa). */
+  flyTo(x: number, y: number, instant = false) {
+    this.followKey = null;
+    const t = new THREE.Vector3(x, this.world.surfaceZ(x, y) * ELEV, y);
+    if (instant) {
+      this.flyTarget = null;
+      this.moveCameraTo(t, 1);
+    } else this.flyTarget = t;
+  }
+
+  /** Volta ao ângulo padrão (o do início do jogo), mantendo o ponto e a distância. */
+  faceNorth() {
+    const d = this.camera.position.distanceTo(this.controls.target);
+    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(22, 20, 24).setLength(d));
+    this.controls.update();
+  }
+
+  private moveCameraTo(t: THREE.Vector3, k: number) {
+    const d = t.clone().sub(this.controls.target).multiplyScalar(k);
+    this.controls.target.add(d);
+    this.camera.position.add(d);
+  }
+
+  /** Mostra o veículo no mapa (sem travar a câmera nele). */
+  focusVehicle(key: string) {
+    const p = this.vehiclePos(key);
+    if (p) this.flyTo(p.x, p.y);
+  }
+
+  private vehiclePos(key: string): { x: number; y: number; yWorld: number } | null {
+    const w = this.world;
+    const v = this.orderable(key);
+    if (!v) return null;
+    if (v instanceof Train) {
+      const sp = v.sampleAt(w, v.head - 0.5);
+      return { x: sp.x, y: sp.y, yWorld: bridgeVisualY(w, sp.x, sp.y, sp.z, sp.layer === LAYER_BRIDGE) };
+    }
+    const vp = v.pose();
+    return { x: vp.x, y: vp.y, yWorld: bridgeVisualY(w, vp.x, vp.y, v.zAt(w, vp.x, vp.y), v.onBridge >= 0) };
+  }
+
+  /** Dados do minimapa neste instante (lido pelo componente a cada quadro dele). */
+  minimapView(): MinimapView {
+    const w = this.world;
+    const frustum: [number, number][] = [];
+    const reach = this.camera.position.distanceTo(this.controls.target) * 2.6 + 30;
+    const o = this.camera.position;
+    for (const [nx, ny] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const d = this.projTmp.set(nx, ny, 0.5).unproject(this.camera).sub(o).normalize();
+      const flat = Math.hypot(d.x, d.z) || 1e-6;
+      // acima do horizonte (ou longe demais): corta no alcance
+      const hit = d.y < -1e-3 ? (-o.y / d.y) * flat : Infinity;
+      const r = Math.min(hit, reach) / flat;
+      frustum.push([o.x + d.x * r, o.z + d.z * r]);
+    }
+    const vehicles: MinimapView['vehicles'] = [];
+    for (const v of [...this.trains, ...this.fleet]) {
+      const train = v instanceof Train;
+      const key = `${train ? 't' : 'r'}${v.id}`;
+      const p = this.vehiclePos(key)!;
+      const alert = v.state === 'broken' || (train && (v.state === 'crashed' || v.lost));
+      vehicles.push({ x: p.x, y: p.y, train, selected: key === this.selectedKey, alert });
+    }
+    return {
+      base: this.minimapCanvas,
+      size: w.size,
+      x: this.controls.target.x,
+      y: this.controls.target.z,
+      yaw: this.controls.getAzimuthalAngle(),
+      frustum,
+      vehicles,
+      towns: w.towns,
+      industries: w.industries.map((i) => {
+        const c = (INDUSTRY_CARGO[i.kind].produces ?? INDUSTRY_CARGO[i.kind].accepts[0]) as CargoId;
+        return { x: i.x + i.w / 2, y: i.y + i.h / 2, color: CARGO[c].css };
+      }),
+      stations: w.stations.filter((s) => !s.removed && s.tiles.length).map((s) => ({ x: s.tiles[0].x + 0.5, y: s.tiles[0].y + 0.5, rail: s.kind === 'rail' })),
+    };
+  }
+
   follow(key: string | null) {
     this.followKey = key;
+    this.flyTarget = null;
     if (key) {
       this.autoOrbit = false;
       this.controls.autoRotate = false;
@@ -1669,6 +2038,7 @@ export class Scene3D {
 
   focusOverview() {
     this.followKey = null;
+    this.flyTarget = null;
     const N = this.world.size;
     const mid = N / 2;
     this.controls.target.set(mid, 0, mid);
@@ -1765,7 +2135,8 @@ export class Scene3D {
       const t = this.trains.find((x) => x.id === id);
       if (!t) return;
       releaseAll(this.world, t);
-      refund = t.consist.reduce((s, c) => s + carValue(c, this.dayAcc), 0);
+      // destroço não vale nada
+      refund = t.state === 'crashed' ? 0 : t.consist.reduce((s, c) => s + carValue(c, this.dayAcc), 0);
       name = t.name;
       this.trains = this.trains.filter((x) => x !== t);
     } else {
@@ -1776,9 +2147,15 @@ export class Scene3D {
       this.fleet = this.fleet.filter((x) => x !== v);
     }
     this.world.money += refund;
-    if (this.followKey === key) this.followKey = null;
+    this.forget(key);
     this.toast('info', `${name} vendido`, `Reembolso: ${fmtMoney(refund)}.`);
     this.emitUI();
+  }
+
+  /** Veículo deixou de existir: solta a câmera e fecha a janela dele. */
+  private forget(key: string) {
+    if (this.followKey === key) this.followKey = null;
+    if (this.selectedKey === key) this.clearSelection();
   }
 
   townAdCampaign(id: number) {
@@ -1807,6 +2184,99 @@ export class Scene3D {
 
   // ------------------------------------------------------------ build UI snapshot
 
+  private trainStatus(t: Train): { status: string; tone: VehicleRowData['tone'] } {
+    const w = this.world;
+    const depot = w.railDepots[t.inDepotId]?.name ?? 'depósito';
+    if (t.state === 'crashed') return { status: 'Destruído num acidente', tone: 'bad' };
+    if (t.state === 'service') return { status: `Em revisão · ${depot}`, tone: 'warn' };
+    if (t.inDepot) return t.stopped ? { status: `Parado · ${depot}`, tone: 'idle' } : { status: 'Saindo do depósito', tone: 'ok' };
+    if (t.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
+    if (t.stopped) return { status: 'Parado', tone: 'idle' };
+    const here = w.stations[t.lastStation]?.name ?? 'estação';
+    if (t.state === 'load') return { status: `${t.waitingFull ? 'Esperando encher' : 'Carregando'} em ${here}`, tone: 'ok' };
+    if (t.state === 'turn') return { status: 'Invertendo o sentido', tone: 'ok' };
+    if (t.waiting > 0.2 || t.pbsWait) return { status: 'Aguardando sinal', tone: 'warn' };
+    const g = t.goal;
+    if (!g) return { status: 'Em viagem (sem ordens)', tone: 'warn' };
+    const dest = (g.kind === 'depot' ? w.railDepots : g.kind === 'waypoint' ? w.waypoints : w.stations)[g.id]?.name ?? '—';
+    if (t.lost) return { status: `Perdido: sem caminho até ${dest}`, tone: 'bad' };
+    return { status: `${g.kind === 'depot' ? 'Indo à revisão em' : g.kind === 'waypoint' ? 'Passando por' : 'Indo para'} ${dest}`, tone: 'ok' };
+  }
+
+  private roadStatus(v: CompanyVehicle): { status: string; tone: VehicleRowData['tone'] } {
+    const w = this.world;
+    if (v.state === 'service') return { status: `Em revisão · ${w.depots[v.inDepotId]?.name ?? 'garagem'}`, tone: 'warn' };
+    if (v.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
+    if (v.stopped) return { status: 'Parado', tone: 'idle' };
+    if (v.state === 'load') return { status: v.lastStop < 0 ? 'Saindo da garagem' : `Carregando em ${w.stations[v.lastStop]?.name ?? 'ponto'}`, tone: 'ok' };
+    if (v.noRoute) return { status: v.orders.length ? 'Perdido: sem caminho até o destino' : 'Sem rota: construa pontos', tone: 'bad' };
+    if (v.depotTarget >= 0) return { status: `Indo à revisão em ${w.depots[v.depotTarget]?.name ?? 'garagem'}`, tone: 'ok' };
+    if (v.target >= 0) return { status: `Indo para ${w.stations[v.target]?.name ?? '—'}`, tone: 'ok' };
+    return { status: 'Em rota', tone: 'ok' };
+  }
+
+  private orderRow(o: Order, isTrain: boolean): OrderRowData {
+    const w = this.world;
+    const base = { kind: o.kind, target: o.target, load: o.load, unload: o.unload, via: !!o.via, wait: o.wait, travel: o.travel, cond: o.cond, cmp: o.cmp, value: o.value };
+    if (o.kind === 'jump') return { ...base, name: '', missing: false };
+    const list = o.kind === 'waypoint' ? w.waypoints : o.kind === 'depot' ? (isTrain ? w.railDepots : w.depots) : w.stations;
+    const d = list[o.target];
+    return { ...base, name: d?.name ?? '—', missing: !d || !!d.removed };
+  }
+
+  private buildVehicleData(rows: VehicleRowData[]): VehiclePanelData | null {
+    const v = this.orderable(this.selectedKey);
+    const row = rows.find((r) => r.key === this.selectedKey);
+    if (!v || !row) return null;
+    const isTrain = v instanceof Train;
+    const all: Orderable[] = isTrain ? this.trains : this.fleet.filter((f) => f.stopKind === v.stopKind);
+    return {
+      row,
+      model: isTrain ? (v.leadEngine?.name ?? 'Sem locomotiva') : ROAD_VEHICLE_SPEC[v.type].label,
+      cars: isTrain ? v.consist.length : 1,
+      maxKmh: Math.round((isTrain ? v.maxSpeed : ROAD_VEHICLE_SPEC[v.type].speed) * KMH_PER_TILE),
+      breakdowns: v.breakdowns,
+      serviceIn: Math.round(v.serviceInterval - (this.dayAcc - v.lastService)),
+      lost: isTrain ? v.lost : v.noRoute,
+      orders: v.orders.map((o) => this.orderRow(o, isTrain)),
+      cur: v.cur,
+      picking: this.orderPick,
+      shared: v.orders.length ? sharers([...this.trains, ...this.fleet], v).length - 1 : 0,
+      others: all.filter((o) => o !== v && o.orders.length).map((o) => ({ key: `${isTrain ? 't' : 'r'}${o.id}`, name: o.name, shared: o.orders === v.orders })),
+      autofill: v.autofill,
+      lateness: v.lateness,
+      cycle:
+        v.orders.length && v.orders.every((o) => o.kind === 'jump' || o.travel !== undefined)
+          ? Math.round(v.orders.reduce((a, o) => a + (o.travel ?? 0) + (o.wait ?? 0), 0))
+          : null,
+    };
+  }
+
+  private buildIndustryData(): IndustryPanelData | null {
+    if (this.openIndustryId === null) return null;
+    const ind = this.world.industries[this.openIndustryId];
+    if (!ind) return null;
+    const spec = INDUSTRY_CARGO[ind.kind];
+    const out = spec.produces as CargoId | undefined;
+    const produced = ind.lastProduced ?? 0;
+    return {
+      id: ind.id,
+      name: ind.name,
+      kind: ind.kind,
+      produces: out ? CARGO[out].name : null,
+      producesColor: out ? CARGO[out].css : '#9eb0c6',
+      accepts: spec.accepts.map((c) => CARGO[c as CargoId].name),
+      // no primeiro mês ainda não há histórico: mostra a capacidade nominal
+      lastProduced: Math.round(produced || (spec.rate ?? 0)),
+      transportedPct: produced > 0 ? Math.min(100, Math.round(((ind.lastTransported ?? 0) / produced) * 100)) : 0,
+      stock: Math.round(ind.stock ?? 0),
+      delivered: Math.round(ind.delivered ?? 0),
+      stations: this.world.stations
+        .filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id))
+        .map((s) => s.name),
+    };
+  }
+
   private buildVehicles(): VehicleRowData[] {
     const out: VehicleRowData[] = this.trains.map((t) => {
       const spec = CARGO[t.mainCargo];
@@ -1817,23 +2287,7 @@ export class Scene3D {
         type: 'train',
         name: t.name,
         subtitle: `${t.leadEngine?.name ?? 'Trem'} · ${t.consist.length} veíc.`,
-        status: t.stopped
-          ? t.inDepot
-            ? 'Parado no depósito'
-            : 'Parado'
-          : t.state === 'load'
-            ? 'Carregando'
-            : t.state === 'broken'
-              ? 'Quebrado'
-              : t.state === 'service'
-                ? 'Em revisão'
-                : t.state === 'turn'
-                  ? 'Invertendo'
-                  : t.state === 'crashed'
-                    ? 'Acidentado'
-                    : t.waiting > 0.2 || t.pbsWait
-                      ? 'Aguardando sinal'
-                      : 'Em viagem',
+        ...this.trainStatus(t),
         speedKmh: Math.round(t.speed * KMH_PER_TILE),
         cargoName: spec.name,
         cargoColor: spec.css,
@@ -1854,7 +2308,7 @@ export class Scene3D {
         type: v.type === 'bus' ? 'bus' : 'truck',
         name: v.name,
         subtitle: this.world.depots[v.depotId]?.name ?? '',
-        status: v.stopped ? 'Parado' : v.state === 'load' ? 'Carregando' : 'Em rota',
+        ...this.roadStatus(v),
         speedKmh: v.stopped || v.state === 'load' ? 0 : Math.round(v.speed * KMH_PER_TILE),
         cargoName: spec.name,
         cargoColor: spec.css,
@@ -1956,6 +2410,7 @@ export class Scene3D {
   }
 
   private emitUI() {
+    const vehicles = this.world ? this.buildVehicles() : [];
     this.onUI({
       seed: this.seed,
       day: Math.floor(this.dayAcc),
@@ -1964,7 +2419,7 @@ export class Scene3D {
       light: this.light,
       fps: this.currentFps,
       trainCount: this.trains.length,
-      carCount: this.cars.length + this.fleet.length,
+      roadCount: this.fleet.length,
       tool: this.tool,
       signalType: this.signalType,
       bridgeKind: this.bridgeKind,
@@ -1976,8 +2431,10 @@ export class Scene3D {
       orbit: this.autoOrbit,
       followKey: this.followKey,
       vehiclesOpen: this.vehiclesOpen,
-      vehicles: this.world ? this.buildVehicles() : [],
+      vehicles,
+      vehicle: this.buildVehicleData(vehicles),
       station: this.world ? this.buildStationData() : null,
+      industry: this.world ? this.buildIndustryData() : null,
       town: this.world ? this.buildTownData() : null,
       railDepot: this.world ? this.buildRailDepotData() : null,
       depot: this.world ? this.buildDepotData() : null,
@@ -2005,13 +2462,22 @@ export class Scene3D {
 
   private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, dir: number, hidden?: boolean, dt = 0.016) {
     let entry = this.vehMeshes.get(id);
+    if (entry && entry.kind !== kind) {
+      // vagão encheu/esvaziou: troca o modelo e mantém a pose
+      const group = buildVehicleMesh(kind);
+      group.rotation.copy(entry.group.rotation);
+      this.scene.remove(entry.group);
+      this.scene.add(group);
+      entry.group = group;
+      entry.kind = kind;
+    }
     if (!entry) {
       const group = buildVehicleMesh(kind);
       const yaw = (-dir * Math.PI) / 4;
       group.rotation.order = 'YXZ';
       group.rotation.y = yaw;
       this.scene.add(group);
-      entry = { group, lastX: x, lastY: y, lastZ: yWorld, yaw, pitch: 0 };
+      entry = { group, kind, lastX: x, lastY: y, lastZ: yWorld, yaw, pitch: 0 };
       this.vehMeshes.set(id, entry);
     }
     entry.group.visible = !hidden;
@@ -2044,6 +2510,13 @@ export class Scene3D {
     entry.lastX = x;
     entry.lastY = y;
     entry.lastZ = yWorld;
+    return entry.group;
+  }
+
+  private carId(car: Car) {
+    let n = this.carIds.get(car);
+    if (!n) this.carIds.set(car, (n = this.nextCarId++));
+    return n;
   }
 
   private tickTowns() {
@@ -2087,6 +2560,159 @@ export class Scene3D {
     }
   }
 
+  /** Um passo da simulação: trens, trânsito, acidentes, economia e cidades. */
+  private stepSim(dt: number) {
+    const w = this.world;
+    for (const t of this.trains) {
+      const ev = updateTrain(w, t, dt, this.rng, this.trains, this.eco);
+      if (!ev || ev.income <= 0) continue;
+      w.money += ev.income;
+      const tiles = w.stations[ev.stationId]?.tiles ?? [];
+      const mid = tiles[Math.floor(tiles.length / 2)];
+      if (mid) this.popupMoney(mid.x, mid.y, `+${fmtMoney(ev.income)}`, '#7ce897');
+    }
+    this.trainCrashes();
+    w.closedCrossings = closedCrossings(w, this.trains);
+    const traffic = this.trafficIndex();
+    for (const c of this.cars) c.update(w, dt, this.rng, traffic);
+    for (const v of this.fleet) {
+      const ev = v.update(w, dt, this.rng, traffic, this.eco);
+      if (!ev || ev.income <= 0) continue;
+      w.money += ev.income;
+      const tile = w.stations[ev.stationId]?.tiles[0];
+      if (tile) this.popupMoney(tile.x, tile.y, `+${fmtMoney(ev.income)}`, '#7ce897');
+    }
+    this.crossingCrashes();
+    this.drainNotices();
+    this.dayAcc += dt * 0.5;
+    this.eco.tick(this.dayAcc);
+    this.tickTowns();
+  }
+
+  private explosion(x: number, yWorld: number, z: number) {
+    for (let k = 0; k < 16; k++) {
+      const fire = k < 7;
+      const ox = (Math.random() - 0.5) * 0.5;
+      const oz = (Math.random() - 0.5) * 0.5;
+      this.smoke.emit(x + ox, yWorld + 0.12 + Math.random() * 0.2, z + oz, fire ? 0.5 : 0.8, fire ? 0xff8a2a : 0x2c2a29, fire ? 1.1 : 3.6, fire ? 0.9 : 0.5);
+    }
+  }
+
+  private trainCrashes() {
+    const w = this.world;
+    const people = (n: number) => `${n} ${n === 1 ? 'pessoa morreu' : 'pessoas morreram'}`;
+    for (const c of resolveCollisions(w, this.trains)) {
+      this.explosion(c.x, bridgeVisualY(w, c.x, c.y, c.z, c.layer === LAYER_BRIDGE), c.y);
+      this.toast('error', 'Acidente ferroviário!', `${c.a.name} e ${c.b.name} colidiram; ${people(c.dead)}. Sinais (2) mantêm os trens separados.`, 7000);
+    }
+    const gone = this.trains.filter((t) => t.state === 'crashed' && t.timer <= 0);
+    if (!gone.length) return;
+    this.trains = this.trains.filter((t) => !gone.includes(t));
+    for (const t of gone) this.forget(`t${t.id}`);
+  }
+
+  private crossingCrashes() {
+    const w = this.world;
+    for (const h of crossingHits(w, this.trains, [...this.cars, ...this.fleet])) {
+      this.explosion(h.x, h.z * ELEV, h.y);
+      const v = h.vehicle;
+      if (!(v instanceof CompanyVehicle)) {
+        this.cars = this.cars.filter((c) => c !== v);
+        continue;
+      }
+      this.fleet = this.fleet.filter((c) => c !== v);
+      this.forget(`r${v.id}`);
+      this.toast('error', 'Acidente na passagem de nível!', `${v.name} foi atingido pelo ${h.train.name}.`, 7000);
+    }
+  }
+
+  /** Quebras e revisões avisadas pelos veículos viram notícia, fumaça e cobrança. */
+  private drainNotices() {
+    const w = this.world;
+    for (const v of [...this.trains, ...this.fleet]) {
+      while (v.notices.length) {
+        const n = v.notices.shift()!;
+        const isTrain = v instanceof Train;
+        if (n.kind === 'breakdown') {
+          const p = this.vehiclePos(`${isTrain ? 't' : 'r'}${v.id}`);
+          if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
+          this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 3500);
+          continue;
+        }
+        const cost = isTrain ? COST.service : Math.round(COST.service / 3);
+        w.money -= cost;
+        const d = (isTrain ? w.railDepots : w.depots)[n.depot ?? -1];
+        if (d) this.popupMoney(d.x, d.y, `Revisão -${fmtMoney(cost)}`, '#ffd166');
+      }
+    }
+  }
+
+  /** Redesenha o caminho do trem selecionado até o destino atual. */
+  private refreshRoute() {
+    const w = this.world;
+    const t = this.orderable(this.selectedKey);
+    const goal = t instanceof Train && t.state !== 'crashed' ? t.goal : null;
+    if (!(t instanceof Train) || !goal || t.inDepot) {
+      this.routeOverlay.clear();
+      return;
+    }
+    const test = goalTest(w, goal);
+    const segs = [...t.ahead];
+    if (!segs.some(test)) {
+      const last = segs[segs.length - 1] ?? t.segs[t.segs.length - 1];
+      let rest = findRoute(w, last, test);
+      if (!rest && !segs.length) {
+        // parado na plataforma: vai inverter para sair
+        rest = findRoute(w, t.reversedFront(), test);
+      }
+      if (rest) segs.push(...rest);
+    }
+    const hidden = (s?: Seg) => !s || s.layer === LAYER_TUNNEL || s.layer === LAYER_DEPOT;
+    const dir = (s: Seg) => {
+      const [ax, ay] = segPoint(s, 0);
+      const [bx, by] = segPoint(s, 1);
+      const len = Math.hypot(bx - ax, by - ay) || 1;
+      return { ax, ay, bx, by, dx: (bx - ax) / len, dy: (by - ay) / len, len };
+    };
+    /** Tangente na emenda: bissetriz dos dois trechos, a mesma regra do desenho dos trilhos (network.ts). */
+    const joint = (d: { dx: number; dy: number }, other?: Seg) => {
+      if (!other || hidden(other)) return [d.dx, d.dy];
+      const o = dir(other);
+      if (o.dx * d.dx + o.dy * d.dy <= 0.25) return [d.dx, d.dy];
+      const len = Math.hypot(o.dx + d.dx, o.dy + d.dy);
+      return [(o.dx + d.dx) / len, (o.dy + d.dy) / len];
+    };
+    const pts: RoutePoint[] = [];
+    segs.forEach((s, i) => {
+      if (hidden(s)) {
+        pts.push(null);
+        return;
+      }
+      const d = dir(s);
+      const [t0x, t0y] = joint(d, segs[i - 1]);
+      const [t1x, t1y] = joint(d, segs[i + 1]);
+      const steps = t0x * d.dx + t0y * d.dy < 0.996 || t1x * d.dx + t1y * d.dy < 0.996 ? 6 : 2;
+      const m = d.len * 0.92;
+      for (let k = pts[pts.length - 1] ? 1 : 0; k <= steps; k++) {
+        const u = k / steps;
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h0 = 2 * u3 - 3 * u2 + 1;
+        const h1 = u3 - 2 * u2 + u;
+        const h3 = u3 - u2;
+        // a borda do tile pertence ao vizinho: amostra a altura um pouco para dentro do trecho
+        const [ix, iy] = segPoint(s, Math.min(0.98, Math.max(0.02, u)));
+        pts.push({
+          x: h0 * d.ax + h1 * t0x * m + (1 - h0) * d.bx + h3 * t1x * m,
+          // logo acima do boleto (0,065): mais alto, a perspectiva joga a faixa para o lado do trilho
+          y: bridgeVisualY(w, ix, iy, trackZ(w, s, u), s.layer === LAYER_BRIDGE) + 0.074,
+          z: h0 * d.ay + h1 * t0y * m + (1 - h0) * d.by + h3 * t1y * m,
+        });
+      }
+    });
+    this.routeOverlay.set(pts);
+  }
+
   private loop = (now: number) => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
@@ -2106,30 +2732,8 @@ export class Scene3D {
 
     const w = this.world;
     if (simDt > 0) {
-      for (const t of this.trains) {
-        const ev = updateTrain(w, t, simDt, this.rng, this.trains, this.eco);
-        if (ev && ev.income > 0) {
-          w.money += ev.income;
-          const st = w.stations[ev.stationId];
-          const mid = st?.tiles[Math.floor(st.tiles.length / 2)];
-          if (mid) this.popupMoney(mid.x, mid.y, `+${fmtMoney(ev.income)}`, '#7ce897');
-        }
-      }
-      w.closedCrossings = closedCrossings(w, this.trains);
-      const traffic = this.trafficIndex();
-      for (const c of this.cars) c.update(w, simDt, this.rng, traffic);
-      for (const v of this.fleet) {
-        const ev = v.update(w, simDt, this.rng, traffic, this.eco);
-        if (ev && ev.income > 0) {
-          w.money += ev.income;
-          const st = w.stations[ev.stationId];
-          const tile = st?.tiles[0];
-          if (tile) this.popupMoney(tile.x, tile.y, `+${fmtMoney(ev.income)}`, '#7ce897');
-        }
-      }
-      this.dayAcc += simDt * 0.5;
-      this.eco.tick(this.dayAcc);
-      this.tickTowns();
+      const steps = Math.ceil(simDt / SIM_STEP);
+      for (let k = 0; k < steps; k++) this.stepSim(simDt / steps);
     }
 
     const seen = new Set<string>();
@@ -2137,17 +2741,23 @@ export class Scene3D {
       const poses = t.poses(w);
       for (let k = 0; k < poses.length; k++) {
         const p = poses[k];
-        const id = `t${t.id}_${k}`;
+        const n = this.carId(t.consist[k]);
+        const id = `t${t.id}_${n}`;
         seen.add(id);
-        this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE), p.dir, p.hidden, dt);
+        const g = this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE), p.dir, p.hidden, dt);
+        // destroços: vagões tombados para os dois lados
+        if (t.state === 'crashed') g.rotation.x = (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22);
       }
     }
     for (const c of [...this.cars, ...this.fleet]) {
       const p = c.pose();
-      const id = c instanceof CompanyVehicle ? `r${c.id}` : `c${c.id}`;
+      const own = c instanceof CompanyVehicle;
+      const id = own ? `r${c.id}` : `c${c.id}`;
       seen.add(id);
       const z = c.zAt(w, p.x, p.y);
-      this.syncVehicle(id, c.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0), p.dir, c.hidden, dt);
+      const cam = this.camera.position;
+      const far = !own && Math.hypot(p.x - cam.x, cam.y, p.y - cam.z) > CAR_VIEW_DIST;
+      this.syncVehicle(id, c.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0), p.dir, c.hidden || far, dt);
     }
     for (const [id, entry] of this.vehMeshes) {
       if (!seen.has(id)) {
@@ -2176,6 +2786,11 @@ export class Scene3D {
     if (this.smokeTimer <= 0 && simDt > 0) {
       this.smokeTimer = 0.16;
       for (const t of this.trains) {
+        if (t.state === 'crashed') {
+          const q = t.sampleAt(w, t.head - Math.random() * t.length);
+          this.smoke.emit(q.x, bridgeVisualY(w, q.x, q.y, q.z, q.layer === LAYER_BRIDGE) + 0.25, q.y, 0.6, 0x2e2b2a, 3, 0.6);
+          continue;
+        }
         if (t.state !== 'run' || t.speed < 0.05) continue;
         const spec = CAR_SPECS[t.consist[0]?.spec];
         if (!spec?.smoke) continue;
@@ -2203,27 +2818,9 @@ export class Scene3D {
 
     // seguir veículo selecionado
     if (this.followKey) {
-      const id = Number(this.followKey.slice(1));
-      let pos: { x: number; y: number; yWorld: number } | null = null;
-      if (this.followKey[0] === 't') {
-        const t = this.trains.find((x) => x.id === id);
-        if (t) {
-          const sp = t.sampleAt(w, t.head - 0.5);
-          pos = { x: sp.x, y: sp.y, yWorld: bridgeVisualY(w, sp.x, sp.y, sp.z, sp.layer === LAYER_BRIDGE) };
-        }
-      } else {
-        const v = this.fleet.find((x) => x.id === id);
-        if (v) {
-          const vp = v.pose();
-          const vz = v.zAt(w, vp.x, vp.y);
-          pos = { x: vp.x, y: vp.y, yWorld: bridgeVisualY(w, vp.x, vp.y, vz, v.onBridge >= 0) };
-        }
-      }
+      const pos = this.vehiclePos(this.followKey);
       if (pos) {
-        const target = new THREE.Vector3(pos.x, pos.yWorld + 0.25, pos.y);
-        const delta = target.clone().sub(this.controls.target).multiplyScalar(Math.min(1, dt * 4));
-        this.controls.target.add(delta);
-        this.camera.position.add(delta);
+        this.moveCameraTo(new THREE.Vector3(pos.x, pos.yWorld + 0.25, pos.y), Math.min(1, dt * 4));
         const offset = this.camera.position.clone().sub(this.controls.target);
         const d = offset.length();
         if (d > 19) {
@@ -2231,6 +2828,19 @@ export class Scene3D {
           this.camera.position.copy(this.controls.target).add(offset);
         }
       } else this.followKey = null;
+    }
+
+    if (this.flyTarget) {
+      this.moveCameraTo(this.flyTarget, 1 - Math.exp(-dt * 6));
+      if (this.controls.target.distanceTo(this.flyTarget) < 0.05) this.flyTarget = null;
+    }
+
+    if (this.selectedKey) {
+      this.routeTimer -= dt;
+      if (this.routeTimer <= 0) {
+        this.routeTimer = 0.5;
+        this.refreshRoute();
+      }
     }
 
     // teclado
@@ -2245,6 +2855,7 @@ export class Scene3D {
     if (this.keys.has('e')) turn -= 1;
     if (fwd || right || turn) {
       this.followKey = null;
+      this.flyTarget = null;
       const distNow = this.camera.position.distanceTo(this.controls.target);
       const boost = this.keys.has('shift') ? 2.1 : 1;
       const moveSpeed = Math.max(10, distNow * 0.85) * boost * dt;
@@ -2283,6 +2894,14 @@ export class Scene3D {
 
     const p = PRESETS[this.light];
     const dist = this.camera.position.distanceTo(this.controls.target);
+    const haze = p.fogDensity * Math.max(0.2, Math.min(1, FOG_REF_DIST / dist));
+    this.fog.density = haze;
+    if (this.terrain) this.terrain.waterMaterial.uniforms.uFogDensity.value = haze;
+    this.routeOverlay.update(this.elapsed, dist);
+    for (const [key, sc] of this.sceneryChunks) {
+      const [cx, cy] = key.split('_');
+      this.updateDetail(Number(cx), Number(cy), sc);
+    }
     const half = Math.max(18, Math.min(82, dist * 1.15));
     const sc = this.sun.shadow.camera;
     if (Math.abs(sc.right - half) > 2) {
@@ -2327,6 +2946,7 @@ export class Scene3D {
     this.clearChunks();
     this.terrain?.dispose();
     this.buildOverlay.dispose();
+    this.routeOverlay.dispose();
     this.tex.dispose();
     this.pmrem.dispose();
     this.composer.dispose();

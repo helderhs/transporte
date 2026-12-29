@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({
   color: 0xfff8dc,
@@ -77,8 +78,54 @@ function addHeadlightBeam(parent: THREE.Group, x: number, y: number) {
   parent.add(beam);
 }
 
-/** Constrói um modelo 3D detalhado (frente apontando para +X). */
+const templates = new Map<string, THREE.Group>();
+
+/** Modelo 3D de um veículo. Cópias do mesmo tipo dividem geometria e material (não descarte ao remover). */
 export function buildVehicleMesh(kind: string): THREE.Group {
+  let t = templates.get(kind);
+  if (!t) templates.set(kind, (t = mergeParts(makeVehicle(kind))));
+  return t.clone();
+}
+
+/** Tinta e metal usam a cor por vértice, então todas as peças pintadas viram um objeto só. */
+const PAINT_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.22 });
+const METAL_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.7 });
+const SPECIAL_MATS = new Set<THREE.Material>([HEADLIGHT_MAT, TAILLIGHT_MAT, GLASS_MAT, HEADLIGHT_BEAM_MAT]);
+
+/** Funde as ~14 peças de um modelo em uma por material (cada peça custaria uma chamada de desenho por veículo). */
+function mergeParts(src: THREE.Group): THREE.Group {
+  const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  src.updateMatrixWorld(true);
+  src.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const mat = o.material as THREE.MeshStandardMaterial;
+    const geo = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone()) as THREE.BufferGeometry;
+    geo.applyMatrix4(o.matrixWorld);
+    geo.deleteAttribute('uv');
+    let out: THREE.Material = mat;
+    if (!SPECIAL_MATS.has(mat)) {
+      out = mat.metalness > 0.5 ? METAL_MAT : PAINT_MAT;
+      const n = geo.attributes.position.count;
+      const col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) mat.color.toArray(col, i * 3);
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    }
+    const list = byMat.get(out);
+    if (list) list.push(geo);
+    else byMat.set(out, [geo]);
+  });
+  const g = new THREE.Group();
+  for (const [mat, geos] of byMat) {
+    const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
+    mesh.castShadow = mat === PAINT_MAT;
+    mesh.receiveShadow = !SPECIAL_MATS.has(mat);
+    g.add(mesh);
+  }
+  return g;
+}
+
+/** Constrói um modelo detalhado (frente apontando para +X). */
+function makeVehicle(kind: string): THREE.Group {
   const g = new THREE.Group();
 
   if (kind === 'steam' || kind === 'steam_big') {

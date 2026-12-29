@@ -1,28 +1,26 @@
 import {
-  ArrowLeftRight,
   Building2,
   BusFront,
   ChevronDown,
   Eye,
+  Factory,
   Hammer,
+  ListOrdered,
   Megaphone,
   Package,
   Pause,
   Play,
   TrainFront,
-  Trash2,
   Truck,
   Warehouse,
-  Wrench,
   X,
 } from 'lucide-react';
 import { presetCost, TRAIN_PRESETS, type TrainKind } from '@engine/sim/catalog';
 import type { RoadCargo } from '@engine/sim/CompanyVehicle';
 import { COST } from '@engine/world/construction';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
+import { fmtInt, fmtMoney } from '../format';
 import type { GameUIState } from '../types';
-
-const fmtMoney = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
 
 const PRESET_LIST: TrainKind[] = ['passenger', 'mail', 'coal', 'grain', 'goods'];
 
@@ -37,10 +35,8 @@ export interface SidePanelsProps {
   ui: GameUIState;
   onToggleVehicles: () => void;
   onToggleStop: (key: string) => void;
-  onReverseTrain: (key: string) => void;
-  onSendToDepot: (key: string) => void;
+  onSelect: (key: string) => void;
   onFollow: (key: string | null) => void;
-  onSell: (key: string) => void;
   onClosePanel: () => void;
   onBuyTrain: (depotId: number, kind: TrainKind) => void;
   onBuyRoad: (depotId: number, cargo: RoadCargo) => void;
@@ -80,7 +76,7 @@ export function SidePanels(p: SidePanelsProps) {
               const Icon = v.type === 'train' ? TrainFront : v.type === 'bus' ? BusFront : Truck;
               const pct = v.capacity ? Math.min(100, (v.load / v.capacity) * 100) : 0;
               return (
-                <div key={v.key} className={`vp-row ${ui.followKey === v.key ? 'follow' : ''}`}>
+                <div key={v.key} className={`vp-row ${ui.vehicle?.row.key === v.key ? 'selected' : ''}`} onClick={() => p.onSelect(v.key)}>
                   <div className={`vp-ico t-${v.type}`}>
                     <Icon size={14} />
                   </div>
@@ -88,7 +84,10 @@ export function SidePanels(p: SidePanelsProps) {
                     <div className="vp-name">
                       {v.name} <span className="muted">{v.speedKmh} km/h</span>
                     </div>
-                    <div className="vp-sub">{v.status}</div>
+                    <div className={`vp-sub tone-${v.tone}`}>
+                      <span className="tone-dot" />
+                      {v.status}
+                    </div>
                     <div className="vp-bar-row">
                       <span className="vp-bar">
                         <span style={{ width: `${pct}%`, background: v.cargoColor }} />
@@ -99,27 +98,16 @@ export function SidePanels(p: SidePanelsProps) {
                     </div>
                     <div className="vp-foot">
                       <span className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</span>
-                      <div className="vp-acts">
-                        <button onClick={() => p.onToggleStop(v.key)} title={v.stopped ? 'Iniciar' : 'Parar'}>
-                          {v.stopped ? <Play size={11} /> : <Pause size={11} />}
-                        </button>
-                        {v.type === 'train' && (
-                          <button onClick={() => p.onReverseTrain(v.key)} title="Inverter sentido">
-                            <ArrowLeftRight size={11} />
-                          </button>
-                        )}
-                        <button onClick={() => p.onSendToDepot(v.key)} title="Manutenção">
-                          <Wrench size={11} />
+                      <div className="vp-acts" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => p.onToggleStop(v.key)} title={v.stopped ? 'Partir' : 'Parar'}>
+                          {v.stopped ? <Play size={13} /> : <Pause size={13} />}
                         </button>
                         <button
                           className={ui.followKey === v.key ? 'on' : ''}
                           onClick={() => p.onFollow(ui.followKey === v.key ? null : v.key)}
                           title="Seguir com a câmera"
                         >
-                          <Eye size={11} />
-                        </button>
-                        <button className="bad" onClick={() => p.onSell(v.key)} title="Vender">
-                          <Trash2 size={11} />
+                          <Eye size={13} />
                         </button>
                       </div>
                     </div>
@@ -164,6 +152,45 @@ export function SidePanels(p: SidePanelsProps) {
               <div className="ctx-body muted">{ui.station.industries.join(', ')}</div>
             </>
           )}
+        </div>
+      )}
+
+      {/* Painel contextual esquerdo: Indústria */}
+      {ui.industry && (
+        <div className="ctx-panel glass">
+          <div className="ctx-head">
+            <div className={`ctx-badge ind-${ui.industry.kind}`}>
+              <Factory size={16} />
+            </div>
+            <div className="ctx-titles">
+              <div className="ctx-title">{ui.industry.name}</div>
+              <div className="ctx-sub">
+                {ui.industry.produces ? `Produz ${ui.industry.produces.toLowerCase()}` : `Consome ${ui.industry.accepts.join(', ').toLowerCase()}`}
+              </div>
+            </div>
+            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
+          </div>
+          {ui.industry.produces && (
+            <>
+              <div className="ctx-sec">Transportado no mês passado</div>
+              <div className="rate-row">
+                <span className="rate-bar">
+                  <span style={{ width: `${ui.industry.transportedPct}%`, background: ui.industry.producesColor }} />
+                </span>
+                <b>{ui.industry.transportedPct}%</b>
+              </div>
+            </>
+          )}
+          <div className="town-grid">
+            {ui.industry.produces && <div><span>Produção mensal</span><b>{fmtInt(ui.industry.lastProduced)}</b></div>}
+            {ui.industry.accepts.length > 0 && <div><span>Aceita</span><b>{ui.industry.accepts.join(', ')}</b></div>}
+            {ui.industry.accepts.length > 0 && <div><span>Recebido até hoje</span><b>{fmtInt(ui.industry.delivered)}</b></div>}
+            {ui.industry.produces && ui.industry.accepts.length > 0 && <div><span>Estoque a processar</span><b>{fmtInt(ui.industry.stock)}</b></div>}
+          </div>
+          <div className="ctx-sec">Estações que atendem</div>
+          <div className={`ctx-body ${ui.industry.stations.length ? '' : 'muted'}`}>
+            {ui.industry.stations.length ? ui.industry.stations.join(', ') : 'Nenhuma. Construa uma estação a até 4 tiles daqui.'}
+          </div>
         </div>
       )}
 
@@ -247,6 +274,7 @@ export function SidePanels(p: SidePanelsProps) {
                 {ui.railDepot.trains.map((t) => (
                   <div key={t.key} className="depot-train-row">
                     <span>{t.name} · {t.cars} veíc. · {t.maxKmh} km/h</span>
+                    <button onClick={() => p.onSelect(t.key)} className="mini-btn"><ListOrdered size={12} /> Ordens</button>
                     <button onClick={() => p.onToggleStop(t.key)} className="go-btn">
                       {t.stopped ? <><Play size={11} /> Partir</> : <><Pause size={11} /> Parar</>}
                     </button>

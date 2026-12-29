@@ -1,6 +1,8 @@
 import type { CargoId } from '@engine/economy/cargo';
 import type { TrainKind } from '@engine/sim/catalog';
 import type { RoadCargo } from '@engine/sim/CompanyVehicle';
+import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
+import type { IndustryKind } from '@engine/world/types';
 
 export type Tool =
   | 'pan'
@@ -26,8 +28,6 @@ export interface ToastItem {
 }
 
 export interface CursorTagData {
-  x: number;
-  y: number;
   text: string;
   sub?: string;
   kind: 'cost' | 'error' | 'info';
@@ -40,6 +40,8 @@ export interface VehicleRowData {
   name: string;
   subtitle: string;
   status: string;
+  /** cor do estado: normal, atenção, problema ou parado pelo jogador */
+  tone: 'ok' | 'warn' | 'bad' | 'idle';
   speedKmh: number;
   cargoName: string;
   cargoColor: string;
@@ -50,6 +52,62 @@ export interface VehicleRowData {
   stopped: boolean;
   inDepot?: boolean;
   reliability: number;
+}
+
+export interface OrderRowData {
+  kind: 'station' | 'depot' | 'waypoint' | 'jump';
+  name: string;
+  /** destino demolido */
+  missing: boolean;
+  target: number;
+  load: LoadMode;
+  unload: UnloadMode;
+  via: boolean;
+  wait?: number;
+  travel?: number;
+  cond?: CondVar;
+  cmp?: CondCmp;
+  value?: number;
+}
+
+/** Janela do veículo selecionado: estado, desempenho e ordens. */
+export interface VehiclePanelData {
+  row: VehicleRowData;
+  model: string;
+  /** veículos na composição (1 para ônibus/caminhão) */
+  cars: number;
+  maxKmh: number;
+  breakdowns: number;
+  /** dias até a próxima revisão (negativo = vencida) */
+  serviceIn: number;
+  lost: boolean;
+  orders: OrderRowData[];
+  cur: number;
+  /** esperando um clique no mapa para adicionar destino */
+  picking: boolean;
+  /** quantos outros veículos usam a mesma lista de ordens */
+  shared: number;
+  others: { key: string; name: string; shared: boolean }[];
+  autofill: boolean;
+  lateness: number;
+  /** duração do ciclo em dias, quando o horário está completo */
+  cycle: number | null;
+}
+
+export interface IndustryPanelData {
+  id: number;
+  name: string;
+  kind: IndustryKind;
+  produces: string | null;
+  producesColor: string;
+  accepts: string[];
+  /** mês anterior */
+  lastProduced: number;
+  transportedPct: number;
+  /** insumo aguardando processamento */
+  stock: number;
+  delivered: number;
+  stations: string[];
 }
 
 export interface StationPanelData {
@@ -121,7 +179,8 @@ export interface GameUIState {
   light: LightingMode;
   fps: number;
   trainCount: number;
-  carCount: number;
+  /** ônibus e caminhões da companhia (o trânsito das cidades não conta) */
+  roadCount: number;
   tool: Tool;
   signalType: number;
   bridgeKind: 'rail' | 'road';
@@ -134,7 +193,9 @@ export interface GameUIState {
   followKey: string | null;
   vehiclesOpen: boolean;
   vehicles: VehicleRowData[];
+  vehicle: VehiclePanelData | null;
   station: StationPanelData | null;
+  industry: IndustryPanelData | null;
   town: TownPanelData | null;
   railDepot: RailDepotPanelData | null;
   depot: DepotPanelData | null;
