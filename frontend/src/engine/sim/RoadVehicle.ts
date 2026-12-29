@@ -1,5 +1,5 @@
 import type { Rng } from '../core/rng';
-import type { VehicleKind } from '../gfx/paintVehicles';
+import type { VehicleKind } from './vehicleKinds';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite } from '../world/types';
 import type { World } from '../world/World';
 
@@ -325,10 +325,13 @@ export class RoadVehicle {
     const inward = roadBridgeInward(w, this.x, this.y);
     if (inward >= 0) {
       const b = w.bridges[w.objData[w.idx(this.x, this.y)]];
+      const deck = (b?.base ?? 0) + 1;
+      const entryH = w.edgeLevel(this.x, this.y, opposite(inward));
+      const startH = entryH >= 0 ? Math.min(deck, entryH) : b?.base ?? 0;
       const u = px - this.x;
       const v = py - this.y;
       const k = inward === 0 ? 1 - v : inward === 1 ? u : inward === 2 ? v : 1 - u;
-      return b.base + Math.max(0, Math.min(1, k));
+      return startH + (deck - startH) * Math.max(0, Math.min(1, k));
     }
     return w.surfaceZ(px, py);
   }

@@ -4,36 +4,41 @@
 > `CLAUDE.md` e `GEMINI.md` apenas importam este (`@AGENTS.md`). Edite só aqui e mantenha-o atualizado
 > quando a arquitetura ou as convenções mudarem.
 
-- `frontend/` — **o projeto ativo**: React 18 + PixiJS 8 (WebGL) + TypeScript + Vite + zustand. Protótipo para validar visual/engine.
+- `frontend/` — **o projeto ativo**: React 18 + Three.js 3D (WebGL) + TypeScript + Vite. (A tentativa antiga em PixiJS 2D foi substituída pelo `frontend2` promovido para `frontend/`.)
 - `client/` — tentativa antiga com Phaser (removida).
 - Usuário escreve em português (pt-BR); textos de UI, comentários e respostas em pt-BR. Ele valoriza acabamento visual ("capriche").
 
-Rodar: `cd frontend && npm run dev` (porta **5180**). `npm run build` faz typecheck (`tsc --noEmit`) + build. `?seed=123` na URL repete um mapa.
+Rodar: `cd frontend && npm run dev` (porta **5181**). `npm run build` faz typecheck (`tsc --noEmit`) + build. `?seed=123` na URL repete um mapa.
 
 ## Arquitetura (`frontend/src`)
 
 ```
-engine/
-  core/       constants (tile 64x32, tileToWorld/worldToTile), rng, noise (Perlin/fbm), color
+engine/       módulos puros de simulação (alias @engine/* -> ./src/engine):
+  core/       constants (MAP_SIZE=128 default; 3D usa MAP_SIZE_3D=416), rng, noise (Perlin/fbm), color
   world/      World (arrays tipados por tile + alturas por canto), generate (mapa procedural), construction
-              (regras + custos, túnel/ponte, fundações, estações/junção, pontos de passagem), terrain (regra de 1 nível),
+              (regras + custos, túnel/ponte multinível, fundações, estações/junção, pontos de passagem), terrain (regra de 1 nível),
               terraform (subir/baixar/nivelar), towns (crescimento + avaliação da prefeitura), pathfind, houses, names, types
   rail/       track.ts — 6 peças, Seg (com camada), railDragPath; graph.ts — nextSegs/prevSegs/trackZ (inclui túnel/ponte/depósito);
               route.ts — findRoute (Dijkstra só para frente, predicado de destino, bloqueio e custo extra opcionais)
   sim/        Train (física, curvas, colisões), catalog (locomotivas/vagões/composições prontas), orders (ordens,
               condicionais, horário), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
-              ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção)
+              ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção), vehicleKinds
   economy/    cargo.ts (tipos de carga, pagamento, Hold), Economy.ts (produção, captação, avaliação, carga/descarga)
-  gfx/        sprites procedurais pintados em canvas 2x → atlas único (atlas.ts, buildSprites.ts);
-              slopes.ts gera as versões inclinadas sob demanda (deformação afim + sombreamento) em páginas extras
-  render/     Renderer (cena Pixi), tileVisuals (tile → chaves de sprite), minimap
-  assets/     manifest.ts — ponto de troca de sprites procedurais por PNG (spritesheet 8 direções × N quadros)
-  Game.ts     orquestra loop, input, ferramentas, preview/commit, ponte com a UI. Singleton `game`.
-ui/           componentes React (TopBar, Toolbar, TrainsPanel=Veículos, RailDepotPanel (montar trens), OrdersPanel, TownPanel, ...)
-store.ts      estado engine↔React (zustand). Engine escreve via useGame.setState; UI chama métodos de `game`.
+scene/        renderização 3D em Three.js:
+  dispose.ts  CHUNK_SIZE=32, TileBounds, markShared, disposeObject3D
+  textures.ts texturas procedurais PBR (terreno, pedra, asfalto, brita, fachadas, telhas, halo de luz)
+  terrain.ts  terreno contínuo em chunks 32x32, água GLSL, saia geológica, fundações, picking O(1) via raymarch (pickRay)
+  network.ts  estradas, trilhos suaves (Hermite + lastro trapezoidal + perfil duplo), passagens de nível, pontes multinível, túneis, estações, sinais, para-choques/postes instanciados
+  scenery.ts  árvores, cercas vivas, casas, prédios e indústrias em chunks 32x32 com InstancedMesh e geometrias compartilhadas
+  vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros + SmokeSystem
+  buildOverlay.ts ghost preview 3D sobre o relevo
+  Scene3D.ts  orquestra cena, câmera, iluminação (Dia/Dourado/Noite), chunks incrementais (world.onTileChange), ferramentas, economia e UI
+components/   componentes React (BuildDock, SidePanels)
+types.ts      tipos de estado entre Scene3D e React
+App.tsx       interface (barra superior, dock categorizado de builds, painéis laterais, etiquetas, ajuda)
 ```
 
-A simulação nunca sabe de imagens: expõe posição em coordenadas de tile + direção 0–7; o renderer pede sprites por chave (`veh.steam.3`, `house.12`, `rail.<bits>`, `road.t.<mask>`, `signal.<tipo>.<red|green>`, `found.<mask>`...). `game.spriteURL(key)` recorta um sprite do atlas para usar na UI (veículos na janela do depósito). Toda chave nova precisa ser pintada em `buildSprites.ts`, senão aparece o sprite magenta `fx.missing`.
+A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em coordenadas de tile + direção 0–7; `scene/` converte para 3D. Os chunks (`32×32`) permitem reconstruir só a área alterada (`flushDirtyChunks`) e fazer `disposeObject3D` seguro sem descartar geometrias/materiais marcados com `markShared`.
 
 ## Convenções que não são óbvias
 

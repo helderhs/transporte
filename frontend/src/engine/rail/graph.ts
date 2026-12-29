@@ -112,9 +112,12 @@ export function trackZ(w: World, s: Seg, t: number): number {
   const o = w.obj[i];
   if (o === Obj.BridgeHead) {
     const br = w.bridges[w.objData[i]];
+    const deck = (br?.base ?? 0) + 1;
     const inward = structureInward(w, s.x, s.y);
+    const entryH = inward >= 0 ? w.edgeLevel(s.x, s.y, opposite(inward)) : -1;
+    const startH = entryH >= 0 ? Math.min(deck, entryH) : br?.base ?? 0;
     const k = s.to === inward ? t : 1 - t;
-    return (br?.base ?? 0) + k;
+    return startH + (deck - startH) * k;
   }
   if (o === Obj.Tunnel) return w.tunnels[w.objData[i]]?.h ?? 0;
   const [px, py] = segPoint(s, t);

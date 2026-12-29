@@ -1,5 +1,5 @@
 import { makeHold, type CargoId, type Hold } from '../economy/cargo';
-import type { VehicleKind } from '../gfx/paintVehicles';
+import type { VehicleKind } from './vehicleKinds';
 
 /**
  * Catálogo de veículos ferroviários (como a janela "Construir veículo" do OpenTTD).
