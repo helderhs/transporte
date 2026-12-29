@@ -5,29 +5,67 @@
  * O fator de tempo começa em 1 e cai depois de `days1` dias de viagem (mais rápido depois de days1+days2),
  * como no OpenTTD — passageiros "estragam" rápido, carvão quase não.
  */
-export type CargoId = 'pax' | 'mail' | 'coal' | 'grain' | 'goods';
+export type CargoId =
+  | 'pax'
+  | 'mail'
+  | 'coal'
+  | 'iron'
+  | 'stone'
+  | 'oil'
+  | 'grain'
+  | 'cattle'
+  | 'wood'
+  | 'cane'
+  | 'coffee'
+  | 'steel'
+  | 'goods'
+  | 'food'
+  | 'fuel'
+  | 'cement'
+  | 'roast';
+
+/** Quem viaja, o que sai da terra e o que sai pronto de uma fábrica (separa as listas de compra). */
+export type CargoGroup = 'people' | 'raw' | 'product';
 
 export interface CargoSpec {
   id: CargoId;
   name: string;
+  group: CargoGroup;
   short: string;
   unit: string;
-  color: number;
+  /** cor nas listas, etiquetas e minimapa */
   css: string;
   rate: number;
   days1: number;
   days2: number;
 }
 
+const cargo = (id: CargoId, name: string, group: CargoGroup, short: string, unit: string, css: string, rate: number, days1: number, days2: number): CargoSpec => ({ id, name, group, short, unit, css, rate, days1, days2 });
+
 export const CARGO: Record<CargoId, CargoSpec> = {
-  pax: { id: 'pax', name: 'Passageiros', short: 'pass.', unit: 'passageiros', color: 0x7fc8ff, css: '#7fc8ff', rate: 1.6, days1: 0, days2: 24 },
-  mail: { id: 'mail', name: 'Correio', short: 'correio', unit: 'sacos', color: 0xf2f2f2, css: '#f2f2f2', rate: 2.2, days1: 20, days2: 90 },
-  coal: { id: 'coal', name: 'Carvão', short: 't carvão', unit: 't', color: 0x6b6b6b, css: '#9a9a9a', rate: 1.8, days1: 7, days2: 255 },
-  grain: { id: 'grain', name: 'Grãos', short: 't grãos', unit: 't', color: 0xe8c547, css: '#e8c547', rate: 1.75, days1: 4, days2: 40 },
-  goods: { id: 'goods', name: 'Mercadorias', short: 'cx merc.', unit: 'caixas', color: 0xd0885a, css: '#e09a6a', rate: 2.4, days1: 5, days2: 28 },
+  pax: cargo('pax', 'Passageiros', 'people', 'pass.', 'passageiros', '#7fc8ff', 1.6, 0, 24),
+  mail: cargo('mail', 'Correio', 'people', 'correio', 'sacos', '#f2f2f2', 2.2, 20, 90),
+  coal: cargo('coal', 'Carvão', 'raw', 't carvão', 't', '#9a9a9a', 1.8, 7, 255),
+  iron: cargo('iron', 'Minério de ferro', 'raw', 't minério', 't', '#d0714c', 1.75, 9, 255),
+  stone: cargo('stone', 'Pedra', 'raw', 't pedra', 't', '#c9bfa9', 1.5, 30, 255),
+  oil: cargo('oil', 'Petróleo', 'raw', 'm³ petróleo', 'm³', '#9382d8', 1.6, 25, 255),
+  grain: cargo('grain', 'Grãos', 'raw', 't grãos', 't', '#e8c547', 1.75, 4, 40),
+  cattle: cargo('cattle', 'Gado', 'raw', 'cab. gado', 'cabeças', '#e3b08f', 1.7, 4, 20),
+  wood: cargo('wood', 'Madeira', 'raw', 't madeira', 't', '#9ccb86', 1.7, 15, 255),
+  cane: cargo('cane', 'Cana', 'raw', 't cana', 't', '#c3e05f', 1.5, 3, 30),
+  coffee: cargo('coffee', 'Café em grão', 'raw', 'sc café', 'sacas', '#78a86a', 1.9, 10, 90),
+  steel: cargo('steel', 'Aço', 'product', 't aço', 't', '#8fb0d0', 2, 7, 255),
+  goods: cargo('goods', 'Mercadorias', 'product', 'cx merc.', 'caixas', '#e09a6a', 2.4, 5, 28),
+  food: cargo('food', 'Alimentos', 'product', 'cx alim.', 'caixas', '#f49bb0', 2.3, 1, 30),
+  fuel: cargo('fuel', 'Combustível', 'product', 'm³ comb.', 'm³', '#ff6b5c', 2.2, 20, 120),
+  cement: cargo('cement', 'Cimento', 'product', 't cimento', 't', '#a5cdd0', 2, 20, 120),
+  roast: cargo('roast', 'Café torrado', 'product', 'sc torrado', 'sacas', '#bd7a4a', 2.5, 8, 60),
 };
 
 export const CARGO_IDS = Object.keys(CARGO) as CargoId[];
+
+/** Quantidade por tipo de carga (só o que existe). */
+export type CargoCount = Partial<Record<CargoId, number>>;
 
 /** Fator 0..1 pelo tempo de viagem (fórmula do OpenTTD, em 255 avos). */
 export function timeFactor(c: CargoSpec, days: number) {

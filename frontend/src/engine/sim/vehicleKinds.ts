@@ -1,3 +1,8 @@
+import type { CargoId } from '../economy/cargo';
+
+/** Cargas que viajam à vista: o vagão e o caminhão têm um modelo cheio e um vazio (`_e`). */
+export const OPEN_CARGO: ReadonlySet<CargoId> = new Set<CargoId>(['coal', 'iron', 'stone', 'grain', 'cane', 'wood', 'steel', 'cattle']);
+
 /** Identificadores de tipo visual de veículo compartilhados entre simulação e renderer 3D. */
 export type VehicleKind =
   | 'steam'
@@ -5,20 +10,11 @@ export type VehicleKind =
   | 'diesel'
   | 'diesel_fast'
   | 'railcar'
-  | 'wagon_pass'
-  | 'wagon_coal'
-  | 'wagon_coal_e'
-  | 'wagon_grain'
-  | 'wagon_grain_e'
-  | 'wagon_goods'
-  | 'wagon_mail'
-  | 'car_0'
-  | 'car_1'
-  | 'car_2'
-  | 'car_3'
-  | 'car_4'
-  | 'car_5'
+  | `wagon_${CargoId}`
+  | `wagon_${CargoId}_e`
+  | `car_${0 | 1 | 2 | 3 | 4 | 5}`
   | 'bus'
   | 'truck'
   | 'bus_co'
-  | 'truck_co';
+  | `truck_${CargoId}`
+  | `truck_${CargoId}_e`;

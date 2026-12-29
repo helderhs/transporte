@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
+import { CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import { Obj, type Station } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { LiveBatch } from './instances';
@@ -14,9 +15,31 @@ const PEOPLE_DIST = 62;
 const CARGO_DIST = 120;
 const SHIRTS = [0xc8483c, 0x3f74b8, 0xe0b040, 0xf0ebe0, 0x4a9162, 0x7a5a9c, 0xd98350, 0x35506e, 0x8a9aa8, 0xb8627c].map((c) => new THREE.Color(c));
 const SKIN = [0xf0c8a4, 0xd9a47a, 0xa8714b, 0x7a4d33].map((c) => new THREE.Color(c));
-const CARGO_TINT = { coal: new THREE.Color(0x2b2928), grain: new THREE.Color(0xe6c25c) };
-const CRATES = [0xb98a55, 0xa8743f, 0x8f6b47].map((c) => new THREE.Color(c));
-const SACKS = [0xd9cba8, 0xc9b68c, 0x6f87a8].map((c) => new THREE.Color(c));
+type PileKind = 'heap' | 'log' | 'crate' | 'sack' | 'barrel' | 'cow';
+
+/**
+ * Como cada carga aparece esperando na estação: o tipo de monte, os tons e quanto cabe em cada um (menor = enche mais
+ * depressa). Monte a granel e pilha de toras são um por plataforma e crescem; o resto vai se juntando, um do lado do outro.
+ */
+const look = (kind: PileKind, per: number, ...tones: number[]) => ({ kind, per, tones: tones.map((c) => new THREE.Color(c)) });
+const PILES: Partial<Record<CargoId, ReturnType<typeof look>>> = {
+  coal: look('heap', 1.6, 0x2b2928),
+  iron: look('heap', 1.6, 0xa2512f),
+  stone: look('heap', 1.6, 0xbdb7a8),
+  grain: look('heap', 1.6, 0xe6c25c),
+  wood: look('log', 1.6, 0x86603f),
+  cane: look('log', 1.6, 0x8fae48),
+  steel: look('log', 1.6, 0x76838f),
+  goods: look('crate', 1.1, 0xb98a55, 0xa8743f, 0x8f6b47),
+  food: look('crate', 1.1, 0xe9eceb, 0xcfe0e6, 0xe4d9c4),
+  oil: look('barrel', 1.2, 0x3a3a42, 0x2f5f58),
+  fuel: look('barrel', 1.2, 0xc84336, 0xd8d2c4),
+  coffee: look('sack', 1.2, 0xcdb483, 0xbfa26e, 0xd8c39a),
+  roast: look('sack', 1.2, 0x8a5a3a, 0x744a30),
+  cement: look('sack', 1.2, 0xcfd2cf, 0xb9bfbd),
+  mail: look('sack', 1.3, 0xd9cba8, 0xc9b68c, 0x6f87a8),
+  cattle: look('cow', 1.4, 0xf4f0e8, 0xb87a4e, 0xeadfcf),
+};
 
 /** Alguém parado esperando: lugar, rumo e aparência (tudo tirado de `seed`). */
 interface Spot {
@@ -28,7 +51,7 @@ interface Spot {
 }
 
 interface Pile {
-  kind: 'heap' | 'crate' | 'sack';
+  kind: PileKind;
   m: THREE.Matrix4;
   tint: THREE.Color;
 }
@@ -74,6 +97,33 @@ function personParts() {
   return { body: mergeGeometries([legs, torso]), head: mergeGeometries([head, hair]) };
 }
 
+/** Seis toras em pirâmide, ao longo de x (comprimento e largura 1), com as pontas claras. */
+function logPile() {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let q = 0; q < 3; q++) {
+    for (let k = 0; k < 3 - q; k++) {
+      const at = [(q + k) % 2 ? 0.03 : -0.02, 0.166 + q * 0.29, (k - (2 - q) / 2) * 0.335] as const;
+      const wood = (r: number, len: number, shade: number) => parts.push(colored(new THREE.CylinderGeometry(r, r, len, 8).rotateZ(Math.PI / 2).translate(...at), () => shade));
+      wood(0.166, 0.96, 0.86 + ((q * 2 + k) % 3) * 0.12);
+      wood(0.134, 0.975, 1.75);
+    }
+  }
+  return mergeGeometries(parts);
+}
+
+/** Tambor de pé, com os dois frisos. */
+function barrel() {
+  const ring = (y: number) => colored(new THREE.CylinderGeometry(0.52, 0.52, 0.06, 12).translate(0, y, 0), () => 0.7);
+  return mergeGeometries([colored(new THREE.CylinderGeometry(0.48, 0.48, 1, 12).translate(0, 0.5, 0), (y) => (y > 0.9 ? 1.15 : 0.95)), ring(0.34), ring(0.68)]);
+}
+
+/** Boi de comprimento 1, olhando para +x. As manchas são só mais escuras: a cor vem da cópia. */
+function cow() {
+  const box = (l: number, h: number, d: number, x: number, y: number, z: number, shade: number) => colored(new THREE.BoxGeometry(l, h, d).translate(x, y, z), () => shade);
+  const legs = [-0.32, 0.3].flatMap((x) => [-0.12, 0.12].map((z) => box(0.1, 0.4, 0.1, x, 0.2, z, 0.85)));
+  return mergeGeometries([box(0.86, 0.4, 0.4, 0, 0.6, 0, 1), box(0.3, 0.41, 0.41, -0.14, 0.61, 0, 0.42), box(0.2, 0.26, 0.24, 0.46, 0.76, 0, 1), box(0.28, 0.22, 0.24, 0.6, 0.84, 0, 0.5), ...legs]);
+}
+
 /**
  * Vida no mapa: gente nas plataformas e pontos (tanta quanta estiver esperando), a carga parada na estação e pedestres nas
  * calçadas. Só o que está perto da câmera é desenhado.
@@ -100,7 +150,7 @@ export class WorldLife {
     const crate = colored(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), (y) => (y > 0.5 ? 1.08 : 0.8));
     const sack = colored(new THREE.SphereGeometry(0.5, 8, 6).scale(1, 0.72, 0.8).translate(0, 0.32, 0), (y) => 0.72 + y * 0.45);
     const pile = (geo: THREE.BufferGeometry) => new LiveBatch([{ geo, mat, castShadow: true }], true);
-    this.piles = { heap: pile(colored(makeHeapGeo(), (y) => 0.8 + y * 0.3)), crate: pile(crate), sack: pile(sack) };
+    this.piles = { heap: pile(colored(makeHeapGeo(), (y) => 0.8 + y * 0.3)), crate: pile(crate), sack: pile(sack), log: pile(logPile()), barrel: pile(barrel()), cow: pile(cow()) };
     this.group.add(this.bodies.group, this.heads.group, ...Object.values(this.piles).map((p) => p.group));
   }
 
@@ -177,9 +227,12 @@ export class WorldLife {
     const waiting = (c: string) => st.cargo?.[c]?.waiting ?? 0;
     // muita gente não cabe: cresce devagar depois das primeiras dezenas
     const people = Math.round(Math.sqrt(waiting('pax')) * 1.9);
-    const level = (c: string, per: number) => Math.ceil(Math.sqrt(waiting(c)) / per);
-    const loads = { coal: level('coal', 1.6), grain: level('grain', 1.6), goods: level('goods', 1.1), mail: level('mail', 1.3) };
-    const sign = [people, ...Object.values(loads), ...st.tiles.map((t) => `${t.x},${t.y}`)].join('|');
+    const loads = CARGO_IDS.flatMap((c) => {
+      const how = PILES[c];
+      const n = waiting(c);
+      return how && n > 0 ? [{ c, ...how, size: Math.ceil(Math.sqrt(n) / how.per) }] : [];
+    });
+    const sign = [people, ...loads.map((l) => l.c + l.size), ...st.tiles.map((t) => `${t.x},${t.y}`)].join('|');
     if (old?.sign === sign) return old;
     const place: Place = { id: st.id, x: st.tiles[0].x, y: st.tiles[0].y, sign, spots: [], piles: [] };
 
@@ -217,25 +270,35 @@ export class WorldLife {
       const from = truckStop ? 0.43 : -0.4;
       const slot = (q: number): [number, number] => (truckStop ? [q % 2 ? from : -from, q % 4 < 2 ? back : -back] : [from + q * 0.155, back]);
       let used = 0;
-      for (const bulk of ['coal', 'grain'] as const) {
-        const h = share(loads[bulk]);
-        if (!h) continue;
-        const grow = 0.13 + h * 0.022;
-        const spread = truckStop ? 0.8 : 1.5;
-        put('heap', truckStop ? 0.43 : used ? 0.22 : -0.16, back - 0.03, [grow * spread, grow * 0.72, grow], CARGO_TINT[bulk], 0.3);
-        used += 3;
-      }
-      for (let q = 0; q < share(loads.goods) && used < 6; q++, used++) {
-        const seed = t.x * 7 + t.y * 13 + q;
-        const s = 0.085 + hash2(seed, 1, 641) * 0.035;
-        const [u, v] = slot(used);
-        put('crate', u, v, [s * 1.15, s, s], CRATES[seed % 3], (hash2(seed, 2, 643) - 0.5) * 0.5);
-        if (hash2(seed, 3, 647) > 0.45) put('crate', u + 0.01, v, [s * 0.8, s * 0.75, s * 0.75], CRATES[(seed + 1) % 3], 0.5, s);
-      }
-      for (let q = 0; q < share(loads.mail) && used < 6; q++, used++) {
-        const seed = t.x * 11 + t.y * 5 + q;
-        const [u, v] = slot(5 - used);
-        for (let j = 0; j < 3; j++) put('sack', u + (j - 1) * 0.036, v + (j % 2) * 0.03, [0.056, 0.06, 0.05], SACKS[(seed + j) % 3], j * 1.3 + seed, j === 1 ? 0.028 : 0);
+      for (const l of loads) {
+        const n = share(l.size);
+        const seed = t.x * 7 + t.y * 13 + l.c.length;
+        const tint = (q: number) => l.tones[(seed + q) % l.tones.length];
+        if (!n || used >= 6) continue;
+        if (l.kind === 'heap') {
+          const grow = 0.13 + n * 0.022;
+          put('heap', truckStop ? 0.43 : used ? 0.22 : -0.16, back - 0.03, [grow * (truckStop ? 0.8 : 1.5), grow * 0.72, grow], tint(0), 0.3);
+          used += 3;
+          continue;
+        }
+        if (l.kind === 'log') {
+          const grow = 0.1 + n * 0.018;
+          put('log', truckStop ? 0.43 : used ? 0.22 : -0.14, back - 0.02, [truckStop ? 0.13 : 0.34, grow, grow * 1.15], tint(0));
+          used += 3;
+          continue;
+        }
+        // com mais de uma carga esperando, cada uma fica com metade do espaço
+        for (let q = 0; q < Math.min(n, loads.length > 1 ? 3 : 6) && used < 6; q++, used++) {
+          const [u, v] = slot(used);
+          const r = (k: number) => hash2(seed + q, k, 641);
+          if (l.kind === 'crate') {
+            const s = 0.085 + r(1) * 0.035;
+            put('crate', u, v, [s * 1.15, s, s], tint(q), (r(2) - 0.5) * 0.5);
+            if (r(3) > 0.45) put('crate', u + 0.01, v, [s * 0.8, s * 0.75, s * 0.75], tint(q + 1), 0.5, s);
+          } else if (l.kind === 'cow') put('cow', u, v - 0.01, [0.115, 0.115, 0.115], tint(q), r(2) * 6.28);
+          else if (l.kind === 'barrel') for (let j = 0; j < 3; j++) put('barrel', u + (j - 1) * 0.044, v + (j % 2 ? -0.038 : 0), [0.046, 0.066, 0.046], tint(q + (j === 1 ? 1 : 0)));
+          else for (let j = 0; j < 3; j++) put('sack', u + (j - 1) * 0.036, v + (j % 2) * 0.03, [0.056, 0.06, 0.05], tint(q + j), j * 1.3 + seed, j === 1 ? 0.028 : 0);
+        }
       }
     });
     return place;

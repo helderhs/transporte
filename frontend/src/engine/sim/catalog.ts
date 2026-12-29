@@ -1,5 +1,5 @@
-import { makeHold, type CargoId, type Hold } from '../economy/cargo';
-import type { VehicleKind } from './vehicleKinds';
+import { CARGO, makeHold, type CargoId, type Hold } from '../economy/cargo';
+import { OPEN_CARGO, type VehicleKind } from './vehicleKinds';
 
 /**
  * Catálogo de veículos ferroviários (como a janela "Construir veículo" do OpenTTD).
@@ -10,7 +10,7 @@ import type { VehicleKind } from './vehicleKinds';
  */
 
 export type EngineId = 'mogul' | 'pacific' | 'u20' | 'expresso' | 'automotriz';
-export type WagonId = 'coach' | 'hopper' | 'boxcar';
+export type WagonId = 'coach' | 'hopper' | 'boxcar' | 'flatcar' | 'stockcar' | 'tanker' | 'silo';
 export type CarSpecId = EngineId | WagonId;
 
 export interface CarSpec {
@@ -121,8 +121,8 @@ export const CAR_SPECS: Record<CarSpecId, CarSpec> = {
     weight: 14,
     cost: 3_000,
     reliability: 100,
-    capacity: { coal: 30, grain: 30 },
-    blurb: 'Carvão ou grãos a granel.',
+    capacity: { coal: 30, grain: 30, iron: 30, stone: 30, cane: 30 },
+    blurb: 'Tudo o que vai a granel: carvão, minério, pedra, grãos e cana.',
   },
   boxcar: {
     id: 'boxcar',
@@ -133,16 +133,82 @@ export const CAR_SPECS: Record<CarSpecId, CarSpec> = {
     weight: 18,
     cost: 3_500,
     reliability: 100,
-    capacity: { goods: 25, grain: 28, mail: 35 },
-    blurb: 'Mercadorias, grãos ensacados ou correio.',
+    capacity: { goods: 25, food: 25, coffee: 28, roast: 26, grain: 28, mail: 35 },
+    blurb: 'Mercadorias, alimentos, café e o que mais vai ensacado.',
+  },
+  flatcar: {
+    id: 'flatcar',
+    name: 'Vagão plataforma',
+    type: 'wagon',
+    speed: 2.8,
+    power: 0,
+    weight: 13,
+    cost: 2_800,
+    reliability: 100,
+    capacity: { wood: 30, steel: 26 },
+    blurb: 'Aberto, com fueiros: toras de madeira ou bobinas de aço.',
+  },
+  stockcar: {
+    id: 'stockcar',
+    name: 'Vagão de gado',
+    type: 'wagon',
+    speed: 2.8,
+    power: 0,
+    weight: 15,
+    cost: 3_000,
+    reliability: 100,
+    capacity: { cattle: 24 },
+    blurb: 'Gaiola de madeira ventilada para o gado.',
+  },
+  tanker: {
+    id: 'tanker',
+    name: 'Vagão-tanque',
+    type: 'wagon',
+    speed: 2.8,
+    power: 0,
+    weight: 17,
+    cost: 3_600,
+    reliability: 100,
+    capacity: { oil: 30, fuel: 28 },
+    blurb: 'Petróleo ou combustível.',
+  },
+  silo: {
+    id: 'silo',
+    name: 'Vagão silo',
+    type: 'wagon',
+    speed: 2.8,
+    power: 0,
+    weight: 16,
+    cost: 3_400,
+    reliability: 100,
+    capacity: { cement: 28 },
+    blurb: 'Fechado por cima, para o cimento não molhar.',
   },
 };
 
 export const ENGINE_IDS: EngineId[] = ['mogul', 'pacific', 'u20', 'expresso', 'automotriz'];
-export const WAGON_IDS: WagonId[] = ['coach', 'hopper', 'boxcar'];
+export const WAGON_IDS: WagonId[] = ['coach', 'hopper', 'boxcar', 'flatcar', 'stockcar', 'tanker', 'silo'];
 
 /** Peso de uma unidade de carga (t) — valores do OpenTTD. */
-export const CARGO_WEIGHT: Record<CargoId, number> = { pax: 1 / 16, mail: 1 / 4, coal: 1, grain: 1, goods: 1 / 2 };
+export const CARGO_WEIGHT: Record<CargoId, number> = {
+  pax: 1 / 16,
+  mail: 1 / 4,
+  coal: 1,
+  iron: 1,
+  stone: 1,
+  oil: 0.9,
+  grain: 1,
+  cattle: 1 / 2,
+  wood: 1,
+  cane: 1,
+  coffee: 1 / 4,
+  steel: 1,
+  goods: 1 / 2,
+  food: 1 / 2,
+  fuel: 0.8,
+  cement: 1,
+  roast: 1 / 4,
+};
 
 /** Preço da reforma (troca de carga) de um vagão. */
 export const REFIT_COST = 400;
@@ -203,33 +269,46 @@ export function carSprite(car: Car): VehicleKind {
       return 'diesel_fast';
     case 'automotriz':
       return 'railcar';
-    case 'coach':
-      return car.cargo === 'mail' ? 'wagon_mail' : 'wagon_pass';
-    case 'hopper':
-      if (car.cargo === 'grain') return car.hold && car.hold.amount >= 1 ? 'wagon_grain' : 'wagon_grain_e';
-      return car.hold && car.hold.amount >= 1 ? 'wagon_coal' : 'wagon_coal_e';
-    case 'boxcar':
-      return 'wagon_goods';
+    default: {
+      const cargo = car.cargo ?? 'goods';
+      return OPEN_CARGO.has(cargo) && (car.hold?.amount ?? 0) < 1 ? `wagon_${cargo}_e` : `wagon_${cargo}`;
+    }
   }
 }
 
 // ------------------------------------------------------------ composições prontas
 
-export type TrainKind = 'passenger' | 'mail' | 'coal' | 'grain' | 'goods';
+/** Uma composição pronta por carga. */
+export type TrainKind = 'passenger' | Exclude<CargoId, 'pax'>;
 
 export interface Preset {
   label: string;
   cars: [CarSpecId, CargoId | null][];
 }
 
-const n = <T>(k: number, v: T) => Array.from({ length: k }, () => v);
+const preset = (engine: EngineId, wagon: WagonId, cargo: CargoId, label = CARGO[cargo].name): Preset => ({
+  label,
+  cars: [[engine, null], ...Array.from({ length: 4 }, (): [CarSpecId, CargoId] => [wagon, cargo])],
+});
 
 export const TRAIN_PRESETS: Record<TrainKind, Preset> = {
-  passenger: { label: 'Passageiros', cars: [['mogul', null], ...n<[CarSpecId, CargoId]>(4, ['coach', 'pax'])] },
-  mail: { label: 'Correio', cars: [['mogul', null], ...n<[CarSpecId, CargoId]>(4, ['coach', 'mail'])] },
-  coal: { label: 'Carvão', cars: [['u20', null], ...n<[CarSpecId, CargoId]>(4, ['hopper', 'coal'])] },
-  grain: { label: 'Grãos', cars: [['u20', null], ...n<[CarSpecId, CargoId]>(4, ['hopper', 'grain'])] },
-  goods: { label: 'Mercadorias', cars: [['u20', null], ...n<[CarSpecId, CargoId]>(4, ['boxcar', 'goods'])] },
+  passenger: preset('mogul', 'coach', 'pax'),
+  mail: preset('mogul', 'coach', 'mail'),
+  coal: preset('u20', 'hopper', 'coal'),
+  iron: preset('u20', 'hopper', 'iron'),
+  stone: preset('u20', 'hopper', 'stone'),
+  oil: preset('u20', 'tanker', 'oil'),
+  grain: preset('u20', 'hopper', 'grain'),
+  cattle: preset('u20', 'stockcar', 'cattle'),
+  wood: preset('u20', 'flatcar', 'wood'),
+  cane: preset('u20', 'hopper', 'cane'),
+  coffee: preset('u20', 'boxcar', 'coffee'),
+  steel: preset('u20', 'flatcar', 'steel'),
+  goods: preset('u20', 'boxcar', 'goods'),
+  food: preset('u20', 'boxcar', 'food'),
+  fuel: preset('u20', 'tanker', 'fuel'),
+  cement: preset('u20', 'silo', 'cement'),
+  roast: preset('u20', 'boxcar', 'roast'),
 };
 
 export function presetCars(kind: TrainKind, day: number): Car[] {

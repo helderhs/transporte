@@ -70,6 +70,7 @@ import {
   AD_CAMPAIGN_COST,
   adjustRating,
   FUND_BUILDINGS_COST,
+  GROWTH_CARGO,
   growthInterval,
   growTown,
   initTown,
@@ -78,9 +79,12 @@ import {
   ratingLabel,
   recountPopulation,
   townZone,
+  supplyBoost,
+  supplyLevel,
   updateRadius,
 } from '@engine/world/towns';
-import { CROP_NAMES, INDUSTRY_CARGO, Obj, Terrain } from '@engine/world/types';
+import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, type Industry } from '@engine/world/industry';
+import { CROP_NAMES, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
@@ -203,6 +207,15 @@ const TOOL_KEYS: Record<string, Tool> = {
   t: 'terraform',
   b: 'demolish',
   delete: 'demolish',
+};
+
+/** Cor da indústria nas listas e no minimapa: a do que ela produz (ou recebe). */
+const industryColor = (i: Industry) => CARGO[INDUSTRY_PRODUCES[i.kind][0] ?? INDUSTRY_ACCEPTS[i.kind][0]].css;
+
+/** Quanto da produção do mês passado foi levado embora (null = nada foi produzido). */
+const movedPct = (out: { lastMade: number; lastMoved: number }[]) => {
+  const made = out.reduce((n, o) => n + o.lastMade, 0);
+  return made > 0 ? Math.min(100, Math.round((out.reduce((n, o) => n + o.lastMoved, 0) / made) * 100)) : null;
 };
 
 export class Scene3D {
@@ -1290,14 +1303,13 @@ export class Scene3D {
     }
     const ind = w.obj[i] === Obj.Industry ? w.industries[w.industryAt[i]] : null;
     if (ind) {
-      const spec = INDUSTRY_CARGO[ind.kind];
-      const items = (ids: readonly string[]) => ids.map((c) => ({ name: CARGO[c as CargoId].name, color: CARGO[c as CargoId].css }));
+      const items = (ids: CargoId[]) => ids.map((c) => ({ name: CARGO[c].name, color: CARGO[c].css }));
       return {
         text: ind.name,
         kind: 'info',
         lines: [
-          { label: 'Produz', items: items(spec.produces ? [spec.produces] : []) },
-          { label: 'Recebe', items: items(spec.accepts) },
+          { label: 'Produz', items: items(INDUSTRY_PRODUCES[ind.kind]) },
+          { label: 'Recebe', items: items(INDUSTRY_ACCEPTS[ind.kind]) },
         ].filter((l) => l.items.length),
       };
     }
@@ -2235,10 +2247,7 @@ export class Scene3D {
       frustum,
       vehicles,
       towns: w.towns,
-      industries: w.industries.map((i) => {
-        const c = (INDUSTRY_CARGO[i.kind].produces ?? INDUSTRY_CARGO[i.kind].accepts[0]) as CargoId;
-        return { x: i.x + i.w / 2, y: i.y + i.h / 2, color: CARGO[c].css };
-      }),
+      industries: w.industries.map((i) => ({ x: i.x + i.w / 2, y: i.y + i.h / 2, color: industryColor(i) })),
       stations: w.stations.filter((s) => !s.removed && s.tiles.length).map((s) => ({ x: s.tiles[0].x + 0.5, y: s.tiles[0].y + 0.5, rail: s.kind === 'rail' })),
     };
   }
@@ -2481,22 +2490,32 @@ export class Scene3D {
     if (this.openIndustryId === null) return null;
     const ind = this.world.industries[this.openIndustryId];
     if (!ind) return null;
-    const spec = INDUSTRY_CARGO[ind.kind];
-    const out = spec.produces as CargoId | undefined;
-    const produced = ind.lastProduced ?? 0;
+    const { digs, recipes = [] } = INDUSTRY[ind.kind];
+    const closed = Object.values(ind.out ?? {}).some((o) => o.lastMade > 0);
+    const label = (c: CargoId) => ({ id: c, name: CARGO[c].name, color: CARGO[c].css, unit: CARGO[c].unit });
+    const stock = (c: CargoId) => ind.stock?.[c] ?? 0;
+    // receita parada: chegou uma parte dos ingredientes, mas não todos
+    const short = recipes.flatMap((r) => {
+      const needs = Object.keys(r.needs) as CargoId[];
+      return needs.some((c) => stock(c) >= 1) ? needs.filter((c) => stock(c) < 1) : [];
+    });
     return {
       id: ind.id,
       name: ind.name,
       kind: ind.kind,
-      produces: out ? CARGO[out].name : null,
-      producesColor: out ? CARGO[out].css : '#9eb0c6',
-      accepts: spec.accepts.map((c) => CARGO[c as CargoId].name),
-      // no primeiro mês ainda não há histórico: mostra a capacidade nominal
-      lastProduced: Math.round(produced || (spec.rate ?? 0)),
-      hasHistory: produced > 0,
-      transportedPct: produced > 0 ? Math.min(100, Math.round(((ind.lastTransported ?? 0) / produced) * 100)) : 0,
-      stock: Math.round(ind.stock ?? 0),
-      delivered: Math.round(ind.delivered ?? 0),
+      // no primeiro mês ainda não há histórico: mostra a capacidade nominal ou o que saiu até agora
+      period: closed ? 'last' : digs ? 'expected' : 'now',
+      makes: INDUSTRY_PRODUCES[ind.kind].map((c) => {
+        const o = ind.out?.[c];
+        return { ...label(c), amount: Math.round(closed ? (o?.lastMade ?? 0) : (digs?.[c] ?? o?.made ?? 0)), pct: closed ? movedPct(o ? [o] : []) : null };
+      }),
+      takes: INDUSTRY_ACCEPTS[ind.kind].map((c) => ({ ...label(c), stock: recipes.length ? Math.round(stock(c)) : null, got: Math.round(ind.got?.[c] ?? 0) })),
+      recipes: recipes.map((r) => {
+        const needs = Object.entries(r.needs) as [CargoId, number][];
+        const part = (c: CargoId, n: number) => (needs.length > 1 ? `${n} ${CARGO[c].unit} de ${CARGO[c].name.toLowerCase()}` : CARGO[c].name);
+        return `${needs.map(([c, n]) => part(c, n)).join(' + ')} → ${needs.length > 1 ? part(r.makes, r.gives) : CARGO[r.makes].name.toLowerCase()}`;
+      }),
+      missing: short.length ? [...new Set(short)].map((c) => CARGO[c].name.toLowerCase()).join(' e ') : null,
       stations: this.world.stations
         .filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id))
         .map((s) => ({ id: s.id, name: s.name })),
@@ -2533,17 +2552,7 @@ export class Scene3D {
       industries:
         this.list !== 'industries'
           ? []
-          : w.industries.map((i) => {
-              const spec = INDUSTRY_CARGO[i.kind];
-              const produced = i.lastProduced ?? 0;
-              return {
-                id: i.id,
-                name: i.name,
-                kind: i.kind,
-                color: CARGO[(spec.produces ?? spec.accepts[0]) as CargoId].css,
-                transportedPct: spec.produces && produced > 0 ? Math.min(100, Math.round(((i.lastTransported ?? 0) / produced) * 100)) : null,
-              };
-            }),
+          : w.industries.map((i) => ({ id: i.id, name: i.name, kind: i.kind, color: industryColor(i), transportedPct: movedPct(Object.values(i.out ?? {})) })),
     };
   }
 
@@ -2648,6 +2657,8 @@ export class Scene3D {
       ratingLabel: ratingLabel(t.rating),
       served: t.served,
       growEvery: Math.round(growthInterval(t)),
+      boost: supplyBoost(t),
+      supplies: (Object.entries(GROWTH_CARGO) as [CargoId, number][]).map(([c, k]) => ({ id: c, name: CARGO[c].name, color: CARGO[c].css, level: supplyLevel(t, c), gain: k * supplyLevel(t, c) })),
       funded: t.funded,
       built: t.built,
       stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.townId === t.id).map((s) => ({ id: s.id, name: s.name })),
@@ -2796,11 +2807,14 @@ export class Scene3D {
           if (Object.values(st.cargo ?? {}).some((g) => g.enabled && this.eco.day - g.lastVisit < 20)) served++;
         }
         t.served = served;
+        t.gotLast = t.got;
+        t.got = {};
         if (!present) adjustRating(t, Math.sign(500 - t.rating) * Math.min(8, Math.abs(500 - t.rating)));
         else adjustRating(t, served ? Math.min(40, 12 * served) : -15);
       }
       if (t.funded > 0) t.funded--;
-      t.growIn--;
+      // passou a ser melhor atendida: não espera o prazo antigo
+      t.growIn = Math.min(t.growIn - 1, growthInterval(t) * 1.3);
       if (t.growIn > 0) continue;
       t.growIn = growthInterval(t) * this.rng.float(0.7, 1.3);
       if (growTown(w, t, this.rng) > 0) {
@@ -3026,7 +3040,7 @@ export class Scene3D {
       seen.add(id);
       const z = c.zAt(w, p.x, p.y);
       const far = !own && Math.hypot(p.x - cam.x, cam.y, p.y - cam.z) > CAR_VIEW_DIST;
-      this.syncVehicle(id, c.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, !!c.hidden || far, dt);
+      this.syncVehicle(id, c.look, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, !!c.hidden || far, dt);
     }
     this.vehicles.end();
     for (const id of this.vehPoses.keys()) if (!seen.has(id)) this.vehPoses.delete(id);

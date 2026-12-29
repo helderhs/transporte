@@ -1,4 +1,4 @@
-import { MAP_SIZE } from '../core/constants';
+import { MAP_SIZE, MAP_SIZE_3D } from '../core/constants';
 import { fbm, makeNoise2D, type Noise2D } from '../core/noise';
 import { hash2, Rng } from '../core/rng';
 import { axisPiece, makeSeg, type Seg } from '../rail/track';
@@ -10,9 +10,6 @@ import { applyFixedHeights, cornerDistance, lipschitzDown } from './terrain';
 import {
   EDGE_DX,
   EDGE_DY,
-  INDUSTRY_LAYOUTS,
-  INDUSTRY_NAMES,
-  INDUSTRY_TILE_KEYS,
   NE,
   NW,
   Obj,
@@ -20,9 +17,9 @@ import {
   SE,
   SW,
   Terrain,
-  type IndustryKind,
   type Town,
 } from './types';
+import { INDUSTRY, INDUSTRY_KINDS, INDUSTRY_TILE_KEYS } from './industry';
 import { World } from './World';
 
 export interface TrainSpawn {
@@ -483,15 +480,21 @@ function computeRoadMasks(w: World) {
 
 function placeIndustries(w: World, rng: Rng) {
   const N = w.size;
-  const base: IndustryKind[] = ['coal', 'power', 'farm', 'factory', 'coal', 'farm', 'farm'];
-  const plan = Array.from({ length: Math.round(base.length * contentScale(w)) }, (_, k) => base[k % base.length]);
+  // primeiro quem produz sozinho; quem transforma procura lugar a uma distância boa de um deles
+  const kinds = [...INDUSTRY_KINDS].sort((a, b) => (INDUSTRY[a].near ? 1 : 0) - (INDUSTRY[b].near ? 1 : 0));
+  const plan = kinds.flatMap((k) => Array.from({ length: Math.max(1, Math.round((INDUSTRY[k].count * N) / MAP_SIZE_3D)) }, () => k));
   for (const kind of plan) {
-    const layout = INDUSTRY_LAYOUTS[kind];
+    const { layout, near, name, soil, dirt } = INDUSTRY[kind];
+    const sources = near ? w.industries.filter((o) => o.kind === near) : [];
     const h = layout.length;
     const wd = layout[0].length;
     for (let tries = 0; tries < 2000; tries++) {
       const x = rng.int(4, N - 5 - wd);
       const y = rng.int(4, N - 5 - h);
+      if (sources.length && tries < 1500) {
+        const d = Math.min(...sources.map((o) => Math.hypot(o.x - x, o.y - y)));
+        if (d < 26 || d > 72) continue;
+      }
       let ok = true;
       for (let yy = y - 1; yy <= y + h && ok; yy++) {
         for (let xx = x - 1; xx <= x + wd && ok; xx++) {
@@ -510,10 +513,12 @@ function placeIndustries(w: World, rng: Rng) {
       if (w.industries.some((o) => Math.hypot(o.x - x, o.y - y) < 12)) continue;
       const id = w.industries.length;
       const town = w.nearestTown(x, y);
+      const title = `${name} ${town?.name ?? ''}`.trim();
+      const same = w.industries.filter((o) => o.name === title || o.name.startsWith(`${title} `)).length;
       w.industries.push({
         id,
         kind,
-        name: `${INDUSTRY_NAMES[kind]} ${town?.name ?? ''}`.trim(),
+        name: same ? `${title} ${same + 1}` : title,
         x,
         y,
         w: wd,
@@ -526,8 +531,7 @@ function placeIndustries(w: World, rng: Rng) {
           w.obj[i] = Obj.Industry;
           w.objData[i] = INDUSTRY_TILE_KEYS.indexOf(key);
           w.industryAt[i] = id;
-          w.terrain[i] =
-            kind === 'power' || kind === 'factory' ? Terrain.Paved : kind === 'farm' && key !== 'farm_yard' ? Terrain.Grass : Terrain.Dirt;
+          w.terrain[i] = dirt?.includes(key) || soil === 'dirt' ? Terrain.Dirt : soil === 'paved' ? Terrain.Paved : Terrain.Grass;
         }
       }
       break;
@@ -725,6 +729,7 @@ function buildDemoLines(w: World, _rng: Rng): TrainSpawn[] {
 
 function placeTrees(w: World, rng: Rng, nForest: Noise2D, nSpecies: Noise2D) {
   const N = w.size;
+  const logging = w.industries.filter((f) => f.kind === 'forest');
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
       const i = w.idx(x, y);
@@ -733,7 +738,9 @@ function placeTrees(w: World, rng: Rng, nForest: Noise2D, nSpecies: Noise2D) {
       let nearTown = Infinity;
       for (const tw of w.towns) nearTown = Math.min(nearTown, Math.hypot(tw.x - x, tw.y - y) - tw.radius);
       if (nearTown < 1.5) continue;
-      const f = fbm(nForest, x / 18, y / 18, 3);
+      let f = fbm(nForest, x / 18, y / 18, 3);
+      // a floresta da madeira fica no meio de mata de verdade, que vai rareando em volta
+      for (const o of logging) f = Math.max(f, f + 0.55 * (1 - Math.hypot(x - o.x - 1.5, y - o.y - 1.5) / 10));
       let count = 0;
       if (f > 0.1) count = f > 0.28 ? 4 : f > 0.18 ? 3 : 2;
       else if (rng.chance(nearTown < 5 ? 0.09 : 0.035)) count = 1;

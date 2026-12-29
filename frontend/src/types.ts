@@ -1,7 +1,7 @@
 import type { CargoId } from '@engine/economy/cargo';
 import type { CarSpecId } from '@engine/sim/catalog';
 import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
-import type { IndustryKind } from '@engine/world/types';
+import type { IndustryKind } from '@engine/world/industry';
 
 export type Tool =
   | 'pan'
@@ -164,17 +164,16 @@ export interface IndustryPanelData {
   id: number;
   name: string;
   kind: IndustryKind;
-  produces: string | null;
-  producesColor: string;
-  accepts: string[];
-  /** mês anterior (ou a capacidade, enquanto nenhum mês fechou) */
-  lastProduced: number;
-  /** false no primeiro mês: ainda não há o que comparar */
-  hasHistory: boolean;
-  transportedPct: number;
-  /** insumo aguardando processamento */
-  stock: number;
-  delivered: number;
+  /** o que sai daqui; `pct` = quanto foi levado embora (null enquanto nenhum mês fechou) */
+  makes: { id: CargoId; name: string; color: string; unit: string; amount: number; pct: number | null }[];
+  /** a que se refere `makes`: mês que fechou, previsão ou o mês em curso */
+  period: 'last' | 'expected' | 'now';
+  /** o que entra; `stock` = esperando para ser usado (null em quem só consome) */
+  takes: { id: CargoId; name: string; color: string; unit: string; stock: number | null; got: number }[];
+  /** "2 t de minério + 1 t de carvão → 2 t de aço" */
+  recipes: string[];
+  /** ingrediente que falta para usar o que já chegou */
+  missing: string | null;
   stations: PlaceRef[];
 }
 
@@ -208,6 +207,9 @@ export interface TownPanelData {
   ratingLabel: string;
   served: number;
   growEvery: number;
+  /** quantas vezes mais rápido cresce pelo que recebe, e o que cada produto está somando (0 a 1 de `level`) */
+  boost: number;
+  supplies: { id: CargoId; name: string; color: string; level: number; gain: number }[];
   funded: number;
   built: number;
   stations: PlaceRef[];

@@ -1,4 +1,5 @@
 import type { Rng } from '../core/rng';
+import type { CargoCount, CargoId } from '../economy/cargo';
 import { CHURCH_ID, HOUSES, housesForDensity, PARK_ID } from './houses';
 import { EDGE_DX, EDGE_DY, Obj, opposite, Terrain, type Town } from './types';
 import type { World } from './World';
@@ -9,7 +10,7 @@ import type { World } from './World';
  * Crescimento: de tempos em tempos a cidade tenta construir — uma casa nova num terreno livre ao lado
  * de uma rua, um trecho novo de rua (prolongando uma ponta ou abrindo uma travessa) ou a troca de uma
  * casa pequena por um prédio maior perto do centro. O intervalo encurta com estações atendidas na
- * cidade (veículo passou nos últimos 20 dias) e com "financiar construções".
+ * cidade (veículo passou nos últimos 20 dias), com os produtos que chegam nela e com "financiar construções".
  *
  * Avaliação (−1000..1000, começa em 500): cai ao demolir casas e derrubar árvores na área da cidade;
  * sobe todo mês se a companhia atende a cidade. Abaixo de −200 a prefeitura recusa novas estações.
@@ -79,12 +80,23 @@ export function adjustRating(t: TownX, delta: number) {
   t.rating = Math.max(RATING_MIN, Math.min(RATING_MAX, Math.round(t.rating + delta)));
 }
 
-/** Intervalo de crescimento (dias) conforme o atendimento. */
+/** Quanto cada produto entregue apressa a cidade (1 = dobra o ritmo). O cimento vira obra, então vale mais. */
+export const GROWTH_CARGO: CargoCount = { cement: 1, goods: 0.25, food: 0.25, fuel: 0.25, roast: 0.25 };
+/** unidades por mês para o produto fazer todo o efeito */
+export const GROWTH_FULL = 60;
+
+/** De 0 a 1: o quanto a cidade está abastecida deste produto (vale o melhor entre este mês e o anterior). */
+export const supplyLevel = (t: Town, c: CargoId) => Math.min(1, Math.max(t.got?.[c] ?? 0, t.gotLast?.[c] ?? 0) / GROWTH_FULL);
+
+/** Quantas vezes mais rápido a cidade cresce pelo que recebe. */
+export const supplyBoost = (t: Town) => 1 + Object.entries(GROWTH_CARGO).reduce((n, [c, k]) => n + k * supplyLevel(t, c as CargoId), 0);
+
+/** Intervalo de crescimento (dias) conforme o atendimento e os produtos entregues. */
 export function growthInterval(t: TownX) {
-  let days = t.served > 0 ? 24 / (1 + t.served * 0.8) : 90;
+  let days = (t.served > 0 ? 24 / (1 + t.served * 0.8) : 90) / supplyBoost(t);
   // financiar construções: obras quase sem parar
   if (t.funded > 0) days = Math.min(days / 4, 5);
-  return Math.max(2.5, days);
+  return Math.max(1.5, days);
 }
 
 function isTownRoad(w: World, i: number, t: Town) {

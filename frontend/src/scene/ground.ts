@@ -242,7 +242,8 @@ export class GroundCover {
         const i = w.idx(x, y);
         const t = w.terrain[i];
         if ((t !== Terrain.Grass && t !== Terrain.Rough) || w.road[i] || w.track[i] || w.foundation[i] || w.fieldId[i]) continue;
-        if (w.obj[i] !== Obj.None && w.obj[i] !== Obj.Trees) continue;
+        const woods = w.obj[i] === Obj.Trees || (w.obj[i] === Obj.Industry && w.industries[w.industryAt[i]]?.kind === 'forest');
+        if (w.obj[i] !== Obj.None && !woods) continue;
         const seed = x * 7919 + y * 104729;
         const lush = THREE.MathUtils.clamp(fbm(this.meadow, x / 7, y / 7, 3) * 1.5 + 0.35, 0, 1);
         const dry = t === Terrain.Rough;

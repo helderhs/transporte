@@ -1,7 +1,9 @@
 import { HOUSES } from '../world/houses';
-import { INDUSTRY_CARGO, Obj, type Catchment, type Station, type StationCargo } from '../world/types';
+import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_KINDS, INDUSTRY_PRODUCES, type Industry, type IndustryKind } from '../world/industry';
+import { GROWTH_CARGO } from '../world/towns';
+import { Obj, type Catchment, type Station, type StationCargo } from '../world/types';
 import type { World } from '../world/World';
-import { CARGO, payment, type CargoId, type Hold } from './cargo';
+import { CARGO, payment, type CargoCount, type CargoId, type Hold } from './cargo';
 
 /** Raio da área de captação (em tiles) por tipo de estação — como no OpenTTD. */
 export const CATCHMENT_RADIUS: Record<Station['kind'], number> = { rail: 4, bus: 3, truck: 3 };
@@ -9,12 +11,19 @@ export const CATCHMENT_RADIUS: Record<Station['kind'], number> = { rail: 4, bus:
 const PROD_INTERVAL = 3; // dias entre "rodadas" de produção
 const PAX_PER_POP = 0.08; // por rodada
 const MAIL_PER_POP = 0.025;
-const ACCEPT_POP: Partial<Record<CargoId, number>> = { pax: 30, mail: 60, goods: 120 };
+/** o que a cidade compra e quantos moradores precisa haver perto da estação */
+const ACCEPT_POP: CargoCount = { pax: 30, mail: 60, cement: 60, food: 80, roast: 80, fuel: 100, goods: 120 };
 const MAX_WAITING = 4000;
+
+/** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. */
+export function cargoRoute(c: CargoId): { from: string[]; to: string[] } {
+  const who = (table: Record<IndustryKind, CargoId[]>, town: boolean) => [...INDUSTRY_KINDS.filter((k) => table[k].includes(c)).map((k) => INDUSTRY[k].name), ...(town ? ['Cidade'] : [])];
+  return { from: who(INDUSTRY_PRODUCES, CARGO[c].group === 'people'), to: who(INDUSTRY_ACCEPTS, ACCEPT_POP[c] !== undefined) };
+}
 
 export interface DeliveryResult {
   income: number;
-  delivered: Partial<Record<CargoId, number>>;
+  delivered: CargoCount;
 }
 
 /**
@@ -71,9 +80,9 @@ export class Economy {
       supplies.add('mail');
     }
     for (const id of inds) {
-      const spec = INDUSTRY_CARGO[w.industries[id].kind];
-      spec.accepts.forEach((c) => accepts.add(c));
-      if (spec.produces) supplies.add(spec.produces);
+      const { kind } = w.industries[id];
+      INDUSTRY_ACCEPTS[kind].forEach((c) => accepts.add(c));
+      INDUSTRY_PRODUCES[kind].forEach((c) => supplies.add(c));
     }
     return { radius: Rmax || R0, pop, industries: [...inds], accepts: [...accepts], supplies: [...supplies], tiles: [...set] };
   }
@@ -119,10 +128,12 @@ export class Economy {
     if (m !== this.month) {
       this.month = m;
       for (const ind of this.w.industries) {
-        ind.lastProduced = ind.produced ?? 0;
-        ind.lastTransported = ind.transported ?? 0;
-        ind.produced = 0;
-        ind.transported = 0;
+        for (const o of Object.values(ind.out ?? {})) {
+          o.lastMade = o.made;
+          o.lastMoved = o.moved;
+          o.made = 0;
+          o.moved = 0;
+        }
       }
     }
   }
@@ -134,19 +145,18 @@ export class Economy {
   private produce() {
     const w = this.w;
     for (const ind of w.industries) {
-      const spec = INDUSTRY_CARGO[ind.kind];
-      if (!spec.produces) continue;
-      let amount: number;
-      if (ind.kind === 'factory') {
-        // a fábrica transforma o que recebeu (grãos) em mercadorias
-        const stock = ind.stock ?? 0;
-        const use = Math.min(stock, Math.max(10, stock * 0.5));
-        ind.stock = stock - use;
-        amount = use * 0.9;
-      } else amount = ((spec.rate ?? 0) * PROD_INTERVAL) / 30;
-      if (amount <= 0) continue;
-      ind.produced = (ind.produced ?? 0) + amount;
-      ind.transported = (ind.transported ?? 0) + this.distribute(ind.id, spec.produces as CargoId, amount);
+      const spec = INDUSTRY[ind.kind];
+      for (const [c, rate] of Object.entries(spec.digs ?? {})) this.output(ind, c as CargoId, (rate * PROD_INTERVAL) / 30);
+      for (const r of spec.recipes ?? []) {
+        // transforma aos poucos o que recebeu; com dois ingredientes, manda o que tiver menos
+        const stock = (ind.stock ??= {});
+        const needs = Object.entries(r.needs) as [CargoId, number][];
+        const ready = Math.min(...needs.map(([c, n]) => (stock[c] ?? 0) / n));
+        const use = Math.min(ready, Math.max(10, ready * 0.5));
+        if (use <= 0) continue;
+        for (const [c, n] of needs) stock[c] = Math.max(0, stock[c]! - use * n);
+        this.output(ind, r.makes, use * r.gives);
+      }
     }
     for (const st of this.stations()) {
       const c = this.catchment(st);
@@ -154,6 +164,13 @@ export class Economy {
       this.addTo(st, 'pax', c.pop * PAX_PER_POP);
       this.addTo(st, 'mail', c.pop * MAIL_PER_POP);
     }
+  }
+
+  /** Anota o que a indústria fez e entrega às estações que a atendem. */
+  private output(ind: Industry, c: CargoId, amount: number) {
+    const o = ((ind.out ??= {})[c] ??= { made: 0, moved: 0, lastMade: 0, lastMoved: 0 });
+    o.made += amount;
+    o.moved += this.distribute(ind.id, c, amount);
   }
 
   private addTo(st: Station, cargo: CargoId, amount: number) {
@@ -249,17 +266,27 @@ export class Economy {
       const dist = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
       out.income += payment(h.cargo, h.amount, dist, this.day - h.day);
       out.delivered[h.cargo] = (out.delivered[h.cargo] ?? 0) + h.amount;
-      // indústria que aceita a carga recebe o insumo
-      const indId = this.catchment(st).industries.find((id) => INDUSTRY_CARGO[w.industries[id].kind].accepts.includes(h.cargo));
-      if (indId !== undefined) {
-        const ind = w.industries[indId];
-        ind.stock = (ind.stock ?? 0) + h.amount;
-        ind.delivered = (ind.delivered ?? 0) + h.amount;
+      const ind = this.buyer(st, h.cargo);
+      if (ind) {
+        (ind.got ??= {})[h.cargo] = (ind.got[h.cargo] ?? 0) + h.amount;
+        if (INDUSTRY[ind.kind].recipes) (ind.stock ??= {})[h.cargo] = (ind.stock[h.cargo] ?? 0) + h.amount;
+      } else if (GROWTH_CARGO[h.cargo] && w.towns[st.townId]) {
+        const got = (w.towns[st.townId].got ??= {});
+        got[h.cargo] = (got[h.cargo] ?? 0) + h.amount;
       }
       h.amount = 0;
       h.source = -1;
     }
     return out;
+  }
+
+  /** Indústria que fica com a carga: primeiro quem a transforma e, entre essas, a que tem menos guardado. */
+  private buyer(st: Station, c: CargoId): Industry | undefined {
+    const left = (i: Industry) => (INDUSTRY[i.kind].recipes ? (i.stock?.[c] ?? 0) : Infinity);
+    return this.catchment(st)
+      .industries.map((id) => this.w.industries[id])
+      .filter((i) => INDUSTRY_ACCEPTS[i.kind].includes(c))
+      .sort((a, b) => (left(a) === left(b) ? 0 : left(a) - left(b)))[0];
   }
 
   /** Carrega até `max` unidades no total. Retorna quanto embarcou. */

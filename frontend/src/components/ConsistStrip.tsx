@@ -32,7 +32,56 @@ const Windows = ({ from, n, w = 5, step = 7.4 }: { from: number; n: number; w?: 
 const Heap = ({ fill, color, x0 = 4, x1 = 42, y = 10 }: { fill: number; color: string; x0?: number; x1?: number; y?: number }) =>
   fill > 0.02 ? <path d={`M${x0} ${y} C${x0 + 6} ${y - 1 - fill * 7} ${x1 - 6} ${y - 1 - fill * 7} ${x1} ${y}z`} fill={color} /> : null;
 
-const HEAP: Partial<Record<CargoId, string>> = { coal: '#55606a', grain: '#f6de82', goods: '#c98a5c' };
+/** Toras vistas de lado, uma fileira a mais conforme enche. */
+const Logs = ({ fill, x0, x1, y }: { fill: number; x0: number; x1: number; y: number }) => (
+  <>
+    {Array.from({ length: Math.ceil(Math.min(1, fill) * 4 - 0.05) }, (_, i) => (
+      <g key={i}>
+        <rect x={x0 + (i % 2)} y={y - 2.6 * (i + 1)} width={x1 - x0 - 2} height="2.3" rx="0.5" fill={i % 2 ? '#8a5f3c' : '#a07248'} />
+        <circle cx={x0 + 1 + (i % 2)} cy={y - 2.6 * i - 1.45} r="1.15" fill="#e3c08c" />
+      </g>
+    ))}
+  </>
+);
+
+/** Bobinas de aço, uma a mais conforme enche. */
+const Coils = ({ fill, at, y, r }: { fill: number; at: number[]; y: number; r: number }) => (
+  <>
+    {at.slice(0, Math.ceil(Math.min(1, fill) * at.length - 0.05)).map((x) => (
+      <g key={x}>
+        <circle cx={x} cy={y - r} r={r} fill="#aeb9c4" />
+        <circle cx={x} cy={y - r} r={r * 0.38} fill={DARK} />
+      </g>
+    ))}
+  </>
+);
+
+/** Gaiola de ripas com o gado dentro. */
+const Cage = ({ fill, x0, x1, y0, y1 }: { fill: number; x0: number; x1: number; y0: number; y1: number }) => {
+  const n = Math.round((x1 - x0) / 9);
+  return (
+    <>
+      <rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} fill="#4a3525" />
+      {Array.from({ length: Math.ceil(Math.min(1, fill) * n - 0.05) }, (_, i) => (
+        <path key={i} d={`M${x0 + 2 + i * 9} ${y1 - 1}v-5.6h5v-1.6h2.4v3h-1v4.2h-1.3v-2.6h-3.4v2.6z`} fill={['#f4f0e8', '#c98a5c', '#eadfcf', '#b5764a'][i % 4]} />
+      ))}
+      <path d={[0.12, 0.5, 0.88].map((t) => `M${x0} ${y0 + (y1 - y0) * t}H${x1}`).join('')} stroke="#b57d4b" strokeWidth="1.5" />
+      <path d={Array.from({ length: n + 1 }, (_, i) => `M${x0 + 0.6 + (i * (x1 - x0 - 1.2)) / n} ${y0}V${y1}`).join('')} stroke="#8a5a36" strokeWidth="1.2" />
+    </>
+  );
+};
+
+/** Carga a granel: cor do monte e da caçamba. */
+const BULK: Partial<Record<CargoId, [string, string]>> = {
+  coal: ['#55606a', '#8d725c'],
+  iron: ['#c2623d', '#93493d'],
+  stone: ['#d6d0c1', '#71808d'],
+  grain: ['#f6de82', '#d8b44c'],
+  cane: ['#b5cf63', '#5c8d56'],
+};
+/** Vagões e baús fechados: corpo e faixa. */
+const BOX: Partial<Record<CargoId, [string, string?]>> = { food: ['#e9eef0', '#4b9ac6'], coffee: ['#4f8a5e', '#e6d3ac'], roast: ['#7d4e37', '#e2bc52'] };
+const TANK: Partial<Record<CargoId, [string, string]>> = { oil: ['#4a4a52', '#e0b13c'], fuel: ['#d5dbdf', '#d2503f'] };
 
 function steam(cab: string, big: boolean): ReactNode {
   return (
@@ -62,6 +111,21 @@ function diesel(body: string, stripe: string, sleek: boolean): ReactNode {
       <Wheels at={[7, 12.5, 33.5, 39]} />
     </>
   );
+}
+
+/** Carroceria do caminhão conforme a carga. */
+function truckLoad(cargo: CargoId, fill: number): ReactNode {
+  const deck = <path d="M15 5.4v12h29v-1.6H16.6V5.4z" fill="#5c8067" />;
+  if (cargo === 'wood') return <><Logs fill={fill} x0={16} x1={44} y={16.6} />{deck}<path d="M25 7v9.6M34 7v9.6M42.6 7v9.6" stroke="#8b98a3" strokeWidth="1" /></>;
+  if (cargo === 'steel') return <><Coils fill={fill} at={[24, 34]} y={16} r={4.4} />{deck}</>;
+  if (cargo === 'cattle') return <Cage fill={fill} x0={15} x1={44} y0={5.6} y1={17.4} />;
+  if (cargo === 'cement') return <><path d="M15 5.6h29v5l-4 7H19l-4-7z" fill="#c3c8c4" /><rect x="18" y="8.6" width="23" height="2" fill="#4a98a0" /></>;
+  const tank = TANK[cargo];
+  if (tank) return <><rect x="15" y="5.8" width="29" height="11" rx="5" fill={tank[0]} /><rect x="26.5" y="5.8" width="6" height="11" fill={tank[1]} /></>;
+  const box = cargo === 'coffee' ? undefined : BOX[cargo];
+  if (box) return <><rect x="15" y="4.6" width="29" height="13" rx="1" fill={box[0]} /><rect x="15" y="12" width="29" height="1.9" fill={box[1]} /></>;
+  const [load, body] = BULK[cargo] ?? (cargo === 'coffee' ? ['#cdb483', '#4f8a5e'] : ['#d9cfb8', '#3a66a5']);
+  return <><Heap fill={fill} color={load} x0={16} x1={43} y={9.5} /><path d="M15 9h29v9H15z" fill={body} /></>;
 }
 
 function draw(c: CarView): ReactNode {
@@ -98,24 +162,70 @@ function draw(c: CarView): ReactNode {
       );
     }
     case 'hopper': {
-      const grain = c.cargo === 'grain';
+      const [load, body] = BULK[c.cargo ?? 'coal'] ?? BULK.coal!;
       return (
         <>
-          <Heap fill={c.fill} color={HEAP[c.cargo ?? 'coal'] ?? '#55606a'} />
-          <path d="M2 9.5h42l-2 8H4z" fill={grain ? '#d8b44c' : '#8d725c'} />
+          <Heap fill={c.fill} color={load} />
+          <path d="M2 9.5h42l-2 8H4z" fill={body} />
           <path d="M13 9.5v8M23 9.5v8M33 9.5v8" stroke="#0003" strokeWidth="1.3" />
           <Frame />
           <Wheels at={[8, 13, 33, 38]} />
         </>
       );
     }
-    case 'boxcar':
+    case 'boxcar': {
+      const [body, band] = BOX[c.cargo ?? 'goods'] ?? ['#ad6641'];
       return (
         <>
-          <rect x="1.5" y="5" width="43" height="12.5" rx="0.8" fill="#ad6641" />
+          <rect x="1.5" y="5" width="43" height="12.5" rx="0.8" fill={body} />
           <rect x="1" y="3.8" width="44" height="2" rx="1" fill={ROOF} />
-          <rect x="16.5" y="6.4" width="13" height="10.6" fill="#8d4f2f" />
+          {band && <rect x="1.5" y="12.6" width="43" height="1.8" fill={band} />}
+          <rect x="16.5" y="6.4" width="13" height="10.6" fill="#0002" />
           <path d="M23 6.4V17M7 6.4V17M39 6.4V17" stroke="#0003" strokeWidth="1.1" />
+          <Frame />
+          <Wheels at={[8, 13, 33, 38]} />
+        </>
+      );
+    }
+    case 'flatcar':
+      return (
+        <>
+          {c.cargo === 'steel' ? <Coils fill={c.fill} at={[8.5, 18, 28, 37.5]} y={15.6} r={4.3} /> : <Logs fill={c.fill} x0={3} x1={43} y={15.6} />}
+          <rect x="1.5" y="15.4" width="43" height="2" rx="0.6" fill="#5c8067" />
+          <path d={c.cargo === 'steel' ? 'M3 12v4M13.2 12v4M23 12v4M32.8 12v4M43 12v4' : 'M7 6v10M18 6v10M28 6v10M39 6v10'} stroke="#8b98a3" strokeWidth="1.3" />
+          <Frame />
+          <Wheels at={[8, 13, 33, 38]} />
+        </>
+      );
+    case 'stockcar':
+      return (
+        <>
+          <Cage fill={c.fill} x0={2} x1={44} y0={5.4} y1={17} />
+          <rect x="1" y="3.8" width="44" height="2" rx="1" fill="#7c8a75" />
+          <Frame />
+          <Wheels at={[8, 13, 33, 38]} />
+        </>
+      );
+    case 'tanker': {
+      const [body, band] = TANK[c.cargo ?? 'oil'] ?? TANK.oil!;
+      return (
+        <>
+          <rect x="20" y="3.4" width="6" height="3" rx="0.8" fill={body} />
+          <rect x="2.5" y="5.4" width="41" height="11" rx="5" fill={body} />
+          <rect x="19.5" y="5.4" width="7" height="11" fill={band} />
+          <path d="M7 8.2h32" stroke="#fff4" strokeWidth="1.1" />
+          <Frame />
+          <Wheels at={[8, 13, 33, 38]} />
+        </>
+      );
+    }
+    case 'silo':
+      return (
+        <>
+          <path d="M2 5.4h42v4.4l-6 7.6H8L2 9.8z" fill="#c3c8c4" />
+          <rect x="8" y="8.4" width="30" height="2.2" fill="#4a98a0" />
+          <path d="M14 5.4v12M23 5.4v12M32 5.4v12" stroke="#0002" strokeWidth="1.3" />
+          <path d="M9 5.4V4h5v1.4M20.5 5.4V4h5v1.4M32 5.4V4h5v1.4" fill={ROOF} />
           <Frame />
           <Wheels at={[8, 13, 33, 38]} />
         </>
@@ -132,8 +242,7 @@ function draw(c: CarView): ReactNode {
     case 'truck':
       return (
         <>
-          <Heap fill={c.fill} color={HEAP[c.cargo ?? 'goods'] ?? '#c98a5c'} x0={16} x1={43} y={9.5} />
-          <path d="M15 9h29v9H15z" fill="#3a66a5" />
+          {truckLoad(c.cargo ?? 'goods', c.fill)}
           <path d="M2 19v-7l4-6h7.5v13z" fill="#f5c04e" />
           <path d="M4.6 11.6 7.4 7.4h3.8v4.2z" fill={GLASS} />
           <rect x="2" y="17.4" width="42" height="1.8" fill={DARK} />

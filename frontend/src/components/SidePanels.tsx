@@ -1,6 +1,7 @@
 import { Building2, BusFront, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, TrainFront } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { CARGO } from '@engine/economy/cargo';
+import { useState, type ReactNode } from 'react';
+import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
+import { cargoRoute } from '@engine/economy/Economy';
 import { CAR_SPECS, presetCost, TRAIN_PRESETS, type TrainKind } from '@engine/sim/catalog';
 import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { KMH_PER_TILE } from '@engine/sim/Train';
@@ -12,33 +13,37 @@ import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
 import { Section, Window } from './Window';
 
-/** Ficha de cada composição pronta (o catálogo não muda durante o jogo). */
-const TRAINS = (Object.keys(TRAIN_PRESETS) as TrainKind[]).map((kind) => {
-  const { label, cars } = TRAIN_PRESETS[kind];
+/** Um item à venda, já com tudo o que a ficha mostra (o catálogo não muda durante o jogo). */
+interface Offer<Id extends string> {
+  id: Id;
+  cargo: CargoId;
+  label: string;
+  spec: string;
+  cost: number;
+  view: CarView[];
+}
+
+const TRAINS = (Object.keys(TRAIN_PRESETS) as TrainKind[]).map((id): Offer<TrainKind> => {
+  const { label, cars } = TRAIN_PRESETS[id];
   const cargo = cars.find(([, c]) => c)?.[1] ?? 'pax';
-  const units = cars.reduce((n, [id, c]) => n + (c ? (CAR_SPECS[id].capacity[c] ?? 0) : 0), 0);
-  return {
-    kind,
-    label,
-    engine: CAR_SPECS[cars[0][0]].name,
-    load: `${units} ${CARGO[cargo].unit}`,
-    kmh: Math.round(Math.min(...cars.map(([id]) => CAR_SPECS[id].speed)) * KMH_PER_TILE),
-    cost: presetCost(kind),
-    view: cars.map(([spec, c]): CarView => ({ spec, cargo: c, fill: 0.8 })),
-  };
+  const units = cars.reduce((n, [car, c]) => n + (c ? (CAR_SPECS[car].capacity[c] ?? 0) : 0), 0);
+  const kmh = Math.round(Math.min(...cars.map(([car]) => CAR_SPECS[car].speed)) * KMH_PER_TILE);
+  return { id, cargo, label, spec: `${CAR_SPECS[cars[0][0]].name}, ${units} ${CARGO[cargo].unit}, até ${kmh} km/h`, cost: presetCost(id), view: cars.map(([spec, c]) => ({ spec, cargo: c, fill: 0.8 })) };
 });
 
-const ROAD_VEHICLES = (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id) => {
+const ROAD_VEHICLES = (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id): Offer<RoadCargo> => {
   const s = ROAD_VEHICLE_SPEC[id];
-  return {
-    id,
-    label: s.label,
-    load: `${s.capacity} ${CARGO[s.cargo].unit}`,
-    kmh: Math.round(s.speed * KMH_PER_TILE),
-    cost: id === 'bus' ? COST.bus : COST.truck,
-    view: [{ spec: id === 'bus' ? 'bus' : 'truck', cargo: s.cargo, fill: 0.8 }] as CarView[],
-  };
+  const bus = id === 'bus';
+  return { id, cargo: s.cargo, label: s.label, spec: `${s.capacity} ${CARGO[s.cargo].unit}, até ${Math.round(s.speed * KMH_PER_TILE)} km/h`, cost: bus ? COST.bus : COST.truck, view: [{ spec: bus ? 'bus' : 'truck', cargo: s.cargo, fill: 0.8 }] };
 });
+
+const GROUPS: { id: CargoGroup; label: string }[] = [
+  { id: 'people', label: 'Pessoas' },
+  { id: 'raw', label: 'Matéria-prima' },
+  { id: 'product', label: 'Produtos' },
+];
+/** a última prateleira aberta continua aberta no próximo depósito */
+let lastGroup: CargoGroup = 'people';
 
 export interface SidePanelsProps {
   ui: GameUIState;
@@ -52,17 +57,35 @@ export interface SidePanelsProps {
   onFundBuildings: (townId: number) => void;
 }
 
-function BuyCard(p: { view: CarView[]; name: string; spec: string; cost: number; money: number; onBuy: () => void }) {
-  const short = p.cost - p.money;
+/** Só a primeira letra maiúscula. */
+const sentence = (s: string) => s[0] + s.slice(1).toLowerCase();
+
+/** Compra: os veículos separados pelo tipo de carga, cada um com de onde sai e para onde vai o que ele leva. */
+function Shop<Id extends string>({ title, offers, money, onBuy }: { title: string; offers: Offer<Id>[]; money: number; onBuy: (id: Id) => void }) {
+  const [group, setGroup] = useState(lastGroup);
   return (
-    <button className="buy" disabled={short > 0} onClick={p.onBuy} title={short > 0 ? `Faltam ${fmtMoney(short)}` : undefined}>
-      <ConsistStrip cars={p.view} />
-      <span className="buy-name">
-        <b>{p.name}</b>
-        <b>{fmtMoney(p.cost)}</b>
-      </span>
-      <span className="buy-spec">{p.spec}</span>
-    </button>
+    <Section title={title}>
+      <div className="seg shop-tabs">
+        {GROUPS.map((g) => (
+          <button key={g.id} className={g.id === group ? 'active' : ''} onClick={() => setGroup((lastGroup = g.id))}>{g.label}</button>
+        ))}
+      </div>
+      {offers.filter((o) => CARGO[o.cargo].group === group).map((o) => {
+        const short = o.cost - money;
+        const { from, to } = cargoRoute(o.cargo);
+        return (
+          <button key={o.id} className="buy" disabled={short > 0} onClick={() => onBuy(o.id)} title={short > 0 ? `Faltam ${fmtMoney(short)}` : undefined}>
+            <ConsistStrip cars={o.view} />
+            <span className="buy-name">
+              <b>{o.label}</b>
+              <b>{fmtMoney(o.cost)}</b>
+            </span>
+            <span className="buy-spec">{o.spec}</span>
+            <span className="buy-route"><i className="cargo-dot" style={{ background: CARGO[o.cargo].css }} />{sentence(`${from.join(' ou ')} → ${to.join(' ou ')}`)}</span>
+          </button>
+        );
+      })}
+    </Section>
   );
 }
 
@@ -120,7 +143,7 @@ export function SidePanels(p: SidePanelsProps) {
               <tbody>
                 {station.cargo.map((c) => (
                   <tr key={c.id}>
-                    <td><i className="cargo-dot" style={{ background: c.color }} /> {c.name}</td>
+                    <td><i className="cargo-dot" style={{ background: c.color }} />{c.name}</td>
                     {c.enabled ? (
                       <>
                         <td>{fmtInt(c.waiting)}{c.unit === 't' && ' t'}</td>
@@ -161,29 +184,49 @@ export function SidePanels(p: SidePanelsProps) {
   }
 
   if (industry) {
-    const facts: [string, ReactNode][] = [];
-    if (industry.produces) facts.push([industry.hasHistory ? 'Produção no mês passado' : 'Produção mensal prevista', fmtInt(industry.lastProduced)]);
-    if (industry.accepts.length) facts.push(['Recebido até hoje', fmtInt(industry.delivered)]);
-    if (industry.produces && industry.accepts.length) facts.push(['Estoque a processar', fmtInt(industry.stock)]);
+    const names = (list: { name: string }[]) => list.map((c) => c.name.toLowerCase()).join(', ');
     return (
       <Window
         tone="industry"
         icon={<Factory size={20} />}
         title={industry.name}
-        sub={[industry.accepts.length && `Recebe ${industry.accepts.join(', ').toLowerCase()}`, industry.produces && `Produz ${industry.produces.toLowerCase()}`].filter(Boolean).join(' · ')}
+        sub={[industry.takes.length && `Recebe ${names(industry.takes)}`, industry.makes.length && `Produz ${names(industry.makes)}`].filter(Boolean).join(' · ')}
         onLocate={() => p.onVisit('industry', industry.id)}
         onClose={p.onClose}
       >
-        {industry.produces && (
-          <Section title="Transportado no mês passado">
-            {industry.hasHistory ? (
-              <Meter pct={industry.transportedPct} color={industry.producesColor} label={`${industry.transportedPct}%`} />
-            ) : (
-              <p className="muted">O primeiro mês ainda não fechou.</p>
-            )}
+        {industry.missing && <p className="notice">Parada: falta {industry.missing}.</p>}
+        {industry.makes.length > 0 && (
+          <Section title={{ last: 'Produção no mês passado', expected: 'Produção prevista por mês', now: 'Produção neste mês' }[industry.period]}>
+            {industry.makes.map((c) => (
+              <div key={c.id} className="made">
+                <p>
+                  <span><i className="cargo-dot" style={{ background: c.color }} />{c.name}</span>
+                  <b>{fmtInt(c.amount)} {c.unit}</b>
+                </p>
+                {c.pct !== null && <Meter pct={c.pct} color={c.color} label={`${c.pct}% levado`} />}
+              </div>
+            ))}
           </Section>
         )}
-        <Facts rows={facts} />
+        {industry.takes.length > 0 && (
+          <Section title={industry.recipes.length ? 'Ingredientes' : 'Recebido'}>
+            <table className="cargo-table">
+              <thead>
+                <tr><th>Carga</th>{industry.recipes.length > 0 && <th title="Chegou e ainda não foi usado">Guardado</th>}<th>Até hoje</th></tr>
+              </thead>
+              <tbody>
+                {industry.takes.map((c) => (
+                  <tr key={c.id}>
+                    <td><i className="cargo-dot" style={{ background: c.color }} />{c.name}</td>
+                    {c.stock !== null && <td>{fmtInt(c.stock)}</td>}
+                    <td>{fmtInt(c.got)} {c.unit}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {industry.recipes.map((r) => <p key={r} className="muted recipe">{r}</p>)}
+          </Section>
+        )}
         <Section title="Estações que atendem">
           <Links items={industry.stations} onOpen={(id) => p.onVisit('station', id)} empty="Nenhuma. Construa uma estação a até 4 quadros daqui." />
         </Section>
@@ -212,6 +255,17 @@ export function SidePanels(p: SidePanelsProps) {
             ['Estações em uso no mês', fmtInt(town.served)],
           ]}
         />
+        <Section title="O que chega na cidade">
+          <p className="grow">
+            {town.boost >= 1.05 ? <>Crescendo <b>{town.boost.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}× mais rápido</b> com as entregas.</> : 'Cada produto entregue aqui faz a cidade crescer mais rápido. O cimento é o que mais ajuda.'}
+          </p>
+          {town.supplies.map((c) => (
+            <div key={c.id} className="supply">
+              <span><i className="cargo-dot" style={{ background: c.color }} />{c.name}</span>
+              <Meter pct={c.level * 100} color={c.color} label={c.gain > 0.004 ? `+${Math.round(c.gain * 100)}%` : '—'} />
+            </div>
+          ))}
+        </Section>
         <Section title="Suas estações na cidade">
           <Links items={town.stations} onOpen={(id) => p.onVisit('station', id)} empty="Nenhuma. Estações com serviço regular fazem a cidade crescer." />
         </Section>
@@ -248,11 +302,7 @@ export function SidePanels(p: SidePanelsProps) {
             ))}
           </Section>
         )}
-        <Section title="Comprar trem">
-          {TRAINS.map((t) => (
-            <BuyCard key={t.kind} view={t.view} name={t.label} spec={`${t.engine}, ${t.load}, até ${t.kmh} km/h`} cost={t.cost} money={money} onBuy={() => p.onBuyTrain(railDepot.id, t.kind)} />
-          ))}
-        </Section>
+        <Shop title="Comprar trem" offers={TRAINS} money={money} onBuy={(kind) => p.onBuyTrain(railDepot.id, kind)} />
       </Window>
     );
   }
@@ -266,11 +316,7 @@ export function SidePanels(p: SidePanelsProps) {
             {depot.busStops.length + depot.truckStops.length < 2 && <span className="muted">. Um veículo precisa de pelo menos dois do mesmo tipo.</span>}
           </p>
         </Section>
-        <Section title="Comprar veículo">
-          {ROAD_VEHICLES.map((v) => (
-            <BuyCard key={v.id} view={v.view} name={v.label} spec={`${v.load}, até ${v.kmh} km/h`} cost={v.cost} money={money} onBuy={() => p.onBuyRoad(depot.id, v.id)} />
-          ))}
-        </Section>
+        <Shop title="Comprar veículo" offers={ROAD_VEHICLES} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
       </Window>
     );
   }

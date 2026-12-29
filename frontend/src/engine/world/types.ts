@@ -1,3 +1,4 @@
+import type { CargoCount } from '../economy/cargo';
 export const Terrain = {
   Grass: 0,
   Rough: 1,
@@ -109,6 +110,9 @@ export interface Town {
   y: number;
   radius: number;
   population: number;
+  /** produtos entregues neste mês e no anterior (aceleram o crescimento) */
+  got?: CargoCount;
+  gotLast?: CargoCount;
 }
 
 export type StationKind = 'rail' | 'bus' | 'truck';
@@ -158,65 +162,5 @@ export interface Station {
   tiles: { x: number; y: number }[];
   removed?: boolean;
 }
-
-export type IndustryKind = 'coal' | 'power' | 'farm' | 'factory';
-
-export interface Industry {
-  id: number;
-  kind: IndustryKind;
-  name: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  /** estatísticas do mês corrente / anterior (por carga produzida) */
-  produced?: number;
-  transported?: number;
-  lastProduced?: number;
-  lastTransported?: number;
-  /** insumo recebido aguardando processamento (fábrica) */
-  stock?: number;
-  delivered?: number;
-}
-
-/** O que cada indústria produz (por mês) e aceita. */
-export const INDUSTRY_CARGO: Record<IndustryKind, { produces?: string; rate?: number; accepts: string[] }> = {
-  coal: { produces: 'coal', rate: 180, accepts: [] },
-  farm: { produces: 'grain', rate: 110, accepts: [] },
-  power: { accepts: ['coal'] },
-  factory: { produces: 'goods', rate: 0, accepts: ['grain'] },
-};
-
-/** Layout de tiles de cada indústria, em linhas [dy][dx]. */
-export const INDUSTRY_LAYOUTS: Record<IndustryKind, string[][]> = {
-  coal: [
-    ['coal_tower', 'coal_building', 'coal_heap'],
-    ['coal_heap', 'coal_shed', 'coal_yard'],
-    ['coal_yard', 'coal_heap', 'coal_yard'],
-  ],
-  power: [
-    ['power_chimney', 'power_hall', 'power_cooling'],
-    ['power_transformer', 'power_hall', 'power_yard'],
-  ],
-  farm: [
-    ['farm_house', 'farm_barn'],
-    ['farm_silo', 'farm_yard'],
-  ],
-  factory: [
-    ['factory_hall', 'factory_chimney', 'factory_store'],
-    ['factory_yard', 'factory_hall', 'factory_office'],
-  ],
-};
-
-export const INDUSTRY_TILE_KEYS: string[] = Array.from(
-  new Set(Object.values(INDUSTRY_LAYOUTS).flatMap((rows) => rows.flat())),
-);
-
-export const INDUSTRY_NAMES: Record<IndustryKind, string> = {
-  coal: 'Mina de Carvão',
-  power: 'Usina Elétrica',
-  farm: 'Fazenda',
-  factory: 'Fábrica',
-};
 
 export const CROP_NAMES = ['Terra arada', 'Trigo', 'Hortaliças', 'Milho'];

@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
 import { HOUSES } from '@engine/world/houses';
-import { EDGE_DX, EDGE_DY, INDUSTRY_TILE_KEYS, Obj, Terrain } from '@engine/world/types';
+import { INDUSTRY, INDUSTRY_TILE_KEYS } from '@engine/world/industry';
+import { EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
+import { industryDrawer, TREE_CONIFERS, type Chimney, type Item } from './industries';
 import { instanceSphere } from './instances';
 import { ELEV } from './terrain';
 import type { Spinner } from './spinners';
@@ -13,7 +15,7 @@ import { swayInWind } from './wind';
 
 export interface SceneryResult {
   group: THREE.Group;
-  chimneys: { x: number; y: number; z: number; size: number; color: number }[];
+  chimneys: Chimney[];
   /** cata-ventos e polias (desenhados e girados por fora) */
   spinners: Spinner[];
   /** 0 = completo (perto), 1 = simplificado, 2 = silhueta (longe) */
@@ -30,12 +32,6 @@ export interface SceneryResult {
 export type DetailLevel = 0 | 1 | 2;
 /** Geometria por nível de detalhe; `null` = não desenha naquele nível. */
 type LodGeos = readonly [THREE.BufferGeometry | null, THREE.BufferGeometry | null, THREE.BufferGeometry | null];
-
-/** Uma cópia: posição/tamanho e, se variar, a cor. */
-interface Item {
-  matrix: THREE.Matrix4;
-  color?: THREE.Color;
-}
 
 function makeInstanced(
   parent: THREE.Group,
@@ -236,7 +232,6 @@ function makeFenceGeo(): THREE.BufferGeometry {
 }
 
 const TREE_GREENS = [0x4c9154, 0x3b784c, 0x72ad58, 0x589856, 0x629e52];
-const TREE_CONIFERS = [0x2b6254, 0x244f4d, 0x397360];
 const TREE_AUTUMN = [0xd47d42, 0xe0b54e, 0xb85240, 0x709e52];
 /** Terra arada, trigo, hortaliças e milho: fileiras por tile, altura e largura de cada uma e dois tons. */
 const CROPS = [
@@ -327,6 +322,8 @@ function makeMaterials(tex: ProceduralTextures) {
     dome: new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.68 }),
     cooling: new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }),
     heap: new THREE.MeshStandardMaterial({ roughness: 0.98 }),
+    /** metal em brasa */
+    glow: new THREE.MeshBasicMaterial(),
   };
 }
 
@@ -370,7 +367,8 @@ export function buildScenery(
   const cyls: Item[] = [];
   const domes: Item[] = [];
   const coolingTowers: Item[] = [];
-  const coalHeaps: Item[] = [];
+  const heaps: Item[] = [];
+  const glow: Item[] = [];
 
   const dummy = new THREE.Object3D();
   /** Uma peça: centro, tamanho, cor e giro (x, y, z). */
@@ -381,15 +379,6 @@ export function buildScenery(
     dummy.updateMatrix();
     list.push({ matrix: dummy.matrix.clone(), color: typeof color === 'number' ? new THREE.Color(color) : color });
   };
-  /** Viga fina de um ponto a outro (perna de torre, esteira, escora). */
-  const beam = (list: Item[], a: readonly [number, number, number], b: readonly [number, number, number], w: number, h: number, color: number) => {
-    const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    const len = d.length();
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), d.normalize());
-    const m = new THREE.Matrix4().compose(new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2), q, new THREE.Vector3(len, h, w));
-    list.push({ matrix: m, color: new THREE.Color(color) });
-  };
-
   // evita árvores atravessando estações, depósitos, garagens e trilhos
   const isBlockedForTree = (fx: number, fy: number) => {
     const bx = Math.floor(fx);
@@ -449,6 +438,15 @@ export function buildScenery(
       }
     }
   };
+
+  const drawIndustry = industryDrawer({
+    lists: { wall: plainWalls, brick: factoryBody, home: housesBodyA, gable: roofsGable, saw: roofsSaw, flat: roofsFlat, cyl: cyls, dome: domes, cooling: coolingTowers, heaps, cone: coneCrowns, glow, row: ridges, stalk: lumps, hedge: hedges, rock: rocks, fence: fences },
+    put,
+    addTree,
+    chimneys,
+    spinners,
+    keyAt: (x, y) => (w.inside(x, y) && w.obj[w.idx(x, y)] === Obj.Industry ? (INDUSTRY_TILE_KEYS[w.objData[w.idx(x, y)]] ?? '') : ''),
+  });
 
   for (let y = by0; y <= by1; y++) {
     for (let x = bx0; x <= bx1; x++) {
@@ -645,129 +643,11 @@ export function buildScenery(
         const tc = w.terrainCorners(x, y);
         const isSlope = Math.max(...tc) > Math.min(...tc);
         const by = (isSlope ? Math.max(...tc) : w.tileBase(x, y)) * ELEV;
-        const cx = x + 0.5;
-        const cz = y + 0.5;
-        const heap = (ox: number, oz: number, s: number, tall = 0.52) => put(coalHeaps, cx + ox, by + 0.01, cz + oz, s, s * tall, s, 0x2b2928, 0, ox * 9 + oz * 5);
-
         // pátio contínuo sob a indústria toda (os tiles se encostam, sem fresta entre as placas)
-        const padColor = key.startsWith('coal') ? 0x5e564e : key.startsWith('farm') ? 0x9c8b68 : 0x8a847b;
-        const indPadH = Math.max(0.06, (Math.max(...tc) - Math.min(...tc)) * ELEV + ELEV * 0.4);
-        put(plainWalls, cx, by + 0.015 - indPadH * 0.5, cz, 1, indPadH, 1, padColor);
-
-        if (key === 'coal_heap') {
-          heap(-0.16, -0.1, 0.56);
-          heap(0.2, 0.18, 0.42);
-          heap(0.2, -0.24, 0.3);
-        } else if (key === 'coal_building') {
-          put(factoryBody, cx, by + 0.24, cz, 0.78, 0.48, 0.68, 0xa65c44);
-          put(roofsGable, cx, by + 0.48, cz, 0.84, 0.26, 0.74, 0x4d545d);
-        } else if (key === 'coal_shed') {
-          // galpão de triagem com a esteira que traz o carvão do pátio
-          put(plainWalls, cx - 0.14, by + 0.22, cz - 0.06, 0.58, 0.44, 0.6, 0x7c7972);
-          put(roofsSaw, cx - 0.14, by + 0.44, cz - 0.06, 0.64, 0.18, 0.66, 0x525a64);
-          beam(plainWalls, [cx + 0.47, by + 0.07, cz + 0.1], [cx + 0.02, by + 0.5, cz + 0.1], 0.11, 0.05, 0x565049);
-          put(plainWalls, cx + 0.24, by + 0.13, cz + 0.1, 0.03, 0.26, 0.09, 0x3d4148);
-          heap(0.36, 0.14, 0.26);
-        } else if (key === 'coal_yard') {
-          // vagonetes numa linha estreita, um montinho e toras de escora
-          for (const s of [-0.035, 0.035]) put(plainWalls, cx, by + 0.022, cz - 0.2 + s, 0.98, 0.012, 0.012, 0x4a4a4c);
-          for (const ox of [-0.26, -0.06, 0.24]) {
-            put(plainWalls, cx + ox, by + 0.075, cz - 0.2, 0.15, 0.09, 0.11, 0x5b6068);
-            put(coalHeaps, cx + ox, by + 0.11, cz - 0.2, 0.1, 0.05, 0.075, 0x242220);
-          }
-          heap(-0.2, 0.2, 0.4);
-          for (const [oy, oz] of [[0.045, 0.16], [0.045, 0.23], [0.045, 0.3], [0.1, 0.195], [0.1, 0.265]]) put(cyls, cx + 0.22, by + oy, cz + oz, 0.066, 0.36, 0.066, 0x9a7650, 0, 0, Math.PI / 2);
-        } else if (key === 'power_cooling') {
-          put(coolingTowers, cx, by, cz, 0.95, 1.38, 0.95, 0xd9d2c6);
-          chimneys.push({ x: cx, y: by + 1.44, z: cz, size: 0.62, color: 0xf8fbff });
-        } else if (key === 'power_chimney' || key === 'factory_chimney') {
-          const isPower = key === 'power_chimney';
-          const h = isPower ? 1.85 : 1.55;
-          put(cyls, cx, by + h * 0.5, cz, 0.18, h, 0.18, isPower ? 0xe5e0d6 : 0xa65442);
-          put(plainWalls, cx, by + 0.08, cz, 0.34, 0.16, 0.34, isPower ? 0xb7b1a5 : 0x8c4a3b);
-          for (const top of isPower ? [0.16, 0.44] : [0.05]) put(cyls, cx, by + h - top, cz, 0.196, isPower ? 0.14 : 0.07, 0.196, isPower ? 0xc84336 : 0x7d4034);
-          chimneys.push({ x: cx, y: by + h + 0.08, z: cz, size: 0.36, color: isPower ? 0xc8ccd2 : 0x9fa3aa });
-        } else if (key === 'power_transformer') {
-          // subestação: três transformadores e a torre da linha de transmissão
-          for (const ox of [-0.3, 0, 0.3]) {
-            put(plainWalls, cx + ox, by + 0.12, cz + 0.2, 0.19, 0.2, 0.24, 0x7d8a92);
-            for (const oz of [0.13, 0.27]) put(cyls, cx + ox, by + 0.27, cz + oz, 0.035, 0.11, 0.035, 0xb9704e);
-          }
-          for (const [ox, oz] of [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.1], [0.1, 0.1]]) beam(plainWalls, [cx + ox, by, cz - 0.22 + oz], [cx + ox * 0.18, by + 1.12, cz - 0.22 + oz * 0.18], 0.02, 0.02, 0x8b959e);
-          for (const [oy, len] of [[0.74, 0.5], [0.94, 0.36]]) {
-            put(plainWalls, cx, by + oy, cz - 0.22, len, 0.022, 0.03, 0x8b959e);
-            for (const s of [-1, 1]) put(cyls, cx + (s * len) / 2, by + oy - 0.05, cz - 0.22, 0.024, 0.08, 0.024, 0xb9704e);
-          }
-        } else if (key === 'power_yard') {
-          // depósito de carvão da usina, com a esteira que sobe para a caldeira (no tile à esquerda)
-          heap(0.06, 0.12, 0.66);
-          heap(0.3, -0.26, 0.34);
-          beam(plainWalls, [cx + 0.02, by + 0.16, cz - 0.16], [cx - 0.62, by + 0.6, cz - 0.16], 0.12, 0.06, 0x6a7178);
-          put(plainWalls, cx - 0.26, by + 0.17, cz - 0.16, 0.035, 0.34, 0.1, 0x4b525a);
-        } else if (key === 'farm_silo') {
-          for (const [ox, oz] of [[-0.16, -0.12], [0.16, 0.12]]) {
-            put(cyls, cx + ox, by + 0.44, cz + oz, 0.24, 0.88, 0.24, 0xc2c6cc);
-            put(domes, cx + ox, by + 0.88, cz + oz, 0.115, 0.115, 0.115, 0xdce0e6);
-          }
-        } else if (key === 'farm_house') {
-          // casa da fazenda, com varanda e chaminé
-          put(housesBodyA, cx, by + 0.2, cz - 0.04, 0.58, 0.4, 0.5, 0xf3ece0);
-          put(roofsGable, cx, by + 0.4, cz - 0.04, 0.68, 0.26, 0.62, 0x8a4a3b);
-          put(plainWalls, cx - 0.18, by + 0.6, cz + 0.06, 0.08, 0.22, 0.08, 0x8c5244);
-          put(plainWalls, cx, by + 0.215, cz + 0.32, 0.56, 0.022, 0.24, 0x8a4a3b, 0.16);
-          for (const ox of [-0.25, 0, 0.25]) put(plainWalls, cx + ox, by + 0.1, cz + 0.4, 0.022, 0.2, 0.022, 0xf3ece0);
-          addTree(cx - 0.4, cz - 0.4, 0, x * 7 + y * 3);
-        } else if (key === 'farm_yard') {
-          // fardos de feno e o cata-vento do poço
-          for (const [ox, oy, oz] of [[0.12, 0.09, 0.26], [0.3, 0.09, 0.26], [0.21, 0.235, 0.26], [0.32, 0.09, 0.02]]) put(cyls, cx + ox, by + oy, cz + oz, 0.17, 0.18, 0.17, 0xdcb95a, Math.PI / 2);
-          for (const [ox, oz] of [[-0.09, -0.09], [0.09, -0.09], [-0.09, 0.09], [0.09, 0.09]]) beam(plainWalls, [cx - 0.24 + ox, by, cz - 0.2 + oz], [cx - 0.24 + ox * 0.2, by + 0.78, cz - 0.2 + oz * 0.2], 0.016, 0.016, 0x8d8f90);
-          spinners.push({ kind: 'fan', x: cx - 0.24, y: by + 0.82, z: cz - 0.13, seed: x * 3 + y });
-          put(plainWalls, cx - 0.24, by + 0.82, cz - 0.23, 0.014, 0.014, 0.18, 0x8d8f90);
-          put(plainWalls, cx - 0.24, by + 0.82, cz - 0.33, 0.012, 0.1, 0.15, 0xc24a3a);
-        } else if (key === 'coal_tower') {
-          // torre do poço: cavalete de aço com as duas polias no alto e as escoras até a casa do guincho
-          const top = by + 1.16;
-          const tz = cz - 0.2;
-          put(factoryBody, cx, by + 0.19, cz + 0.3, 0.56, 0.38, 0.36, 0x9a5642);
-          put(roofsGable, cx, by + 0.38, cz + 0.3, 0.62, 0.15, 0.42, 0x495059);
-          for (const [ox, oz] of [[-0.19, -0.17], [0.19, -0.17], [-0.19, 0.15], [0.19, 0.15]]) beam(plainWalls, [cx + ox, by, tz + oz], [cx + ox * 0.42, top, tz + oz * 0.42], 0.035, 0.035, 0x39424d);
-          for (const s of [-1, 1]) beam(plainWalls, [cx + s * 0.24, by + 0.42, cz + 0.22], [cx + s * 0.08, top, tz + 0.05], 0.035, 0.035, 0x39424d);
-          for (const oy of [0.36, 0.72]) {
-            const k = 1 - (oy / 1.16) * 0.58;
-            for (const oz of [-0.17, 0.15]) put(plainWalls, cx, by + oy, tz + oz * k, 0.38 * k, 0.022, 0.022, 0x4b5662);
-            for (const ox of [-0.19, 0.19]) put(plainWalls, cx + ox * k, by + oy, tz, 0.022, 0.022, 0.32 * k, 0x4b5662);
-          }
-          put(plainWalls, cx, top + 0.01, tz, 0.26, 0.03, 0.24, 0x39424d);
-          [-1, 1].forEach((s, k) => {
-            spinners.push({ kind: 'sheave', x: cx + s * 0.055, y: top + 0.13, z: tz, seed: (x * 5 + y) * 2 + k });
-            for (const oz of [-0.03, 0.03]) put(plainWalls, cx + s * 0.09, top + 0.07, tz + oz, 0.012, 0.14, 0.02, 0x39424d, oz * 5);
-          });
-        } else if (key === 'factory_hall') {
-          put(factoryBody, cx, by + 0.28, cz, 0.86, 0.56, 0.78, 0xb86d52);
-          put(roofsSaw, cx, by + 0.56, cz, 0.88, 0.22, 0.8, 0x707882);
-        } else if (key === 'factory_store') {
-          // armazém com docas
-          put(plainWalls, cx, by + 0.2, cz, 0.84, 0.4, 0.72, 0xc9bfae);
-          put(plainWalls, cx, by + 0.06, cz, 0.86, 0.1, 0.74, 0x8f867a);
-          put(roofsGable, cx, by + 0.4, cz, 0.9, 0.16, 0.8, 0x59656f);
-          for (const ox of [-0.26, 0, 0.26]) for (const s of [-1, 1]) put(plainWalls, cx + ox, by + 0.15, cz + s * 0.365, 0.17, 0.24, 0.012, 0x3f6d8f);
-        } else if (key === 'farm_barn') {
-          put(plainWalls, cx, by + 0.24, cz, 0.82, 0.48, 0.66, 0xb23e30);
-          put(roofsGable, cx, by + 0.48, cz, 0.88, 0.28, 0.74, 0x524640);
-          // porteiras com moldura branca nos dois lados
-          for (const s of [-1, 1]) {
-            put(plainWalls, cx, by + 0.17, cz + s * 0.332, 0.3, 0.31, 0.012, 0xf1ece0);
-            put(plainWalls, cx, by + 0.16, cz + s * 0.336, 0.25, 0.27, 0.012, 0x7d2a21);
-            put(plainWalls, cx, by + 0.16, cz + s * 0.341, 0.35, 0.02, 0.01, 0xf1ece0, 0, 0, 0.82);
-          }
-        } else if (key === 'factory_yard') {
-          for (const [ox, oz, c] of [[-0.2, -0.16, 0x3b6ea8], [0.16, -0.12, 0xb86a3a], [-0.08, 0.18, 0x4c8a56]]) put(plainWalls, cx + ox, by + 0.14, cz + oz, 0.32, 0.26, 0.16, c);
-        } else {
-          const isHall = key === 'power_hall';
-          const h = isHall ? 0.66 : 0.4;
-          put(factoryBody, cx, by + h * 0.5, cz, 0.82, h, 0.74, isHall ? 0xc8baa2 : 0xcfc6b5);
-          put(roofsFlat, cx, by + h + 0.04, cz, 0.86, 0.08, 0.78, isHall ? 0x677078 : 0x5c4842);
-        }
+        const spec = INDUSTRY[w.industries[w.industryAt[i]]?.kind ?? 'factory'];
+        const padH = Math.max(0.06, (Math.max(...tc) - Math.min(...tc)) * ELEV + ELEV * 0.4);
+        if (spec.pad !== undefined) put(plainWalls, x + 0.5, by + 0.015 - padH * 0.5, y + 0.5, 1, padH, 1, spec.pad);
+        drawIndustry(key, x, y, by);
       }
     }
   }
@@ -832,7 +712,8 @@ export function buildScenery(
   add(SHARED_CYL_GEO, mats.cylinder, cyls);
   add(SHARED_DOME_GEO, mats.dome, domes);
   add(SHARED_COOLING_GEO, mats.cooling, coolingTowers);
-  add(SHARED_HEAP_GEO, mats.heap, coalHeaps);
+  add(SHARED_HEAP_GEO, mats.heap, heaps);
+  add(SHARED_BOX_GEO, mats.glow, glow);
 
   return {
     group,

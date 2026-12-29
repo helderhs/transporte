@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
+import type { CargoId } from '@engine/economy/cargo';
 
 /** Tinta e metal usam a cor por vértice: todas as peças pintadas de um modelo viram um desenho só. */
 const PAINT_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.18 });
@@ -419,8 +420,30 @@ function heap(k: Kit, color: number, [x0, x1]: [number, number], hw: number, y: 
   k.add('paint', g, color);
 }
 
+/** Carga a granel: cor da caçamba no trem e no caminhão, e da carga. */
+const BULK: Partial<Record<CargoId, { car: number; bed: number; load: number; seed: number }>> = {
+  coal: { car: 0x7a614c, bed: 0x2f5a94, load: 0x232122, seed: 11 },
+  iron: { car: 0x7d3f36, bed: 0x8c4636, load: 0xa8522e, seed: 13 },
+  stone: { car: 0x66747f, bed: 0x66747f, load: 0xc2bcad, seed: 17 },
+  grain: { car: 0xcfa845, bed: 0x3f7d4e, load: 0xf0d470, seed: 23 },
+  cane: { car: 0x4c7a4a, bed: 0x4c7a4a, load: 0x93a94e, seed: 29 },
+};
+
+/** Canas atravessadas por cima do monte, com as pontas para fora. */
+function caneStalks(k: Kit, x0: number, x1: number, hw: number, y: number, h: number) {
+  const tones = [0xa9c055, 0x8fae48, 0xc2ca6e, 0x7f9f40];
+  const n = Math.round((x1 - x0) / 0.0135);
+  for (let i = 0; i < n; i++) {
+    const v = hash2(i, 1, 41) * 2 - 1;
+    const len = 0.1 + hash2(i, 2, 43) * 0.07;
+    const g = new THREE.CylinderGeometry(0.0055, 0.0055, len, 5).rotateZ(Math.PI / 2 + (hash2(i, 3, 47) - 0.5) * 0.3).rotateY((hash2(i, 4, 53) - 0.5) * 0.7);
+    k.add('paint', g.translate(x0 + 0.04 + ((x1 - x0 - 0.08) * i) / (n - 1), y + h * (1 - v * v) * 0.92 + 0.004, v * hw * 0.92), tones[i % 4]);
+  }
+}
+
 /** Gôndola aberta: vazia, dá para ver o assoalho; cheia, a carga passa da borda. */
-function gondola(k: Kit, body: number, load?: { color: number; seed: number }) {
+function gondola(k: Kit, cargo: CargoId, full: boolean) {
+  const { car: body, load, seed } = BULK[cargo]!;
   underframe(k);
   const dark = new THREE.Color(body).multiplyScalar(0.55);
   k.box('paint', dark, [0.5, 0.012, 0.2], [0, 0.15, 0]);
@@ -429,22 +452,138 @@ function gondola(k: Kit, body: number, load?: { color: number; seed: number }) {
   for (const x of row(6, -0.24, 0.24)) k.sides('paint', dark, [0.012, 0.14, 0.008], [x, 0.212, 0.113]);
   k.sides('paint', new THREE.Color(body).multiplyScalar(1.15), [0.512, 0.01, 0.02], [0, 0.287, 0.107]);
   for (const s of [-1, 1]) k.box('paint', new THREE.Color(body).multiplyScalar(1.15), [0.016, 0.01, 0.21], [s * 0.248, 0.287, 0]);
-  if (load) heap(k, load.color, [-0.242, 0.242], 0.1, 0.266, 0.075, load.seed);
+  if (!full) return;
+  heap(k, load, [-0.242, 0.242], 0.1, 0.266, 0.075, seed);
+  if (cargo === 'cane') caneStalks(k, -0.24, 0.24, 0.1, 0.272, 0.07);
 }
 
-function boxcar(k: Kit) {
+/** Vagão fechado: corpo, teto e faixa de cada carga. O de alimentos é frigorífico, com a máquina no teto. */
+const BOXCARS: Partial<Record<CargoId, { body: number; roof: number; band?: number }>> = {
+  goods: { body: 0x945234, roof: 0x5e534a },
+  food: { body: 0xeef0ee, roof: 0xb9c3c9, band: 0x3b86b0 },
+  coffee: { body: 0x3f6b4a, roof: 0x4a5248, band: 0xe6d3ac },
+  roast: { body: 0x5f3a28, roof: 0x3f3732, band: 0xe2bc52 },
+};
+
+function boxcar(k: Kit, cargo: CargoId) {
+  const { body, roof, band } = BOXCARS[cargo] ?? BOXCARS.goods!;
   underframe(k);
-  const body = 0x945234;
-  const dark = 0x733d25;
+  const shade = (n: number) => new THREE.Color(body).multiplyScalar(n);
   k.bar('paint', body, -0.254, 0.254, [[-0.111, 0.14], [-0.111, 0.344], [0.111, 0.344], [0.111, 0.14]]);
-  k.bar('paint', 0x5e534a, -0.26, 0.26, [[-0.12, 0.342], [-0.118, 0.352], [0, 0.382], [0.118, 0.352], [0.12, 0.342]]);
-  k.box('paint', 0x8a7b68, [0.5, 0.008, 0.03], [0, 0.387, 0]);
-  for (const x of [-0.245, -0.185, -0.125, 0.125, 0.185, 0.245]) k.sides('paint', dark, [0.01, 0.2, 0.007], [x, 0.242, 0.114]);
-  k.sides('paint', 0xa9633f, [0.15, 0.184, 0.008], [0, 0.236, 0.115]);
-  k.sides('paint', dark, [0.007, 0.184, 0.004], [0, 0.236, 0.1205]);
+  k.bar('paint', roof, -0.26, 0.26, [[-0.12, 0.342], [-0.118, 0.352], [0, 0.382], [0.118, 0.352], [0.12, 0.342]]);
+  for (const x of [-0.245, -0.185, -0.125, 0.125, 0.185, 0.245]) k.sides('paint', shade(0.76), [0.01, 0.2, 0.007], [x, 0.242, 0.114]);
+  if (band) k.sides('paint', band, [0.504, 0.024, 0.003], [0, 0.2, 0.1185]);
+  k.sides('paint', shade(band ? 0.92 : 1.15), [0.15, 0.184, 0.008], [0, 0.236, 0.115]);
+  k.sides('paint', shade(0.7), [0.007, 0.184, 0.004], [0, 0.236, 0.1205]);
   k.sides('metal', STEEL, [0.3, 0.008, 0.008], [0.04, 0.332, 0.119]);
+  if (cargo === 'food') {
+    k.box('paint', 0xd9dee1, [0.1, 0.03, 0.13], [-0.16, 0.386, 0]);
+    for (const z of [-0.032, 0.032]) k.cyl('metal', 0x59616b, 0.024, 0.024, 0.006, [-0.16, 0.403, z], 'y', 12);
+  } else k.box('paint', 0x8a7b68, [0.5, 0.008, 0.03], [0, 0.387, 0]);
   // escada na ponta
   for (const y of [0.18, 0.22, 0.26, 0.3]) k.sides('metal', STEEL, [0.034, 0.005, 0.005], [0.215, y, 0.121]);
+}
+
+/** Boi em pé, de lado para o rumo da viagem (`face` = para que lado olha). */
+function cow(k: Kit, x: number, y: number, z: number, face: number, n: number) {
+  const [coat, spot] = [[0xf4f0e8, 0x2b2826], [0x96603c, 0x7a4a2c], [0xeadfcf, 0xa3683f]][n % 3];
+  k.box('paint', coat, [0.042, 0.042, 0.092], [x, y + 0.062, z]);
+  k.box('paint', spot, [0.0435, 0.043, 0.032], [x, y + 0.062, z - face * 0.012]);
+  for (const dz of [-0.034, 0.034]) k.box('paint', coat, [0.034, 0.044, 0.011], [x, y + 0.022, z + dz]);
+  k.box('paint', spot, [0.026, 0.028, 0.03], [x, y + 0.092, z + face * 0.052]);
+}
+
+/** Vagão de gado: ripas com vãos, por onde se veem os bois. */
+function stockcar(k: Kit, full: boolean) {
+  underframe(k);
+  const slat = 0xa8703f;
+  const post = 0x7a4a2c;
+  k.box('paint', 0x6d5238, [0.505, 0.012, 0.212], [0, 0.15, 0]);
+  for (const y of [0.178, 0.216, 0.254, 0.292, 0.33]) {
+    k.sides('paint', slat, [0.506, 0.02, 0.008], [0, y, 0.108]);
+    for (const s of [-1, 1]) k.box('paint', slat, [0.008, 0.02, 0.216], [s * 0.25, y, 0]);
+  }
+  for (const x of row(7, -0.246, 0.246)) k.sides('paint', post, [0.014, 0.2, 0.008], [x, 0.244, 0.115]);
+  k.bar('paint', 0x5d6a5a, -0.262, 0.262, [[-0.122, 0.342], [-0.118, 0.352], [0, 0.38], [0.118, 0.352], [0.122, 0.342]]);
+  k.sides('metal', STEEL, [0.24, 0.007, 0.007], [0.03, 0.333, 0.12]);
+  if (full) for (let i = 0; i < 6; i++) cow(k, -0.2 + i * 0.08, 0.156, i % 2 ? 0.026 : -0.026, i % 2 ? 1 : -1, i);
+}
+
+/** Tanque deitado entre x0 e x1, com as cintas, o domo e o passadiço. */
+function tank(k: Kit, color: number, band: number, x0: number, x1: number, y: number, r: number) {
+  const len = x1 - x0;
+  const cx = (x0 + x1) / 2;
+  k.cyl('paint', color, r, r, len, [cx, y, 0], 'x', 18);
+  for (const [x, s] of [[x0, -1], [x1, 1]]) k.add('paint', new THREE.SphereGeometry(1, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2).rotateZ((-s * Math.PI) / 2).scale(r * 0.28, r, r).translate(x, y, 0), color);
+  k.cyl('paint', band, r * 1.012, r * 1.012, len * 0.16, [cx, y, 0], 'x', 18);
+  for (const s of [-1, 1]) k.cyl('metal', STEEL, r * 1.015, r * 1.015, 0.008, [cx + s * len * 0.34, y, 0], 'x', 18);
+  k.cyl('paint', color, r * 0.36, r * 0.36, r * 0.4, [cx, y + r, 0], 'y', 12);
+  k.cyl('metal', 0x59616b, r * 0.4, r * 0.36, 0.01, [cx, y + r * 1.22, 0], 'y', 12);
+  k.sides('metal', 0x59616b, [len * 0.86, 0.004, 0.022], [cx, y + r * 0.93, r * 0.52]);
+}
+
+/** Petróleo cru vai em tanque preto; combustível, em prateado com faixa vermelha. */
+const TANKS: Partial<Record<CargoId, [number, number]>> = { oil: [0x2b2a2e, 0xd9a63a], fuel: [0xd3d9dd, 0xc84336] };
+
+function tanker(k: Kit, cargo: CargoId) {
+  const [color, band] = TANKS[cargo] ?? TANKS.oil!;
+  underframe(k);
+  for (const x of [-0.16, 0.16]) k.box('paint', IRON, [0.05, 0.04, 0.16], [x, 0.158, 0]);
+  tank(k, color, band, -0.225, 0.225, 0.258, 0.096);
+  for (const y of [0.17, 0.205, 0.24]) k.sides('metal', STEEL, [0.034, 0.004, 0.004], [0, y, 0.108]);
+  k.sides('metal', STEEL, [0.5, 0.005, 0.005], [0, 0.168, 0.112]);
+}
+
+/** Silo de cimento: costados inclinados nas pontas, tremonhas embaixo e escotilhas no teto. */
+function siloCar(k: Kit) {
+  const body = 0xb9bdb9;
+  const dark = 0x8d9391;
+  underframe(k);
+  const p = (hw: number, y0: number, y1: number): Profile => shell(hw, y0, y1, 0.03);
+  k.loft('paint', body, [{ x: -0.252, p: p(0.108, 0.24, 0.366) }, { x: -0.17, p: p(0.11, 0.142, 0.37) }, { x: 0.17, p: p(0.11, 0.142, 0.37) }, { x: 0.252, p: p(0.108, 0.24, 0.366) }]);
+  for (const x of row(5, -0.16, 0.16)) k.sides('paint', dark, [0.01, 0.17, 0.006], [x, 0.248, 0.112]);
+  k.sides('paint', 0x3f7f86, [0.32, 0.03, 0.003], [0, 0.3, 0.1115]);
+  for (const x of [-0.085, 0.085]) k.loft('paint', dark, [{ x: x - 0.05, p: [[-0.03, 0.075], [-0.08, 0.146], [0.08, 0.146], [0.03, 0.075]] }, { x: x + 0.05, p: [[-0.03, 0.075], [-0.08, 0.146], [0.08, 0.146], [0.03, 0.075]] }]);
+  for (const x of row(4, -0.16, 0.16)) k.cyl('metal', 0x59616b, 0.026, 0.026, 0.012, [x, 0.374, 0], 'y', 12);
+  for (const s of [-1, 1]) k.box('metal', STEEL, [0.006, 0.1, 0.05], [s * 0.256, 0.19, 0.07]);
+}
+
+/** Toras empilhadas ao longo do veículo: fileiras de 5, 4 e 3, com as pontas claras. */
+function logLoad(k: Kit, x: number, y: number, len: number, r: number, rows: number[]) {
+  const bark = [0x7a5233, 0x8a5f3c, 0x6d4a30, 0x94683f];
+  rows.forEach((n, row) => {
+    for (let i = 0; i < n; i++) {
+      const at: V3 = [x + (hash2(row, i, 31) - 0.5) * 0.02, y + r + row * r * 1.74, (i - (n - 1) / 2) * r * 2.02];
+      const cut = len * (0.94 + hash2(i, row, 37) * 0.06);
+      k.cyl('paint', bark[(row * 3 + i) % bark.length], r, r * 0.92, cut, at, 'x', 8);
+      k.cyl('paint', 0xdcb581, r * 0.8, r * 0.74, cut + 0.004, at, 'x', 8);
+    }
+  });
+}
+
+/** Bobinas de aço em fila, deitadas de través. */
+function coils(k: Kit, xs: number[], y: number, r: number, wide: number) {
+  for (const x of xs) {
+    k.cyl('metal', 0xaab4be, r, r, wide, [x, y + r, 0], 'z', 18);
+    k.cyl('paint', 0x23272f, r * 0.4, r * 0.4, wide + 0.003, [x, y + r, 0], 'z', 10);
+    k.cyl('metal', 0x59626c, r * 1.02, r * 1.02, 0.007, [x, y + r, 0], 'z', 18);
+    for (const s of [-1, 1]) k.box('paint', 0x6d4a30, [0.016, r * 0.42, wide], [x + s * r * 0.82, y + r * 0.2, 0]);
+  }
+}
+
+/** Plataforma: estrado baixo e fueiros de aço segurando a pilha de toras; as bobinas vão em berços. */
+function flatcar(k: Kit, cargo: CargoId, loaded: boolean) {
+  underframe(k);
+  k.box('paint', 0x3f5a47, [0.516, 0.024, 0.224], [0, 0.152, 0]);
+  k.box('paint', 0x8c6d4a, [0.5, 0.008, 0.2], [0, 0.167, 0]);
+  for (const x of row(4, -0.21, 0.21)) {
+    k.box('paint', 0x5b4a38, [0.022, 0.012, 0.2], [x, 0.176, 0]);
+    k.sides('metal', 0x59626c, cargo === 'steel' ? [0.014, 0.05, 0.012] : [0.014, 0.17, 0.012], [x, cargo === 'steel' ? 0.18 : 0.24, 0.108]);
+  }
+  for (const s of [-1, 1]) k.box('paint', 0x3f5a47, [0.012, 0.05, 0.2], [s * 0.25, 0.186, 0]);
+  if (!loaded) return;
+  if (cargo === 'steel') coils(k, [-0.165, -0.055, 0.055, 0.165], 0.174, 0.052, 0.16);
+  else logLoad(k, 0, 0.18, 0.47, 0.0205, [5, 4, 5, 4]);
 }
 
 const roadAxles = (k: Kit, xs: number[], r: number, half: number) => {
@@ -472,7 +611,8 @@ function bus(k: Kit, body: number) {
   k.headlight(0.19, 0.03, 0.8);
 }
 
-function truck(k: Kit, cab: number, bed: number, open: boolean) {
+/** Chassi, cabine com capô e luzes; a carroceria vem de `truckBody`. */
+function truck(k: Kit, cab: number) {
   roadAxles(k, [-0.125, -0.06, 0.115], 0.034, 0.064);
   k.box('paint', IRON, [0.34, 0.02, 0.09], [0, 0.066, 0]);
   // cabine com capô
@@ -486,19 +626,69 @@ function truck(k: Kit, cab: number, bed: number, open: boolean) {
   windowRow(k, 'metal', [0.08], 0.15, 0.038, 0.038, 0.0665);
   k.box('metal', STEEL, [0.006, 0.034, 0.06], [0.182, 0.082, 0]);
   k.sides('light', HEAD, [0.008, 0.018, 0.018], [0.18, 0.084, 0.044]);
-  if (open) {
-    k.box('paint', new THREE.Color(bed).multiplyScalar(0.6), [0.21, 0.012, 0.142], [-0.068, 0.084, 0]);
-    k.sides('paint', bed, [0.214, 0.07, 0.008], [-0.068, 0.12, 0.071]);
-    for (const x of [-0.174, 0.036]) k.box('paint', bed, [0.008, 0.07, 0.15], [x, 0.12, 0]);
-    for (const x of row(4, -0.165, 0.028)) k.sides('paint', new THREE.Color(bed).multiplyScalar(0.7), [0.009, 0.07, 0.005], [x, 0.12, 0.0765]);
-    // lona clara cobrindo a carga
-    k.bar('paint', 0xd9cfb8, -0.17, 0.032, arch(0.068, 0.15, 0.19));
-  } else {
-    k.bar('paint', bed, -0.178, 0.04, shell(0.074, 0.078, 0.222, 0.01));
-    k.sides('paint', cab, [0.2, 0.014, 0.003], [-0.07, 0.15, 0.0745]);
-  }
   k.sides('light', TAIL, [0.004, 0.014, 0.018], [-0.18, 0.084, 0.05]);
   k.headlight(0.19, 0.03, 0.8);
+}
+
+/** Baú fechado, com a faixa na cor `trim`. */
+function truckBox(k: Kit, body: number, trim: number) {
+  k.bar('paint', body, -0.178, 0.04, shell(0.074, 0.078, 0.222, 0.01));
+  k.sides('paint', trim, [0.2, 0.014, 0.003], [-0.07, 0.15, 0.0745]);
+}
+
+/** Carroceria do caminhão da companhia conforme a carga; `full` só importa quando ela viaja à vista. */
+function truckBody(k: Kit, cargo: CargoId, full: boolean) {
+  const dim = (c: number, n: number) => new THREE.Color(c).multiplyScalar(n);
+  /** guarda da frente e estrado de quem é aberto */
+  const deck = (color: number) => {
+    k.box('paint', color, [0.21, 0.014, 0.13], [-0.068, 0.084, 0]);
+    k.box('paint', color, [0.012, 0.11, 0.13], [0.038, 0.135, 0]);
+  };
+  const bulk = BULK[cargo];
+  if (bulk) {
+    const tall = cargo === 'cane' ? 0.1 : 0.07;
+    k.box('paint', dim(bulk.bed, 0.6), [0.21, 0.012, 0.142], [-0.068, 0.084, 0]);
+    k.sides('paint', bulk.bed, [0.214, tall, 0.008], [-0.068, 0.085 + tall / 2, 0.071]);
+    for (const x of [-0.174, 0.036]) k.box('paint', bulk.bed, [0.008, tall, 0.15], [x, 0.085 + tall / 2, 0]);
+    for (const x of row(4, -0.165, 0.028)) k.sides('paint', dim(bulk.bed, 0.7), [0.009, tall, 0.005], [x, 0.085 + tall / 2, 0.0765]);
+    if (!full) return;
+    heap(k, bulk.load, [-0.17, 0.032], 0.066, 0.07 + tall, 0.05, bulk.seed);
+    if (cargo === 'cane') caneStalks(k, -0.172, 0.036, 0.066, 0.076 + tall, 0.05);
+  } else if (cargo === 'wood') {
+    deck(0x3f5a47);
+    for (const x of [-0.15, -0.07, 0.01]) k.sides('metal', 0x59626c, [0.01, 0.1, 0.008], [x, 0.138, 0.068]);
+    if (full) logLoad(k, -0.075, 0.091, 0.21, 0.0155, [4, 3, 4]);
+  } else if (cargo === 'steel') {
+    deck(0x4b5662);
+    if (full) coils(k, [-0.125, -0.025], 0.091, 0.044, 0.112);
+  } else if (cargo === 'cattle') {
+    k.box('paint', 0x6d5238, [0.214, 0.012, 0.142], [-0.068, 0.084, 0]);
+    for (const y of [0.108, 0.138, 0.168, 0.198]) {
+      k.sides('paint', 0xa8703f, [0.216, 0.014, 0.006], [-0.068, y, 0.071]);
+      for (const x of [-0.175, 0.038]) k.box('paint', 0xa8703f, [0.006, 0.014, 0.142], [x, y, 0]);
+    }
+    for (const x of row(4, -0.172, 0.036)) k.sides('paint', 0x7a4a2c, [0.01, 0.126, 0.007], [x, 0.148, 0.073]);
+    if (full) for (let i = 0; i < 3; i++) cow(k, -0.138 + i * 0.07, 0.09, i % 2 ? 0.012 : -0.012, i % 2 ? 1 : -1, i);
+  } else if (TANKS[cargo]) {
+    for (const x of [-0.14, 0.0]) k.box('paint', IRON, [0.03, 0.03, 0.11], [x, 0.088, 0]);
+    tank(k, ...TANKS[cargo]!, -0.158, 0.02, 0.154, 0.066);
+  } else if (cargo === 'cement') {
+    k.loft('paint', 0xb9bdb9, [{ x: -0.178, p: shell(0.07, 0.13, 0.214, 0.022) }, { x: -0.13, p: shell(0.072, 0.082, 0.218, 0.022) }, { x: -0.01, p: shell(0.072, 0.082, 0.218, 0.022) }, { x: 0.036, p: shell(0.07, 0.13, 0.214, 0.022) }]);
+    k.sides('paint', 0x3f7f86, [0.12, 0.02, 0.003], [-0.07, 0.17, 0.0725]);
+    for (const x of [-0.13, -0.07, -0.01]) k.cyl('metal', 0x59616b, 0.018, 0.018, 0.01, [x, 0.221, 0], 'y', 10);
+  } else if (cargo === 'food') {
+    truckBox(k, 0xf1f2ef, 0x3b86b0);
+    k.box('paint', 0xc3cad0, [0.03, 0.04, 0.1], [0.052, 0.205, 0]);
+  } else if (cargo === 'roast') truckBox(k, 0x5f3a28, 0xe2bc52);
+  else {
+    // caçamba com lona cobrindo a carga: mercadorias e café
+    const bed = cargo === 'coffee' ? 0x3f6b4a : 0x2f5a94;
+    k.box('paint', dim(bed, 0.6), [0.21, 0.012, 0.142], [-0.068, 0.084, 0]);
+    k.sides('paint', bed, [0.214, 0.07, 0.008], [-0.068, 0.12, 0.071]);
+    for (const x of [-0.174, 0.036]) k.box('paint', bed, [0.008, 0.07, 0.15], [x, 0.12, 0]);
+    for (const x of row(4, -0.165, 0.028)) k.sides('paint', dim(bed, 0.7), [0.009, 0.07, 0.005], [x, 0.12, 0.0765]);
+    k.bar('paint', cargo === 'coffee' ? 0xc2a878 : 0xd9cfb8, -0.17, 0.032, arch(0.068, 0.15, 0.19));
+  }
 }
 
 const CAR_PAINT = [0xc94238, 0x3574c4, 0xf0c240, 0xededeb, 0x389c58, 0x8f5bb5];
@@ -549,8 +739,29 @@ function townCar(k: Kit, n: number) {
   k.headlight(0.115, 0.028, 0.6);
 }
 
+function wagon(k: Kit, cargo: CargoId, full: boolean) {
+  if (cargo === 'pax') coach(k, 0x8f3a32, 0xe9d6a8);
+  else if (cargo === 'mail') mailCar(k);
+  else if (BULK[cargo]) gondola(k, cargo, full);
+  else if (cargo === 'wood' || cargo === 'steel') flatcar(k, cargo, full);
+  else if (cargo === 'cattle') stockcar(k, full);
+  else if (TANKS[cargo]) tanker(k, cargo);
+  else if (cargo === 'cement') siloCar(k);
+  else boxcar(k, cargo);
+}
+
 function make(kind: string): VehicleModel {
   const k = new Kit();
+  // `wagon_<carga>` e `truck_<carga>`, com `_e` no fim quando a carga à vista ainda não subiu
+  const [type, cargo, empty] = kind.split('_') as [string, CargoId, string?];
+  if (cargo && (type === 'wagon' || type === 'truck')) {
+    if (type === 'wagon') wagon(k, cargo, !empty);
+    else {
+      truck(k, 0xf5b93c);
+      truckBody(k, cargo, !empty);
+    }
+    return k.build();
+  }
   switch (kind) {
     case 'steam':
       steam(k, false);
@@ -567,27 +778,6 @@ function make(kind: string): VehicleModel {
     case 'railcar':
       coach(k, 0x2f8260, 0xf4eee2, true);
       break;
-    case 'wagon_pass':
-      coach(k, 0x8f3a32, 0xe9d6a8);
-      break;
-    case 'wagon_mail':
-      mailCar(k);
-      break;
-    case 'wagon_coal':
-      gondola(k, 0x7a614c, { color: 0x232122, seed: 11 });
-      break;
-    case 'wagon_coal_e':
-      gondola(k, 0x7a614c);
-      break;
-    case 'wagon_grain':
-      gondola(k, 0xcfa845, { color: 0xf0d470, seed: 23 });
-      break;
-    case 'wagon_grain_e':
-      gondola(k, 0xcfa845);
-      break;
-    case 'wagon_goods':
-      boxcar(k);
-      break;
     case 'bus':
       bus(k, 0x4f9a78);
       break;
@@ -595,10 +785,8 @@ function make(kind: string): VehicleModel {
       bus(k, 0xf5b93c);
       break;
     case 'truck':
-      truck(k, 0x3b6ea8, 0xe4ded0, false);
-      break;
-    case 'truck_co':
-      truck(k, 0xf5b93c, 0x2f5a94, true);
+      truck(k, 0x3b6ea8);
+      truckBox(k, 0xe4ded0, 0x3b6ea8);
       break;
     default:
       townCar(k, Number(kind.split('_')[1]) || 0);

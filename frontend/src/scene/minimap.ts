@@ -1,6 +1,7 @@
 import { hash2 } from '@engine/core/rng';
 import { rgb, shade } from '@engine/core/color';
-import { INDUSTRY_TILE_KEYS, Obj, Terrain } from '@engine/world/types';
+import { INDUSTRY } from '@engine/world/industry';
+import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { hexColor } from '../format';
 import type { TileBounds } from './dispose';
@@ -17,10 +18,7 @@ function groundColor(w: World, x: number, y: number): number {
   const i = w.idx(x, y);
   const o = w.obj[i];
   if (o === Obj.House) return hash2(x, y, 3) < 0.5 ? 0xc65f45 : 0xe0c09a;
-  if (o === Obj.Industry) {
-    const k = INDUSTRY_TILE_KEYS[w.objData[i]] ?? '';
-    return k.startsWith('coal') ? 0x38332f : k.startsWith('power') ? 0xf0cf5c : k.startsWith('farm') ? 0xb98448 : 0xb9584a;
-  }
+  if (o === Obj.Industry) return INDUSTRY[w.industries[w.industryAt[i]]?.kind ?? 'factory'].map;
   switch (w.terrain[i]) {
     case Terrain.Water:
       return 0x24618a;

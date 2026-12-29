@@ -84,6 +84,11 @@ export class RoadVehicle {
     this.build();
   }
 
+  /** Modelo a desenhar agora (caminhão aberto muda conforme a carga). */
+  get look(): VehicleKind {
+    return this.kind;
+  }
+
   protected build() {
     if (opposite(this.from) === this.to) {
       this.turn = 0;

@@ -4,16 +4,40 @@ import type { Rng } from '../core/rng';
 import { EDGE_DX, EDGE_DY, Obj, opposite } from '../world/types';
 import type { World } from '../world/World';
 import { nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
+import { OPEN_CARGO, type VehicleKind } from './vehicleKinds';
 import { roadNeighbor, RoadVehicle, type RoadTraffic } from './RoadVehicle';
 
 /** Tipo de veículo rodoviário: ônibus (passageiros) ou caminhão de uma carga. */
-export type RoadCargo = 'bus' | 'coal' | 'grain' | 'goods';
+export type RoadCargo = 'bus' | Exclude<CargoId, 'pax' | 'mail'>;
 
-export const ROAD_VEHICLE_SPEC: Record<RoadCargo, { speed: number; label: string; cargo: CargoId; capacity: number; stop: 'bus' | 'truck'; reliability: number }> = {
+interface RoadSpec {
+  speed: number;
+  label: string;
+  cargo: CargoId;
+  capacity: number;
+  stop: 'bus' | 'truck';
+  reliability: number;
+}
+
+const truck = (cargo: CargoId, what: string, capacity = 20): RoadSpec => ({ speed: 0.95, label: `Caminhão de ${what}`, cargo, capacity, stop: 'truck', reliability: 86 });
+
+export const ROAD_VEHICLE_SPEC: Record<RoadCargo, RoadSpec> = {
   bus: { speed: 1.15, label: 'Ônibus', cargo: 'pax', capacity: 31, stop: 'bus', reliability: 88 },
-  coal: { speed: 0.95, label: 'Caminhão de carvão', cargo: 'coal', capacity: 20, stop: 'truck', reliability: 86 },
-  grain: { speed: 0.95, label: 'Caminhão de grãos', cargo: 'grain', capacity: 20, stop: 'truck', reliability: 86 },
-  goods: { speed: 0.95, label: 'Caminhão de mercadorias', cargo: 'goods', capacity: 15, stop: 'truck', reliability: 86 },
+  coal: truck('coal', 'carvão'),
+  iron: truck('iron', 'minério'),
+  stone: truck('stone', 'pedra'),
+  oil: truck('oil', 'petróleo'),
+  grain: truck('grain', 'grãos'),
+  cattle: truck('cattle', 'gado', 16),
+  wood: truck('wood', 'madeira'),
+  cane: truck('cane', 'cana'),
+  coffee: truck('coffee', 'café'),
+  steel: truck('steel', 'aço', 18),
+  goods: truck('goods', 'mercadorias', 15),
+  food: truck('food', 'alimentos', 15),
+  fuel: truck('fuel', 'combustível', 18),
+  cement: truck('cement', 'cimento', 18),
+  roast: truck('roast', 'café torrado', 16),
 };
 
 // manutenção (como os trens, um pouco mais frágeis)
@@ -196,13 +220,18 @@ export class CompanyVehicle extends RoadVehicle {
     maxReliability = ROAD_VEHICLE_SPEC[type].reliability,
     day = 0,
   ) {
-    super(id, type === 'bus' ? 'bus_co' : 'truck_co', x, y, dir, dir, ROAD_VEHICLE_SPEC[type].speed);
+    super(id, type === 'bus' ? 'bus_co' : `truck_${type}`, x, y, dir, dir, ROAD_VEHICLE_SPEC[type].speed);
     this.t = 0.5;
     const spec = ROAD_VEHICLE_SPEC[type];
     this.hold = makeHold(spec.cargo, spec.capacity);
     this.maxReliability = maxReliability;
     this.reliability = maxReliability;
     this.lastService = day;
+  }
+
+  get look(): VehicleKind {
+    const { cargo, amount } = this.hold;
+    return this.type !== 'bus' && OPEN_CARGO.has(cargo) && amount < 1 ? `truck_${this.type}_e` : this.kind;
   }
 
   get stopKind() {

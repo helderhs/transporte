@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { fbm, makeNoise2D } from '@engine/core/noise';
+import { INDUSTRY, INDUSTRY_KINDS, type IndustryKind } from '@engine/world/industry';
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
@@ -105,7 +106,7 @@ const C_CROPS = [
   new THREE.Color(0xa09a4e),
 ];
 /** Pátio em volta das indústrias: mina, fazenda e as demais. */
-const C_YARDS = [new THREE.Color(0x7d7062), new THREE.Color(0xa8946c), new THREE.Color(0x9f998a)];
+const C_YARD = Object.fromEntries(INDUSTRY_KINDS.map((k) => [k, new THREE.Color(INDUSTRY[k].yard)])) as Record<IndustryKind, THREE.Color>;
 
 export interface TerrainResult {
   group: THREE.Group;
@@ -258,7 +259,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         let fDirt = 0;
         let fPaved = 0;
         let fYard = 0;
-        let yard = C_YARDS[0];
+        let yard = C_YARD.coal;
         let fRough = 0;
         let cropIdx = 0;
         let cWgt = 0;
@@ -275,7 +276,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
             const t = w.terrain[i];
             if (w.obj[i] === Obj.Industry) {
               const kind = w.industries[w.industryAt[i]]?.kind;
-              yard = C_YARDS[kind === 'coal' ? 0 : kind === 'farm' ? 1 : 2];
+              if (kind) yard = C_YARD[kind];
               fYard += k;
             } else if (t === Terrain.Field) {
               fField += k;

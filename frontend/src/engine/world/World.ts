@@ -1,4 +1,5 @@
 import { COMPANY_COLORS, type Company } from './company';
+import type { Industry } from './industry';
 import {
   EDGE_DX,
   EDGE_DY,
@@ -7,7 +8,6 @@ import {
   Terrain,
   type Bridge,
   type Depot,
-  type Industry,
   type RailDepot,
   type Station,
   type Town,
