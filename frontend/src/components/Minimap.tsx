@@ -1,12 +1,19 @@
-import { Compass, Minus, Plus } from 'lucide-react';
+import { Compass, Globe, Minus, Moon, Orbit, Plus, Sun, Sunset, Tag, Video } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { MINIMAP_PX } from '../scene/minimap';
 import type { Scene3D } from '../scene/Scene3D';
+import type { GameUIState, LightingMode } from '../types';
 
 const SIZE = 216;
 /** ampliação em relação ao mapa inteiro; a partir da segunda o minimapa acompanha a câmera */
 const ZOOMS = [1, 2.4, 5];
 const FRAME_MS = 50;
+
+const LIGHTS: Record<LightingMode, { label: string; next: LightingMode; icon: JSX.Element }> = {
+  day: { label: 'dia', next: 'golden', icon: <Sun size={17} /> },
+  golden: { label: 'entardecer', next: 'night', icon: <Sunset size={17} /> },
+  night: { label: 'noite', next: 'day', icon: <Moon size={17} /> },
+};
 
 interface Projection {
   cx: number;
@@ -16,11 +23,13 @@ interface Projection {
 }
 
 /** Minimapa que gira com a câmera (o "para cima" daqui é o "para a frente" da tela). Clicar ou arrastar leva a câmera. */
-export function Minimap({ getScene }: { getScene: () => Scene3D | null }) {
+export function Minimap({ getScene, ui, scale: uiScale }: { getScene: () => Scene3D | null; ui: GameUIState; scale: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const proj = useRef<Projection | null>(null);
   const [zoom, setZoom] = useState(0);
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2) * uiScale;
+  const light = LIGHTS[ui.light];
+  const following = !!ui.followKey;
 
   useEffect(() => {
     let raf = 0;
@@ -88,13 +97,13 @@ export function Minimap({ getScene }: { getScene: () => Scene3D | null }) {
       if (zoom) {
         for (const s of v.stations) {
           const [px, py] = at(s.x, s.y);
-          ctx.fillStyle = s.rail ? '#6cb2ff' : '#f5c04e';
+          ctx.fillStyle = s.rail ? '#6cb2ff' : '#f0a43a';
           ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
           ctx.strokeRect(px - 2.5, py - 2.5, 5, 5);
         }
       }
       ctx.textAlign = 'center';
-      ctx.font = '600 9.5px Inter, "Segoe UI", system-ui, sans-serif';
+      ctx.font = '600 11.5px Barlow, "Segoe UI", system-ui, sans-serif';
       ctx.lineJoin = 'round';
       // cidades maiores primeiro; nome que encostaria em outro (ou nos botões) fica de fora
       const taken: [number, number, number][] = [];
@@ -140,12 +149,27 @@ export function Minimap({ getScene }: { getScene: () => Scene3D | null }) {
   };
 
   return (
-    <div className="minimap glass">
+    <div className="minimap panel">
+      <div className="map-tools">
+        <button onClick={() => getScene()?.faceNorth()} data-tip="Vista padrão" aria-label="Voltar à vista padrão"><Compass size={17} /></button>
+        <button onClick={() => getScene()?.focusOverview()} data-tip="Ver o mapa todo" aria-label="Ver o mapa todo"><Globe size={17} /></button>
+        <button
+          className={following ? 'active' : ''}
+          onClick={() => (following ? getScene()?.follow(null) : getScene()?.focusNextTrain())}
+          data-tip={following ? 'Parar de seguir' : 'Seguir um trem'}
+          aria-label={following ? 'Parar de seguir' : 'Seguir um trem'}
+        >
+          <Video size={17} />
+        </button>
+        <button className={ui.orbit ? 'active' : ''} onClick={() => getScene()?.toggleAutoOrbit()} data-tip="Girar devagar" aria-label="Girar a câmera devagar"><Orbit size={17} /></button>
+        <button className={ui.labels ? 'active' : ''} onClick={() => getScene()?.toggleLabels()} data-tip="Nomes no mapa" aria-label="Nomes no mapa"><Tag size={17} /></button>
+        <button onClick={() => getScene()?.setLighting(light.next)} data-tip={`Luz: ${light.label}`} aria-label={`Luz: ${light.label}. Trocar`}>{light.icon}</button>
+      </div>
       <canvas
         ref={ref}
-        width={SIZE * dpr}
-        height={SIZE * dpr}
-        style={{ width: SIZE, height: SIZE }}
+        width={Math.round(SIZE * dpr)}
+        height={Math.round(SIZE * dpr)}
+        style={{ width: `${SIZE / 16}rem`, height: `${SIZE / 16}rem` }}
         title="Clique para ir até o ponto"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -157,14 +181,11 @@ export function Minimap({ getScene }: { getScene: () => Scene3D | null }) {
         }}
       />
       <div className="minimap-btns">
-        <button onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))} disabled={zoom === ZOOMS.length - 1} title="Aproximar minimapa">
-          <Plus size={13} />
+        <button onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))} disabled={zoom === ZOOMS.length - 1} title="Aproximar o minimapa">
+          <Plus size={15} />
         </button>
-        <button onClick={() => setZoom((z) => Math.max(0, z - 1))} disabled={zoom === 0} title="Afastar minimapa">
-          <Minus size={13} />
-        </button>
-        <button onClick={() => getScene()?.faceNorth()} title="Voltar à vista padrão">
-          <Compass size={13} />
+        <button onClick={() => setZoom((z) => Math.max(0, z - 1))} disabled={zoom === 0} title="Afastar o minimapa">
+          <Minus size={15} />
         </button>
       </div>
     </div>

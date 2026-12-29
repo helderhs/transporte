@@ -8,6 +8,8 @@ export const HALF_H = TILE_H / 2;
 export const RES = 2;
 
 export const MAP_SIZE = 128;
+/** Lado do mapa do jogo 3D, em tiles. */
+export const MAP_SIZE_3D = 416;
 export const CHUNK = 16;
 
 /** Coordenada de tile (pode ser fracionária) -> coordenada de mundo em pixels. */

@@ -1,6 +1,7 @@
 import type { Rng } from '../core/rng';
 import { type CargoId, type Hold } from '../economy/cargo';
 import type { Economy } from '../economy/Economy';
+import { curveAt, segCurve, type TrackCurve } from '../rail/curve';
 import { depotChain, goalTest, isHiddenLayer, isInwardDepotSeg, nextSegs, segPoint, trackZ, type Goal } from '../rail/graph';
 import { findRoute, routeLength, sameSeg } from '../rail/route';
 import { bit, LAYER_DEPOT, LAYER_GROUND, type Seg } from '../rail/track';
@@ -16,6 +17,8 @@ export type { TrainKind } from './catalog';
 
 export const CAR_LEN = 0.5;
 export const CAR_SPACING = 0.54;
+/** distância do centro do veículo até cada truque (par de rodas) */
+const BOGIE = 0.17;
 const DECEL = 1.4;
 const LOOKAHEAD = 4.5;
 /** 1 tile/s ≈ 40 km/h na interface */
@@ -60,6 +63,8 @@ export interface CarPose {
   /** altura do trilho em níveis */
   z: number;
   dir: number;
+  /** rumo exato do veículo (radianos, no plano do mapa) */
+  yaw: number;
   layer: number;
   hidden: boolean;
 }
@@ -455,19 +460,26 @@ export class Train {
     return this.head - i * CAR_SPACING - CAR_LEN / 2;
   }
 
+  /** Para desenhar: cada veículo se apoia nos dois truques, em cima da curva dos trilhos (rail/curve.ts). */
   poses(w: World): CarPose[] {
     const out: CarPose[] = [];
+    const curves = new Map<Seg, TrackCurve>();
+    const onRail = (d: number) => {
+      const { s, t } = this.locate(d);
+      let c = curves.get(s);
+      if (!c) curves.set(s, (c = segCurve(w, s)));
+      return curveAt(c, t);
+    };
     for (let i = 0; i < this.consist.length; i++) {
       const car = this.consist[i];
-      const df = this.head - i * CAR_SPACING;
-      const db = df - CAR_LEN;
-      const pf = this.pointAt(df);
-      const pb = this.pointAt(db);
-      const c = this.sampleAt(w, df - CAR_LEN / 2);
-      const ang = Math.atan2(pf[1] - pb[1], pf[0] - pb[0]);
-      let dir = ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8;
-      if (car.flip) dir = (dir + 4) % 8;
-      out.push({ kind: carSprite(car), x: c.x, y: c.y, z: c.z, dir, layer: c.layer, hidden: isHiddenLayer(c.layer) });
+      const mid = this.carCenter(i);
+      const pf = onRail(mid + BOGIE);
+      const pb = onRail(mid - BOGIE);
+      const c = this.sampleAt(w, mid);
+      let yaw = Math.atan2(pf.y - pb.y, pf.x - pb.x);
+      if (car.flip) yaw += Math.PI;
+      const dir = ((Math.round(yaw / (Math.PI / 4)) % 8) + 8) % 8;
+      out.push({ kind: carSprite(car), x: (pf.x + pb.x) / 2, y: (pf.y + pb.y) / 2, z: c.z, dir, yaw, layer: c.layer, hidden: isHiddenLayer(c.layer) });
     }
     return out;
   }

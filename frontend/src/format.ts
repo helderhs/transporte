@@ -6,3 +6,11 @@ export const fmtMoney = (v: number) => money.format(v);
 export const fmtDate = (day: number) => date.format(new Date(1950, 0, 1 + day)).replace(/\./g, '');
 export const fmtInt = (v: number) => v.toLocaleString('pt-BR');
 export const fmtDays = (d?: number) => (d === undefined ? '—' : `${d.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} d`);
+
+/** Cor da avaliação da prefeitura (−1000 a 1000). */
+export function ratingColor(r: number) {
+  if (r < -200) return '#ff8a75';
+  if (r < 0) return '#ffa96b';
+  if (r < 200) return '#ffd061';
+  return '#8fe3a4';
+}

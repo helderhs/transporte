@@ -1,325 +1,279 @@
-import {
-  Building2,
-  BusFront,
-  ChevronDown,
-  Eye,
-  Factory,
-  Hammer,
-  ListOrdered,
-  Megaphone,
-  Package,
-  Pause,
-  Play,
-  TrainFront,
-  Truck,
-  Warehouse,
-  X,
-} from 'lucide-react';
-import { presetCost, TRAIN_PRESETS, type TrainKind } from '@engine/sim/catalog';
-import type { RoadCargo } from '@engine/sim/CompanyVehicle';
+import { Building2, BusFront, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, TrainFront } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { CARGO } from '@engine/economy/cargo';
+import { CAR_SPECS, presetCost, TRAIN_PRESETS, type TrainKind } from '@engine/sim/catalog';
+import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
+import { KMH_PER_TILE } from '@engine/sim/Train';
 import { COST } from '@engine/world/construction';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
-import { fmtInt, fmtMoney } from '../format';
-import type { GameUIState } from '../types';
+import { fmtInt, fmtMoney, ratingColor } from '../format';
+import type { CarView, GameUIState, PlaceKind, PlaceRef } from '../types';
+import { ConsistStrip } from './ConsistStrip';
+import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
+import { Section, Window } from './Window';
 
-const PRESET_LIST: TrainKind[] = ['passenger', 'mail', 'coal', 'grain', 'goods'];
+/** Ficha de cada composição pronta (o catálogo não muda durante o jogo). */
+const TRAINS = (Object.keys(TRAIN_PRESETS) as TrainKind[]).map((kind) => {
+  const { label, cars } = TRAIN_PRESETS[kind];
+  const cargo = cars.find(([, c]) => c)?.[1] ?? 'pax';
+  const units = cars.reduce((n, [id, c]) => n + (c ? (CAR_SPECS[id].capacity[c] ?? 0) : 0), 0);
+  return {
+    kind,
+    label,
+    engine: CAR_SPECS[cars[0][0]].name,
+    load: `${units} ${CARGO[cargo].unit}`,
+    kmh: Math.round(Math.min(...cars.map(([id]) => CAR_SPECS[id].speed)) * KMH_PER_TILE),
+    cost: presetCost(kind),
+    view: cars.map(([spec, c]): CarView => ({ spec, cargo: c, fill: 0.8 })),
+  };
+});
 
-const ROAD_CARGOS: { id: RoadCargo; label: string; cost: number }[] = [
-  { id: 'bus', label: 'Ônibus (Passageiros)', cost: COST.bus },
-  { id: 'coal', label: 'Caminhão · Carvão', cost: COST.truck },
-  { id: 'grain', label: 'Caminhão · Grãos', cost: COST.truck },
-  { id: 'goods', label: 'Caminhão · Mercadorias', cost: COST.truck },
-];
+const ROAD_VEHICLES = (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id) => {
+  const s = ROAD_VEHICLE_SPEC[id];
+  return {
+    id,
+    label: s.label,
+    load: `${s.capacity} ${CARGO[s.cargo].unit}`,
+    kmh: Math.round(s.speed * KMH_PER_TILE),
+    cost: id === 'bus' ? COST.bus : COST.truck,
+    view: [{ spec: id === 'bus' ? 'bus' : 'truck', cargo: s.cargo, fill: 0.8 }] as CarView[],
+  };
+});
 
 export interface SidePanelsProps {
   ui: GameUIState;
-  onToggleVehicles: () => void;
   onToggleStop: (key: string) => void;
   onSelect: (key: string) => void;
-  onFollow: (key: string | null) => void;
-  onClosePanel: () => void;
+  onVisit: (kind: PlaceKind, id: number) => void;
+  onClose: () => void;
   onBuyTrain: (depotId: number, kind: TrainKind) => void;
   onBuyRoad: (depotId: number, cargo: RoadCargo) => void;
   onAdCampaign: (townId: number) => void;
   onFundBuildings: (townId: number) => void;
 }
 
-function ratingColor(r: number) {
-  if (r < -200) return '#ff6b6b';
-  if (r < 0) return '#ff9d5c';
-  if (r < 200) return '#f5d26a';
-  if (r < 600) return '#9be8b4';
-  return '#5dff9a';
+function BuyCard(p: { view: CarView[]; name: string; spec: string; cost: number; money: number; onBuy: () => void }) {
+  const short = p.cost - p.money;
+  return (
+    <button className="buy" disabled={short > 0} onClick={p.onBuy} title={short > 0 ? `Faltam ${fmtMoney(short)}` : undefined}>
+      <ConsistStrip cars={p.view} />
+      <span className="buy-name">
+        <b>{p.name}</b>
+        <b>{fmtMoney(p.cost)}</b>
+      </span>
+      <span className="buy-spec">{p.spec}</span>
+    </button>
+  );
 }
 
-export function SidePanels(p: SidePanelsProps) {
-  const { ui } = p;
-  const totalProfit = ui.vehicles.reduce((s, v) => s + v.profit, 0);
-
-  return (
-    <>
-      {/* Painel direito: Frota de Veículos */}
-      <div className={`vehicles-panel glass ${ui.vehiclesOpen ? '' : 'closed'}`}>
-        <button className="vp-head" onClick={p.onToggleVehicles}>
-          <TrainFront size={15} />
-          <span>Frota</span>
-          <span className="pill-badge">{ui.vehicles.length}</span>
-          {totalProfit > 0 && <span className="vp-profit">{fmtMoney(totalProfit)}</span>}
-          <ChevronDown size={15} className="vp-chev" />
-        </button>
-        {ui.vehiclesOpen && (
-          <div className="vp-list">
-            {ui.vehicles.length === 0 && (
-              <div className="vp-empty">Construa um depósito (6) ou garagem (9) para comprar veículos.</div>
-            )}
-            {ui.vehicles.map((v) => {
-              const Icon = v.type === 'train' ? TrainFront : v.type === 'bus' ? BusFront : Truck;
-              const pct = v.capacity ? Math.min(100, (v.load / v.capacity) * 100) : 0;
-              return (
-                <div key={v.key} className={`vp-row ${ui.vehicle?.row.key === v.key ? 'selected' : ''}`} onClick={() => p.onSelect(v.key)}>
-                  <div className={`vp-ico t-${v.type}`}>
-                    <Icon size={14} />
-                  </div>
-                  <div className="vp-main">
-                    <div className="vp-name">
-                      {v.name} <span className="muted">{v.speedKmh} km/h</span>
-                    </div>
-                    <div className={`vp-sub tone-${v.tone}`}>
-                      <span className="tone-dot" />
-                      {v.status}
-                    </div>
-                    <div className="vp-bar-row">
-                      <span className="vp-bar">
-                        <span style={{ width: `${pct}%`, background: v.cargoColor }} />
-                      </span>
-                      <span className="vp-cargo">
-                        {v.cargoName} {v.load}/{v.capacity}
-                      </span>
-                    </div>
-                    <div className="vp-foot">
-                      <span className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</span>
-                      <div className="vp-acts" onClick={(e) => e.stopPropagation()}>
-                        <button onClick={() => p.onToggleStop(v.key)} title={v.stopped ? 'Partir' : 'Parar'}>
-                          {v.stopped ? <Play size={13} /> : <Pause size={13} />}
-                        </button>
-                        <button
-                          className={ui.followKey === v.key ? 'on' : ''}
-                          onClick={() => p.onFollow(ui.followKey === v.key ? null : v.key)}
-                          title="Seguir com a câmera"
-                        >
-                          <Eye size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+const Facts = ({ rows }: { rows: [string, ReactNode][] }) => (
+  <dl className="facts">
+    {rows.map(([k, v]) => (
+      <div key={k}>
+        <dt>{k}</dt>
+        <dd>{v}</dd>
       </div>
+    ))}
+  </dl>
+);
 
-      {/* Painel contextual esquerdo: Estação */}
-      {ui.station && (
-        <div className="ctx-panel glass">
-          <div className="ctx-head">
-            <div className={`ctx-badge st-${ui.station.kind}`}>
-              {ui.station.kind === 'rail' ? <Warehouse size={16} /> : ui.station.kind === 'bus' ? <BusFront size={16} /> : <Package size={16} />}
-            </div>
-            <div className="ctx-titles">
-              <div className="ctx-title">{ui.station.name}</div>
-              <div className="ctx-sub">Captação: {ui.station.radius} tiles · {ui.station.pop.toLocaleString('pt-BR')} hab.</div>
-            </div>
-            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
-          </div>
-          <div className="ctx-sec">Carga esperando</div>
-          {ui.station.cargo.length === 0 && <div className="vp-empty">Nenhuma carga produzida na área.</div>}
-          <div className="st-cargos">
-            {ui.station.cargo.map((c) => (
-              <div key={c.id} className="st-cargo-row">
-                <span className="cargo-dot" style={{ background: c.color }} />
-                <span className="cargo-label">{c.name}</span>
-                <span className="cargo-val">{c.enabled ? `${c.waiting} ${c.unit}` : 'aguardando'}</span>
-                {c.enabled && <span className="cargo-rate">{c.rating}%</span>}
-              </div>
-            ))}
-          </div>
-          <div className="ctx-sec">Aceita</div>
-          <div className="ctx-body">{ui.station.accepts.length ? ui.station.accepts.join(', ') : 'Nada'}</div>
-          {ui.station.industries.length > 0 && (
-            <>
-              <div className="ctx-sec">Indústrias próximas</div>
-              <div className="ctx-body muted">{ui.station.industries.join(', ')}</div>
-            </>
-          )}
-        </div>
-      )}
+const Meter = ({ pct, color, label }: { pct: number; color: string; label: ReactNode }) => (
+  <div className="meter">
+    <span><i style={{ width: `${pct}%`, background: color }} /></span>
+    <b>{label}</b>
+  </div>
+);
 
-      {/* Painel contextual esquerdo: Indústria */}
-      {ui.industry && (
-        <div className="ctx-panel glass">
-          <div className="ctx-head">
-            <div className={`ctx-badge ind-${ui.industry.kind}`}>
-              <Factory size={16} />
-            </div>
-            <div className="ctx-titles">
-              <div className="ctx-title">{ui.industry.name}</div>
-              <div className="ctx-sub">
-                {ui.industry.produces ? `Produz ${ui.industry.produces.toLowerCase()}` : `Consome ${ui.industry.accepts.join(', ').toLowerCase()}`}
-              </div>
-            </div>
-            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
-          </div>
-          {ui.industry.produces && (
-            <>
-              <div className="ctx-sec">Transportado no mês passado</div>
-              <div className="rate-row">
-                <span className="rate-bar">
-                  <span style={{ width: `${ui.industry.transportedPct}%`, background: ui.industry.producesColor }} />
-                </span>
-                <b>{ui.industry.transportedPct}%</b>
-              </div>
-            </>
-          )}
-          <div className="town-grid">
-            {ui.industry.produces && <div><span>Produção mensal</span><b>{fmtInt(ui.industry.lastProduced)}</b></div>}
-            {ui.industry.accepts.length > 0 && <div><span>Aceita</span><b>{ui.industry.accepts.join(', ')}</b></div>}
-            {ui.industry.accepts.length > 0 && <div><span>Recebido até hoje</span><b>{fmtInt(ui.industry.delivered)}</b></div>}
-            {ui.industry.produces && ui.industry.accepts.length > 0 && <div><span>Estoque a processar</span><b>{fmtInt(ui.industry.stock)}</b></div>}
-          </div>
-          <div className="ctx-sec">Estações que atendem</div>
-          <div className={`ctx-body ${ui.industry.stations.length ? '' : 'muted'}`}>
-            {ui.industry.stations.length ? ui.industry.stations.join(', ') : 'Nenhuma. Construa uma estação a até 4 tiles daqui.'}
-          </div>
-        </div>
-      )}
-
-      {/* Painel contextual esquerdo: Cidade */}
-      {ui.town && (
-        <div className="ctx-panel glass">
-          <div className="ctx-head">
-            <div className="ctx-badge town">
-              <Building2 size={16} />
-            </div>
-            <div className="ctx-titles">
-              <div className="ctx-title">{ui.town.name}</div>
-              <div className="ctx-sub">{ui.town.population.toLocaleString('pt-BR')} hab. · {ui.town.houses} edifícios</div>
-            </div>
-            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
-          </div>
-          <div className="ctx-sec">Avaliação da prefeitura</div>
-          <div className="rate-row">
-            <span className="rate-bar">
-              <span style={{ width: `${((ui.town.rating + 1000) / 2000) * 100}%`, background: ratingColor(ui.town.rating) }} />
-            </span>
-            <b style={{ color: ratingColor(ui.town.rating) }}>{ui.town.ratingLabel}</b>
-          </div>
-          <div className="town-grid">
-            <div><span>Ritmo</span><b>~{ui.town.growEvery} d/obra{ui.town.funded > 0 ? ` (${ui.town.funded} d)` : ''}</b></div>
-            <div><span>Estações atendidas</span><b>{ui.town.served}</b></div>
-            <div><span>Obras feitas</span><b>{ui.town.built}</b></div>
-          </div>
-          <div className="ctx-sec">Ações</div>
-          <div className="buy-stack">
-            <button className="buy-card" disabled={ui.money < AD_CAMPAIGN_COST} onClick={() => p.onAdCampaign(ui.town!.id)}>
-              <Megaphone size={14} />
-              <span>Campanha publicitária</span>
-              <b>{fmtMoney(AD_CAMPAIGN_COST)}</b>
-            </button>
-            <button className="buy-card" disabled={ui.money < FUND_BUILDINGS_COST} onClick={() => p.onFundBuildings(ui.town!.id)}>
-              <Hammer size={14} />
-              <span>Financiar construções</span>
-              <b>{fmtMoney(FUND_BUILDINGS_COST)}</b>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Painel contextual esquerdo: Depósito Ferroviário */}
-      {ui.railDepot && (
-        <div className="ctx-panel glass">
-          <div className="ctx-head">
-            <div className="ctx-badge raildepot">
-              <TrainFront size={16} />
-            </div>
-            <div className="ctx-titles">
-              <div className="ctx-title">{ui.railDepot.name}</div>
-              <div className="ctx-sub">Depósito ferroviário · comprar trens</div>
-            </div>
-            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
-          </div>
-          <div className="ctx-sec">Comprar composição pronta</div>
-          <div className="buy-stack">
-            {PRESET_LIST.map((kind) => {
-              const cost = presetCost(kind);
-              const pr = TRAIN_PRESETS[kind];
-              return (
-                <button
-                  key={kind}
-                  className="buy-card"
-                  disabled={ui.money < cost}
-                  onClick={() => p.onBuyTrain(ui.railDepot!.id, kind)}
-                >
-                  <TrainFront size={14} />
-                  <span>{pr.label} ({pr.cars.length} veíc.)</span>
-                  <b>{fmtMoney(cost)}</b>
-                </button>
-              );
-            })}
-          </div>
-          {ui.railDepot.trains.length > 0 && (
-            <>
-              <div className="ctx-sec">Trens neste depósito</div>
-              <div className="buy-stack">
-                {ui.railDepot.trains.map((t) => (
-                  <div key={t.key} className="depot-train-row">
-                    <span>{t.name} · {t.cars} veíc. · {t.maxKmh} km/h</span>
-                    <button onClick={() => p.onSelect(t.key)} className="mini-btn"><ListOrdered size={12} /> Ordens</button>
-                    <button onClick={() => p.onToggleStop(t.key)} className="go-btn">
-                      {t.stopped ? <><Play size={11} /> Partir</> : <><Pause size={11} /> Parar</>}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Painel contextual esquerdo: Garagem Rodoviária */}
-      {ui.depot && (
-        <div className="ctx-panel glass">
-          <div className="ctx-head">
-            <div className="ctx-badge roaddepot">
-              <BusFront size={16} />
-            </div>
-            <div className="ctx-titles">
-              <div className="ctx-title">{ui.depot.name}</div>
-              <div className="ctx-sub">Garagem · rota automática pelas ruas</div>
-            </div>
-            <button className="ctx-close" onClick={p.onClosePanel}><X size={14} /></button>
-          </div>
-          <div className="ctx-sec">Comprar veículo</div>
-          <div className="buy-stack">
-            {ROAD_CARGOS.map((c) => (
-              <button
-                key={c.id}
-                className="buy-card"
-                disabled={ui.money < c.cost}
-                onClick={() => p.onBuyRoad(ui.depot!.id, c.id)}
-              >
-                {c.id === 'bus' ? <BusFront size={14} /> : <Truck size={14} />}
-                <span>{c.label}</span>
-                <b>{fmtMoney(c.cost)}</b>
-              </button>
-            ))}
-          </div>
-          <div className="ctx-sec">Paradas alcançáveis</div>
-          <div className="ctx-body muted">
-            Ônibus: {ui.depot.busStops.length} · Carga: {ui.depot.truckStops.length}
-          </div>
-        </div>
-      )}
-    </>
+/** Nomes que abrem a janela correspondente. */
+const Links = ({ items, onOpen, empty }: { items: PlaceRef[]; onOpen: (id: number) => void; empty: string }) =>
+  items.length ? (
+    <div className="links">
+      {items.map((s) => (
+        <button key={s.id} onClick={() => onOpen(s.id)}>{s.name}</button>
+      ))}
+    </div>
+  ) : (
+    <p className="muted">{empty}</p>
   );
+
+/** Janela do que foi clicado no mapa: estação, indústria, cidade, depósito ou garagem. */
+export function SidePanels(p: SidePanelsProps) {
+  const { station, industry, town, railDepot, depot, money } = p.ui;
+
+  if (station) {
+    const rail = station.kind === 'rail';
+    return (
+      <Window
+        tone={rail ? 'rail' : 'road'}
+        icon={rail ? <StationIcon size={22} /> : station.kind === 'bus' ? <BusFront size={20} /> : <Package size={20} />}
+        title={station.name}
+        sub={`${rail ? 'Estação ferroviária' : station.kind === 'bus' ? 'Ponto de ônibus' : 'Terminal de carga'} · atende ${fmtInt(station.pop)} hab.`}
+        onLocate={() => p.onVisit('station', station.id)}
+        onClose={p.onClose}
+      >
+        <Section title="Carga na estação">
+          {station.cargo.length ? (
+            <table className="cargo-table">
+              <thead>
+                <tr><th>Carga</th><th>Espera</th><th title="Qualidade do serviço: quanto maior, mais carga vem para cá">Serviço</th></tr>
+              </thead>
+              <tbody>
+                {station.cargo.map((c) => (
+                  <tr key={c.id}>
+                    <td><i className="cargo-dot" style={{ background: c.color }} /> {c.name}</td>
+                    {c.enabled ? (
+                      <>
+                        <td>{fmtInt(c.waiting)}{c.unit === 't' && ' t'}</td>
+                        <td>{c.rating}%</td>
+                      </>
+                    ) : (
+                      <td colSpan={2} className="muted">sem veículo</td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="muted">Nada é produzido por perto.</p>
+          )}
+        </Section>
+        <Section title="Aceita entregas de">
+          <p className={station.accepts.length ? '' : 'muted'}>{station.accepts.join(', ') || 'Nenhuma carga'}</p>
+        </Section>
+        <Section title="Veículos com parada aqui">
+          {station.vehicles.length ? (
+            <div className="links">
+              {station.vehicles.map((v) => (
+                <button key={v.key} onClick={() => p.onSelect(v.key)}>{v.name}</button>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">Nenhum veículo tem ordem de parar aqui.</p>
+          )}
+        </Section>
+        {station.industries.length > 0 && (
+          <Section title="Indústrias por perto">
+            <Links items={station.industries} onOpen={(id) => p.onVisit('industry', id)} empty="" />
+          </Section>
+        )}
+      </Window>
+    );
+  }
+
+  if (industry) {
+    const facts: [string, ReactNode][] = [];
+    if (industry.produces) facts.push([industry.hasHistory ? 'Produção no mês passado' : 'Produção mensal prevista', fmtInt(industry.lastProduced)]);
+    if (industry.accepts.length) facts.push(['Recebido até hoje', fmtInt(industry.delivered)]);
+    if (industry.produces && industry.accepts.length) facts.push(['Estoque a processar', fmtInt(industry.stock)]);
+    return (
+      <Window
+        tone="industry"
+        icon={<Factory size={20} />}
+        title={industry.name}
+        sub={[industry.accepts.length && `Recebe ${industry.accepts.join(', ').toLowerCase()}`, industry.produces && `Produz ${industry.produces.toLowerCase()}`].filter(Boolean).join(' · ')}
+        onLocate={() => p.onVisit('industry', industry.id)}
+        onClose={p.onClose}
+      >
+        {industry.produces && (
+          <Section title="Transportado no mês passado">
+            {industry.hasHistory ? (
+              <Meter pct={industry.transportedPct} color={industry.producesColor} label={`${industry.transportedPct}%`} />
+            ) : (
+              <p className="muted">O primeiro mês ainda não fechou.</p>
+            )}
+          </Section>
+        )}
+        <Facts rows={facts} />
+        <Section title="Estações que atendem">
+          <Links items={industry.stations} onOpen={(id) => p.onVisit('station', id)} empty="Nenhuma. Construa uma estação a até 4 quadros daqui." />
+        </Section>
+      </Window>
+    );
+  }
+
+  if (town) {
+    return (
+      <Window
+        tone="town"
+        icon={<Building2 size={20} />}
+        title={town.name}
+        sub={`${fmtInt(town.population)} habitantes · ${fmtInt(town.houses)} edifícios`}
+        onLocate={() => p.onVisit('town', town.id)}
+        onClose={p.onClose}
+      >
+        <Section title="Opinião da prefeitura">
+          <Meter pct={((town.rating + 1000) / 2000) * 100} color={ratingColor(town.rating)} label={town.ratingLabel} />
+        </Section>
+        <Facts
+          rows={[
+            ['Nova construção', `a cada ${town.growEvery} dias`],
+            ...(town.funded > 0 ? ([['Obras financiadas', `mais ${town.funded} dias`]] as [string, ReactNode][]) : []),
+            ['Construções desde o início', fmtInt(town.built)],
+            ['Estações em uso no mês', fmtInt(town.served)],
+          ]}
+        />
+        <Section title="Suas estações na cidade">
+          <Links items={town.stations} onOpen={(id) => p.onVisit('station', id)} empty="Nenhuma. Estações com serviço regular fazem a cidade crescer." />
+        </Section>
+        <Section title="Investir na cidade">
+          <button className="act" disabled={money < AD_CAMPAIGN_COST} onClick={() => p.onAdCampaign(town.id)}>
+            <Megaphone size={17} />
+            <span><b>Campanha publicitária</b>A prefeitura passa a ver você com melhores olhos</span>
+            <b>{fmtMoney(AD_CAMPAIGN_COST)}</b>
+          </button>
+          <button className="act" disabled={money < FUND_BUILDINGS_COST} onClick={() => p.onFundBuildings(town.id)}>
+            <Hammer size={17} />
+            <span><b>Financiar construções</b>Cresce mais rápido por 3 meses</span>
+            <b>{fmtMoney(FUND_BUILDINGS_COST)}</b>
+          </button>
+        </Section>
+      </Window>
+    );
+  }
+
+  if (railDepot) {
+    return (
+      <Window tone="train" icon={<TrainShedIcon size={22} />} title={railDepot.name} sub="Compra e manutenção de trens" onLocate={() => p.onVisit('railDepot', railDepot.id)} onClose={p.onClose}>
+        {railDepot.trains.length > 0 && (
+          <Section title="Trens aqui dentro">
+            {railDepot.trains.map((t) => (
+              <div key={t.key} className="shed-row">
+                <TrainFront size={16} />
+                <span><b>{t.name}</b>{t.cars} veículos, até {t.maxKmh} km/h</span>
+                <button className="btn" onClick={() => p.onSelect(t.key)}><ListOrdered size={14} /> Ordens</button>
+                <button className={`btn ${t.stopped ? 'go' : ''}`} onClick={() => p.onToggleStop(t.key)}>
+                  {t.stopped ? <><Play size={13} /> Partir</> : <><Pause size={13} /> Parar</>}
+                </button>
+              </div>
+            ))}
+          </Section>
+        )}
+        <Section title="Comprar trem">
+          {TRAINS.map((t) => (
+            <BuyCard key={t.kind} view={t.view} name={t.label} spec={`${t.engine}, ${t.load}, até ${t.kmh} km/h`} cost={t.cost} money={money} onBuy={() => p.onBuyTrain(railDepot.id, t.kind)} />
+          ))}
+        </Section>
+      </Window>
+    );
+  }
+
+  if (depot) {
+    return (
+      <Window tone="road" icon={<GarageIcon size={22} />} title={depot.name} sub="Ônibus e caminhões" onLocate={() => p.onVisit('depot', depot.id)} onClose={p.onClose}>
+        <Section title="Pontos que dá para alcançar daqui">
+          <p>
+            {fmtInt(depot.busStops.length)} de ônibus, {fmtInt(depot.truckStops.length)} de carga
+            {depot.busStops.length + depot.truckStops.length < 2 && <span className="muted">. Um veículo precisa de pelo menos dois do mesmo tipo.</span>}
+          </p>
+        </Section>
+        <Section title="Comprar veículo">
+          {ROAD_VEHICLES.map((v) => (
+            <BuyCard key={v.id} view={v.view} name={v.label} spec={`${v.load}, até ${v.kmh} km/h`} cost={v.cost} money={money} onBuy={() => p.onBuyRoad(depot.id, v.id)} />
+          ))}
+        </Section>
+      </Window>
+    );
+  }
+
+  return null;
 }

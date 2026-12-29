@@ -35,6 +35,7 @@ export interface ProceduralTextures {
   stoneBump: THREE.CanvasTexture;
   asphaltMap: THREE.CanvasTexture;
   asphaltBump: THREE.CanvasTexture;
+  roadAtlas: THREE.CanvasTexture;
   skirtMap: THREE.CanvasTexture;
   facadeHouse: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
   facadeHouseB: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
@@ -163,6 +164,113 @@ function buildAsphaltTextures() {
     bctx.fillRect(x, y, 1.5, 1.5);
   }
   return { map: wrapTex(c, 2, 2, true), bump: wrapTex(b, 2, 2, false) };
+}
+
+// ---- estradas: tudo numa textura só, em colunas (a pista inteira sai em um desenho por bloco)
+const ROAD_W = 1280;
+const ROAD_H = 512;
+/** gordura em volta de cada coluna, para as cores não vazarem de longe */
+const GUT = 8;
+const px = (x0: number, w: number) => ({ x0, w });
+const ROAD_PX = {
+  country: px(GUT, 246),
+  town: px(246 + GUT * 3, 246),
+  plain: px(246 * 2 + GUT * 5, 256),
+  zebra: px(246 * 2 + 256 + GUT * 7, 246),
+  walk: px(246 * 3 + 256 + GUT * 9, 100),
+  gravel: px(246 * 3 + 356 + GUT * 11, 64),
+};
+/** Intervalo de U de cada coluna. V = distância ao longo da via, em tiles. */
+export const ROAD_COLS = Object.fromEntries(
+  Object.entries(ROAD_PX).map(([k, c]) => [k, [c.x0 / ROAD_W, (c.x0 + c.w) / ROAD_W] as const]),
+) as Record<keyof typeof ROAD_PX, readonly [number, number]>;
+
+function buildRoadAtlas() {
+  const r = makeRng(404);
+  const [c, ctx] = makeCanvas(ROAD_W, ROAD_H);
+  const rect = (x: number, y: number, w: number, h: number, style: string | CanvasGradient) => {
+    ctx.fillStyle = style;
+    ctx.fillRect(x, y, w, h);
+  };
+  /** granulado; os pontos perto do fim repetem no começo (a textura emenda ao longo da via) */
+  const grain = (x0: number, w: number, n: number, lo: number, hi: number, alpha: number, size: number, warm = 0) => {
+    for (let k = 0; k < n; k++) {
+      const v = lo + r() * (hi - lo);
+      const x = x0 + r() * w;
+      const y = r() * ROAD_H;
+      const s = size * (0.6 + r() * 0.8);
+      ctx.fillStyle = `rgba(${v + warm},${v + warm * 0.5},${v - warm * 0.5},${alpha})`;
+      ctx.fillRect(x, y, s, s);
+      if (y + s > ROAD_H) ctx.fillRect(x, y - ROAD_H, s, s);
+    }
+  };
+
+  // asfalto
+  const asphaltEnd = ROAD_PX.zebra.x0 + ROAD_PX.zebra.w + GUT;
+  rect(0, 0, asphaltEnd, ROAD_H, '#4d5157');
+  grain(0, asphaltEnd, 30000, 58, 112, 0.34, 2.4);
+
+  for (const k of ['country', 'town'] as const) {
+    const { x0, w } = ROAD_PX[k];
+    const at = (o: number) => x0 + (0.5 + o / 0.44) * w;
+    // trilhas dos pneus: duas por faixa, um pouco mais escuras
+    for (const lane of [-0.11, 0.11])
+      for (const wheel of [-0.052, 0.052]) {
+        const m = at(lane + wheel);
+        const g = ctx.createLinearGradient(m - 20, 0, m + 20, 0);
+        g.addColorStop(0, 'rgba(30,32,36,0)');
+        g.addColorStop(0.5, 'rgba(30,32,36,0.2)');
+        g.addColorStop(1, 'rgba(30,32,36,0)');
+        rect(m - 20, 0, 40, ROAD_H, g);
+      }
+    // faixa central amarela: dois traços por tile
+    for (const y of [0.12, 0.62]) rect(at(0) - 4.5, y * ROAD_H, 9, 0.26 * ROAD_H, '#e3b341');
+    for (const s of [-1, 1]) {
+      if (k === 'country') rect(at(s * 0.198) - 3.5, 0, 7, ROAD_H, '#dedbd2');
+      else {
+        // sarjeta
+        const e = at(s * 0.22);
+        rect(s < 0 ? e - GUT : e - 12, 0, GUT + 12, ROAD_H, 'rgba(178,174,164,0.55)');
+      }
+    }
+  }
+  // faixa de pedestres: barras no sentido da pista
+  {
+    const { x0, w } = ROAD_PX.zebra;
+    const bars = 6;
+    const span = w * (0.34 / 0.44);
+    const step = span / (bars - 0.45);
+    for (let k = 0; k < bars; k++) rect(x0 + (w - span) / 2 + k * step, 0, step * 0.55, ROAD_H, '#e2dfd6');
+  }
+  // desgaste da pintura
+  grain(0, asphaltEnd, 9000, 70, 105, 0.3, 2.2);
+
+  // calçada: meio-fio claro + placas de concreto
+  {
+    const { x0, w } = ROAD_PX.walk;
+    rect(x0 - GUT, 0, w + GUT * 2, ROAD_H, '#b7b0a3');
+    grain(x0 - GUT, w + GUT * 2, 5200, 150, 205, 0.3, 2.2, 6);
+    const plates = 8;
+    for (let k = 0; k < plates; k++) {
+      if (r() < 0.5) rect(x0 + 18, (k * ROAD_H) / plates, w - 18 + GUT, ROAD_H / plates, `rgba(${r() < 0.5 ? '255,250,238' : '70,64,56'},0.09)`);
+      rect(x0 + 18, (k * ROAD_H) / plates, w - 18 + GUT, 3, 'rgba(92,86,76,0.5)');
+    }
+    rect(x0 - GUT, 0, GUT + 16, ROAD_H, '#d8d3c6');
+    rect(x0 + 16, 0, 3, ROAD_H, 'rgba(92,86,76,0.55)');
+  }
+  // acostamento: cascalho junto ao asfalto, terra com capim na beira
+  {
+    const { x0, w } = ROAD_PX.gravel;
+    const g = ctx.createLinearGradient(x0, 0, x0 + w, 0);
+    g.addColorStop(0, '#80796b');
+    g.addColorStop(0.45, '#857a5c');
+    g.addColorStop(1, '#66793c');
+    rect(x0 - GUT, 0, w + GUT * 2, ROAD_H, g);
+    grain(x0 - GUT, w + GUT * 2, 4200, 84, 168, 0.4, 2.6, 12);
+  }
+  const map = wrapTex(c, 1, 1, true);
+  map.anisotropy = 8;
+  return map;
 }
 
 /** Estratos geológicos para a base do diorama. */
@@ -421,6 +529,7 @@ export function createProceduralTextures(): ProceduralTextures {
   const terrain = buildTerrainTextures();
   const stone = buildStoneTextures();
   const asphalt = buildAsphaltTextures();
+  const roadAtlas = buildRoadAtlas();
   const skirtMap = buildSkirtTexture();
   const facadeHouse = buildFacade(3, 2, 501, 'house');
   const facadeHouseB = buildFacade(2, 2, 512, 'house');
@@ -437,6 +546,7 @@ export function createProceduralTextures(): ProceduralTextures {
     terrain.map, terrain.bump,
     stone.map, stone.bump,
     asphalt.map, asphalt.bump,
+    roadAtlas,
     skirtMap,
     facadeHouse.map, facadeHouse.emissive,
     facadeHouseB.map, facadeHouseB.emissive,
@@ -457,6 +567,7 @@ export function createProceduralTextures(): ProceduralTextures {
     stoneBump: stone.bump,
     asphaltMap: asphalt.map,
     asphaltBump: asphalt.bump,
+    roadAtlas,
     skirtMap,
     facadeHouse,
     facadeHouseB,

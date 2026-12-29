@@ -1,4 +1,4 @@
-# Projeto: clone de OpenTTD no navegador
+# Projeto: Kargo Lines (clone de OpenTTD no navegador)
 
 > Instruções para agentes de código (Codex, Claude Code, Gemini...). Este é o arquivo canônico;
 > `CLAUDE.md` e `GEMINI.md` apenas importam este (`@AGENTS.md`). Edite só aqui e mantenha-o atualizado
@@ -19,7 +19,8 @@ engine/       módulos puros de simulação (alias @engine/* -> ./src/engine):
               (regras + custos, túnel/ponte multinível, fundações, estações/junção, pontos de passagem), terrain (regra de 1 nível),
               terraform (subir/baixar/nivelar), towns (crescimento + avaliação da prefeitura), pathfind, houses, names, types
   rail/       track.ts — 6 peças, Seg (com camada), railDragPath; graph.ts — nextSegs/prevSegs/trackZ (inclui túnel/ponte/depósito);
-              route.ts — findRoute (Dijkstra só para frente, predicado de destino, bloqueio e custo extra opcionais)
+              route.ts — findRoute (Dijkstra só para frente, predicado de destino, bloqueio e custo extra opcionais);
+              curve.ts — a curva exata do trilho (`trackCurve`, `segCurve`, `curveAt`), usada pelo desenho, pelos trens e pela faixa da rota
   sim/        Train (física, curvas, colisões), catalog (locomotivas/vagões/composições prontas), orders (ordens,
               condicionais, horário), orderEdit (editar/compartilhar ordens de qualquer veículo), accidents (colisões e
               passagens de nível), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
@@ -27,20 +28,29 @@ engine/       módulos puros de simulação (alias @engine/* -> ./src/engine):
   economy/    cargo.ts (tipos de carga, pagamento, Hold), Economy.ts (produção, captação, avaliação, carga/descarga)
 scene/        renderização 3D em Three.js:
   dispose.ts  CHUNK_SIZE=32, TileBounds, markShared, disposeObject3D
-  textures.ts texturas procedurais PBR (terreno, pedra, asfalto, brita, fachadas, telhas, halo de luz)
+  textures.ts texturas procedurais PBR (terreno, pedra, brita, fachadas, telhas, halo de luz) e o atlas das ruas (`ROAD_COLS`: colunas de pista, calçada, faixa de pedestres, acostamento)
   terrain.ts  terreno contínuo em chunks 32x32, água GLSL, saia geológica, fundações, picking O(1) via raymarch (pickRay)
-  network.ts  estradas, trilhos suaves (Hermite + lastro trapezoidal + perfil duplo), passagens de nível, pontes multinível, túneis, estações, sinais, para-choques/postes instanciados
+  clouds.ts   nuvens (flocos macios num desenho só) e a sombra delas em todo material iluminado (`enableCloudShadows`)
+  strips.ts   StripBuilder: malha única feita de faixas ao longo de um caminho (base das ruas e dos trilhos)
+  roads.ts    ruas: pista com faixas pintadas, esquinas arredondadas, calçada (cidade/parada) ou acostamento (campo)
+  rails.ts    trilhos: lastro contínuo, boleto de aço + patim escuro, dormentes instanciados
+  network.ts  monta ruas e trilhos de cada chunk e desenha passagens de nível, pontes multinível, túneis, estações, sinais, para-choques/postes instanciados
   scenery.ts  árvores, cercas vivas, casas, prédios e indústrias em chunks 32x32 com InstancedMesh, geometrias e materiais compartilhados, 3 níveis de detalhe da vegetação (`setDetail`)
   vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros (um modelo por tipo, peças fundidas por material) + SmokeSystem
   buildOverlay.ts ghost preview 3D sobre o relevo
   routeOverlay.ts faixa animada com a rota do trem selecionado
   minimap.ts  pinta o mapa inteiro num canvas 2D (`paintMinimap`, aceita só a área alterada)
   Scene3D.ts  orquestra cena, câmera, iluminação (Dia/Dourado/Noite), chunks incrementais (world.onTileChange), ferramentas, economia e UI
-components/   BuildDock, SidePanels (frota, cidade, indústria, depósitos), VehiclePanel (janela do veículo: comandos, ordens,
-              horário), Minimap (gira com a câmera), Dialogs (ajuda, novo mapa, tela de carregamento)
+components/   Window (moldura das janelas: `Window`, `Section`, `Modal`), Directory (listas à direita: frota — com abas de trens e de rodoviários —, estações,
+              cidades, indústrias), SidePanels (janelas de estação, cidade, indústria, depósito, garagem), VehiclePanel
+              (comandos, ordens, horário), ConsistStrip (desenho lateral da composição), BuildDock (ferramentas + faixa de
+              opções), Minimap (gira com a câmera; botões de câmera, nomes e luz), Dialogs (menu, controles, novo mapa,
+              carregamento), icons (ícones próprios das ferramentas e a marca)
+assets/fonts  Barlow 500/600/700 (licença OFL ao lado), servida junto com o jogo
+prefs.ts      tamanho da interface e contador de FPS, guardados no localStorage
 format.ts     dinheiro, datas e números em pt-BR
 types.ts      tipos de estado entre Scene3D e React
-App.tsx       interface (barra superior, dock categorizado de builds, painéis laterais, etiquetas, ajuda)
+App.tsx       monta a interface (empresa, relógio, listas, janelas, dock, avisos, diálogos)
 ```
 
 A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em coordenadas de tile + direção 0–7; `scene/` converte para 3D. Os chunks (`32×32`) permitem reconstruir só a área alterada (`flushDirtyChunks`) e fazer `disposeObject3D` seguro sem descartar geometrias/materiais marcados com `markShared`.
@@ -52,8 +62,21 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 - **Modelo de vagão** é ligado ao objeto `Car` (`carId`), não à posição na composição — inverter o trem não troca os modelos de lugar. Mudou `carSprite` (vazio/cheio): `syncVehicle` troca o modelo.
 - **Névoa** é proporcional à distância da câmera (`FOG_REF_DIST`); densidade fixa apaga a visão geral.
 - **Letreiros**: a ordem em `buildLabels` é a prioridade quando dois se sobrepõem; o tamanho é estimado pelo texto (não medir no DOM a cada quadro). A etiqueta do cursor é movida direto no DOM (`placeCursorTag`), fora do estado React.
-- **Faixa da rota** repete a curva de `network.ts` (bissetriz nas emendas, tangente 0,92). Mudou uma, mude a outra.
+- **Letreiros são clicáveis** (`labelAt`): abrem a janela do lugar ou, ao escolher destino, viram ordem.
+- **Desenho e movimento usam a mesma medida.** Trilho, trem e faixa da rota: tudo por `rail/curve.ts` (o trem se apoia em dois truques sobre a curva). Rua e veículos: `ROAD_HALF` e `TURN_INSET`, exportados por `RoadVehicle.ts`; não escreva larguras à mão em `scene/`. O rumo do veículo é o `yaw` exato de `pose()`/`poses()`, sem suavizar no desenho.
+- **Nuvens**: a camada inteira anda com o vento e se repete a cada `PERIOD`; a sombra é uma textura gerada da mesma disposição dos flocos, então mexer em `layoutPuffs` muda as duas. A sombra entra pelo `onBeforeCompile` do protótipo de `MeshStandardMaterial`: um material que defina o próprio `onBeforeCompile` deixa de recebê-la; shader próprio usa `CLOUD_UNIFORMS` + `CLOUD_GLSL` (como a água). Aparência por luz em `PRESETS[..].cloud`. As nuvens somem perto da câmera e afinam com ferramenta na mão.
+- **Tile com rua ou trilho**: o terreno visível segue as duas faces planas de `surfaceZ` (`hasWay` em `terrain.ts`); com a altura média no meio, a grama furava a pista. Peças vizinhas da pista precisam ter **os mesmos vértices** na emenda, senão abre fresta em tile dobrado.
 - Quantidade de cidades/indústrias cresce com o tamanho do mapa (`contentScale` em `generate.ts`).
+
+## Interface: convenções
+- **Tudo em `rem`**: o tamanho da interface (menu) muda só a fonte da raiz. Nada de `px` para texto ou largura de painel.
+- **Texto**: 12 px só para rótulo curto sem acento no "i"; comum 14–15 px. Entre 12,5 e 13,5 px a Barlow 500 perde o pingo do "i" (por isso `--regular` vira 600 na interface pequena).
+- **Painéis opacos**, sem `backdrop-filter`. Cor da placa da janela = assunto (`--rail`, `--train`, `--road`, `--town`, `--industry`); amarelo (`--accent`) só para ação e seleção; vermelho só para problema.
+- **Janela à esquerda, lista à direita**: `visit(kind, id)` abre a janela **e** leva a câmera; `openPanel` só abre. `setList` troca a aba.
+- **Diálogos** (`setDialog('menu' | 'help' | 'newmap' | null)`) pausam o jogo e devolvem a velocidade ao fechar. `Esc` desfaz uma coisa por vez (escolha de destino, ferramenta, janela); sem nada aberto, abre o menu.
+- **Avisos** com lugar (`toast(..., at)`) ganham o botão "Ver".
+- Ação que apaga algo (novo mapa) fica no menu, com aviso, nunca ao lado dos botões de câmera.
+- Nas telas: "Parada" = ponto de ônibus/carga, "Relevo" = terraplanagem.
 
 ## Convenções que não são óbvias
 
@@ -117,13 +140,16 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 - Testes com vários trens na mesma linha **precisam de sinais** — sem eles os trens batem (colisões são reais).
 - Mudou a composição/ordem do trem? Use os helpers (`refreshConsist`, `nextOrder`) — não mexa em `holds`/`cur` direto.
 
+- Se a tela ficar vazia depois de gravar arquivos em lote, o Vite pode ter guardado uma versão vazia do módulo: salve o arquivo de novo.
+
 ## Como validar mudanças
 - `npx tsc --noEmit` sempre.
 - Em dev existe `window.__scene` (a `Scene3D`, ver `App.tsx`); pronto quando ela existe e `.loading` sumiu. Testes visuais/funcionais têm sido feitos com **puppeteer-core** usando o Chrome instalado (`C:\Program Files\Google\Chrome\Application\chrome.exe`), rodando scripts fora do repo que tiram screenshots, chamam `__scene.stepSim(0.05)` em loop para acelerar a simulação e clicam no mapa projetando o tile com `__scene.camera`. Para comparar desempenho, meça as duas versões uma logo após a outra (o valor absoluto varia com a carga da GPU). Custo da simulação: ~0,5 ms por passo. `import('/src/...')` dentro do `page.evaluate` dá acesso aos módulos da engine (mesma instância do app).
+- Mudou o mundo por script de teste (`applyRoad`, `buildBridge`...)? Chame `__scene.flushDirtyChunks(true)`; quem faz isso no jogo são as ferramentas.
 - Invariante útil para sinais: dois trens nunca ocupam a mesma (tile, peça) quando há sinais.
 
 ## Estado / próximos passos possíveis
 Feito: montagem de trens no depósito (5 locomotivas, 3 vagões reformáveis, composições prontas), física por potência/peso, limite em curvas, colisões e acidentes, pré-sinais e sinais de caminho (PBS), estações com várias plataformas e junção (Ctrl), pontos de passagem, ordens compartilhadas/condicionais/via/horário, fila e ultrapassagem rodoviária, cancelas, pontes rodoviárias, manutenção de ônibus/caminhões, terraplanagem, fundações, crescimento das cidades e avaliação da prefeitura, depósito ferroviário (manutenção automática, confiabilidade e quebras, ordem "ir para o depósito"), ordens para ônibus/caminhões, ordens de trem com pathfinding até a estação (carga completa / descarregar tudo / não carregar, inverter sentido), carga e descarga estilo OpenTTD (5 cargas, captação, avaliação, pagamento por distância/tempo, carga completa, janela da estação, fábrica), mapa procedural com relevo (rio, mar, cidades em platô, indústrias, plantações), trilhos estilo OpenTTD subindo rampas, túneis e pontes ferroviárias, estações, trens (vapor/diesel, perdem velocidade na subida), sinais de bloco, estradas, pontos de ônibus/carga, garagens com compra de veículos e rota automática, minimapa com relevo, painel de veículos.
-Atalhos: 1 trilhos, 2 sinais, 3 ponte, 4 túnel, 5 estação, 6 depósito ferroviário, 7 estrada, 8 ponto, 9 garagem, T terreno, Delete/B demolir, H mover. Ctrl+clique junta estações. Clique (Mover) num trem/ônibus/caminhão abre a janela dele (`vehicleAt` → `selectVehicle`); numa indústria ou cidade, o painel correspondente.
+Atalhos: 1 trilhos, 2 sinais, 3 ponte, 4 túnel, 5 estação, 6 depósito ferroviário, 7 estrada, 8 parada, 9 garagem, T relevo, Delete/B demolir, H mover, Esc menu, ? controles. Ctrl+clique junta estações. Clique (Mover) num trem/ônibus/caminhão abre a janela dele (`vehicleAt` → `selectVehicle`); numa indústria ou cidade, o painel correspondente.
 Existia na versão 2D e ainda não foi refeito no 3D: montar trem vagão a vagão no depósito (hoje só composições prontas) e juntar estações com Ctrl. Onde este arquivo cita `Game`, `Renderer` ou `gfx/`, leia `Scene3D` e `scene/`.
 Falta: salvar/carregar, finanças (custo de operação, empréstimo, balanço), modelos de veículo por ano/envelhecimento/substituição automática, túneis rodoviários, bondes, tipos de trilho (eletrificado), navios, aviões, mais cadeias de indústria, concorrentes, gráficos e jornal.

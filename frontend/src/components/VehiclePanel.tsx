@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Clock,
   CornerDownRight,
-  Eye,
   FastForward,
   Link2,
   MapPin,
@@ -19,6 +18,7 @@ import {
   Trash2,
   Truck,
   Unlink,
+  Video,
   Wrench,
   X,
 } from 'lucide-react';
@@ -27,6 +27,8 @@ import type { OrderAction } from '@engine/sim/orderEdit';
 import type { CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
 import { fmtDays, fmtMoney } from '../format';
 import type { OrderRowData, VehiclePanelData } from '../types';
+import { ConsistStrip } from './ConsistStrip';
+import { Section, Window } from './Window';
 
 const LOAD_OPTS: [LoadMode, string][] = [
   ['normal', 'Carregar o que houver'],
@@ -60,6 +62,7 @@ export interface VehiclePanelProps {
   onReverse: (key: string) => void;
   onSendToDepot: (key: string) => void;
   onFollow: (key: string | null) => void;
+  onLocate: (key: string) => void;
   onSell: (key: string) => void;
   onOrder: (key: string, a: OrderAction) => void;
   onPick: (on: boolean) => void;
@@ -181,7 +184,7 @@ function OrderItem({ o, i, v, timetable, edit }: { o: OrderRowData; i: number; v
       )}
       {timetable && o.kind !== 'jump' && (
         <div className="ord-time">
-          <Clock size={10} /> viagem {fmtDays(o.travel)}
+          <Clock size={12} /> viagem {fmtDays(o.travel)}
           {isStop && (
             <>
               {' · espera '}
@@ -226,22 +229,16 @@ export function VehiclePanel(p: VehiclePanelProps) {
   const source = v.others.some((o) => o.key === from) ? from : '';
 
   return (
-    <div className="ctx-panel veh-panel glass">
-      <div className="ctx-head">
-        <div className={`ctx-badge ${isTrain ? 'raildepot' : 'roaddepot'}`}>
-          <Icon size={16} />
-        </div>
-        <div className="ctx-titles">
-          <div className="ctx-title">{row.name}</div>
-          <div className="ctx-sub">
-            {v.model}
-            {v.cars > 1 && ` · ${v.cars} veículos`} · até {v.maxKmh} km/h
-          </div>
-        </div>
-        <button className="ctx-close" onClick={p.onClose} title="Fechar (Esc)">
-          <X size={14} />
-        </button>
-      </div>
+    <Window
+      className="veh-panel"
+      tone={isTrain ? 'train' : 'road'}
+      icon={<Icon size={20} />}
+      title={row.name}
+      sub={`${v.model}, até ${v.maxKmh} km/h`}
+      onLocate={() => p.onLocate(row.key)}
+      onClose={p.onClose}
+    >
+      <ConsistStrip cars={row.cars} loads />
 
       <div className={`veh-status tone-${row.tone}`}>
         <span className="tone-dot" />
@@ -253,13 +250,13 @@ export function VehiclePanel(p: VehiclePanelProps) {
         <div>
           <span>{row.cargoName}</span>
           <b>
-            {row.load}/{row.capacity}
+            {row.load} de {row.capacity}
           </b>
           <i>
             <em style={{ width: `${pct}%`, background: row.cargoColor }} />
           </i>
         </div>
-        <div title={v.serviceIn < 0 ? 'Revisão vencida' : `Próxima revisão em ${v.serviceIn} dias`}>
+        <div title="Abaixo de 85% o veículo pode quebrar no caminho">
           <span>Confiabilidade</span>
           <b>{row.reliability}%</b>
           <i>
@@ -269,48 +266,51 @@ export function VehiclePanel(p: VehiclePanelProps) {
         <div>
           <span>Receita</span>
           <b className={row.profit > 0 ? 'pos' : ''}>{fmtMoney(row.profit)}</b>
+          <small>{v.serviceIn < 0 ? 'Revisão vencida' : `Revisão em ${v.serviceIn} d`}</small>
         </div>
       </div>
 
       <div className="veh-cmds">
         <button className={row.stopped ? 'go' : ''} onClick={() => p.onToggleStop(row.key)}>
-          {row.stopped ? <Play size={14} /> : <Pause size={14} />}
+          {row.stopped ? <Play size={16} /> : <Pause size={16} />}
           {row.stopped ? 'Partir' : 'Parar'}
         </button>
         {isTrain && (
           <button onClick={() => p.onReverse(row.key)} disabled={row.inDepot}>
-            <ArrowLeftRight size={14} />
+            <ArrowLeftRight size={16} />
             Inverter
           </button>
         )}
         <button onClick={() => p.onSendToDepot(row.key)} disabled={row.inDepot}>
-          <Wrench size={14} />
+          <Wrench size={16} />
           Revisar
         </button>
         <button className={p.following ? 'on' : ''} onClick={() => p.onFollow(p.following ? null : row.key)}>
-          <Eye size={14} />
-          Seguir
+          <Video size={16} />
+          {p.following ? 'Seguindo' : 'Seguir'}
         </button>
         <button className={`bad ${selling ? 'armed' : ''}`} onClick={() => (selling ? p.onSell(row.key) : setSelling(true))}>
-          <Trash2 size={14} />
+          <Trash2 size={16} />
           {selling ? 'Confirmar' : 'Vender'}
         </button>
       </div>
 
-      <div className="ctx-sec sec-row">
-        Ordens
-        {v.shared > 0 && (
-          <button className="link-btn" onClick={() => edit({ type: 'unshare' })} title="Ficar com uma cópia própria da lista">
-            <Unlink size={11} /> compartilhadas com {v.shared}
-          </button>
-        )}
-      </div>
+      <Section
+        title="Ordens"
+        aside={
+          v.shared > 0 && (
+            <button className="link-btn" onClick={() => edit({ type: 'unshare' })} title="Ficar com uma cópia própria da lista">
+              <Unlink size={13} /> Separar de {v.shared} {v.shared === 1 ? 'veículo' : 'veículos'}
+            </button>
+          )
+        }
+      >
       {v.orders.length === 0 && (
-        <div className="ord-empty">
+        <p className="muted ord-empty">
           {isTrain
             ? 'Sem ordens o trem para em toda estação e escolhe o caminho ao acaso. Adicione pelo menos dois destinos.'
             : 'Sem ordens ele percorre sozinho todos os pontos que alcançar. Adicione destinos para fixar a rota.'}
-        </div>
+        </p>
       )}
       {v.orders.length > 0 && (
         <ol className="ord-list">
@@ -321,13 +321,13 @@ export function VehiclePanel(p: VehiclePanelProps) {
       )}
 
       <button className={`ord-add ${v.picking ? 'picking' : ''}`} onClick={() => p.onPick(!v.picking)}>
-        {v.picking ? <MapPin size={14} /> : <Plus size={14} />}
+        {v.picking ? <MapPin size={16} /> : <Plus size={16} />}
         <span>{v.picking ? PICK_HINT[row.type] : 'Adicionar destino no mapa'}</span>
         {v.picking && <kbd>Esc</kbd>}
       </button>
 
       <button className="adv-toggle" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
-        <ChevronDown size={13} className={advanced ? 'open' : ''} /> Horário, condicionais e compartilhamento
+        <ChevronDown size={15} className={advanced ? 'open' : ''} /> Horário, condições e compartilhamento
       </button>
       {advanced && (
         <div className="adv">
@@ -345,11 +345,11 @@ export function VehiclePanel(p: VehiclePanelProps) {
             )}
           </div>
           <div className="adv-row">
-            <button className="mini-btn" disabled={!v.orders.length} onClick={() => edit({ type: 'addJump' })}>
-              <CornerDownRight size={12} /> Ordem condicional
+            <button className="btn" disabled={!v.orders.length} onClick={() => edit({ type: 'addJump' })}>
+              <CornerDownRight size={14} /> Ordem condicional
             </button>
-            <button className="mini-btn" disabled={!v.orders.length} onClick={() => edit({ type: 'clear' })}>
-              <Trash2 size={12} /> Limpar ordens
+            <button className="btn" disabled={!v.orders.length} onClick={() => edit({ type: 'clear' })}>
+              <Trash2 size={14} /> Limpar ordens
             </button>
           </div>
           {v.others.length > 0 && (
@@ -363,16 +363,17 @@ export function VehiclePanel(p: VehiclePanelProps) {
                   </option>
                 ))}
               </select>
-              <button className="mini-btn" disabled={!source} onClick={() => p.onCopyFrom(row.key, source, true)} title="Usar a mesma lista: mudanças valem para os dois">
-                <Link2 size={12} /> Usar
+              <button className="btn" disabled={!source} onClick={() => p.onCopyFrom(row.key, source, true)} title="Usar a mesma lista: mudanças valem para os dois">
+                <Link2 size={14} /> Usar
               </button>
-              <button className="mini-btn" disabled={!source} onClick={() => p.onCopyFrom(row.key, source, false)} title="Copiar para uma lista própria">
+              <button className="btn" disabled={!source} onClick={() => p.onCopyFrom(row.key, source, false)} title="Copiar para uma lista própria">
                 Copiar
               </button>
             </div>
           )}
         </div>
       )}
-    </div>
+      </Section>
+    </Window>
   );
 }

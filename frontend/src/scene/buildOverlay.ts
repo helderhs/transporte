@@ -136,7 +136,7 @@ export class BuildOverlay {
     for (const l of lines) {
       const ay = l.z0 !== undefined ? l.z0 * ELEV : w.surfaceZ(l.x0, l.y0) * ELEV;
       const by = l.z1 !== undefined ? l.z1 * ELEV : w.surfaceZ(l.x1, l.y1) * ELEV;
-      addSeg(l.x0, ay, l.y0, l.x1, by, l.y1, l.ok, l.width ?? 0.34);
+      addSeg(l.x0, ay, l.y0, l.x1, by, l.y1, l.ok, l.width ?? 0.44);
     }
 
     for (const c of corners) {

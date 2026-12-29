@@ -3,6 +3,7 @@ import { fbm, makeNoise2D } from '@engine/core/noise';
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
+import { CLOUD_GLSL, CLOUD_UNIFORMS } from './clouds';
 import type { ProceduralTextures } from './textures';
 
 /** Escala vertical: 1 nível de altura do World -> unidades 3D. */
@@ -182,6 +183,12 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   const chunksGroup = new THREE.Group();
   const chunkMeshes = new Map<string, THREE.Mesh>();
 
+  const hasWay = (x: number, y: number) => {
+    if (!w.inside(x, y)) return false;
+    const i = w.idx(x, y);
+    return w.road[i] !== 0 || w.track[i] !== 0;
+  };
+
   const buildChunkGeo = (cx: number, cy: number): THREE.BufferGeometry => {
     const tx0 = cx * CHUNK_SIZE;
     const ty0 = cy * CHUNK_SIZE;
@@ -208,7 +215,12 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         const li = lz * lw + lx;
         const wf = waterFrac[vz * vStride + vx];
 
-        const hRaw = sampleGrid(smoothH, stride, N, fx, fy);
+        let hRaw = sampleGrid(smoothH, stride, N, fx, fy);
+        // sob uma via, o meio do tile segue as duas faces planas da simulação (World.surfaceZ): a média dos cantos furaria a pista
+        if (vx & 1 && vz & 1 && hasWay(vx >> 1, vz >> 1)) {
+          const [hN, hE, hS, hW] = w.terrainCorners(vx >> 1, vz >> 1);
+          hRaw = hN === hS ? hN : (hE + hW) / 2;
+        }
         const seaDip = wf > 0.08 ? Math.min(1, (wf - 0.08) / 0.72) * 1.55 : 0;
         const y = (hRaw - seaDip) * ELEV;
 
@@ -300,7 +312,9 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         const b = a + 1;
         const c = a + lw;
         const d = c + 1;
-        indices.push(a, c, b, b, c, d);
+        // com via, a dobra passa pelos cantos do tile, igual à simulação
+        if (((vx ^ vz) & 1) === 0 && hasWay(tx, ty)) indices.push(a, c, d, a, d, b);
+        else indices.push(a, c, b, b, c, d);
       }
     }
 
@@ -356,6 +370,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       uFogDensity: { value: 0.0028 },
       uNight: { value: 0.0 },
       uShoreTex: { value: shoreTex },
+      ...CLOUD_UNIFORMS,
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -386,6 +401,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       uniform sampler2D uShoreTex;
       varying vec2 vUv;
       varying vec3 vWorldPos;
+
+      ${CLOUD_GLSL}
 
       // ruído de valor contínuo (ZERO padrão xadrez/grade!)
       float hash21(vec2 p) {
@@ -452,6 +469,10 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         float sparkle = pow(max(dot(n, h), 0.0), 60.0) * smoothstep(0.52, 0.8, crest) * near;
         float glow = pow(max(h.y, 0.0), 48.0);
         col += uSunColor * (sparkle * 0.4 + glow * 0.045) * mix(1.0, 0.3, uNight);
+
+        // sombra das nuvens; some junto à borda do mapa, onde começa o mar externo (sem iluminação)
+        vec2 rim = min(vWorldPos.xz, vec2(${N.toFixed(1)}) - vWorldPos.xz);
+        col *= 1.0 - cloudShade(vWorldPos.xz) * 0.6 * smoothstep(0.0, 14.0, min(rim.x, rim.y));
 
         float fogF = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
         col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));

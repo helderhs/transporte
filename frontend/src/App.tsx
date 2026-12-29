@@ -1,45 +1,22 @@
-import {
-  CalendarDays,
-  CircleAlert,
-  CircleCheck,
-  CircleHelp,
-  Eye,
-  FastForward,
-  Globe,
-  Info,
-  Moon,
-  Newspaper,
-  Pause,
-  Play,
-  RefreshCw,
-  RotateCw,
-  Sun,
-  Sunset,
-  Tag,
-  TrainFront,
-  Wallet,
-} from 'lucide-react';
+import { CalendarDays, CircleAlert, CircleCheck, Info, Newspaper, Pause } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BuildDock } from './components/BuildDock';
-import { HelpDialog, LoadingScreen, NewMapDialog } from './components/Dialogs';
+import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
+import { Directory } from './components/Directory';
+import { Logo, SpeedIcon } from './components/icons';
 import { Minimap } from './components/Minimap';
 import { SidePanels } from './components/SidePanels';
 import { VehiclePanel } from './components/VehiclePanel';
 import { fmtDate, fmtMoney } from './format';
+import { usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
-import type { GameUIState, LightingMode } from './types';
+import type { GameUIState } from './types';
 
 const SPEEDS = [
-  { v: 0, label: 'Pausar (Espaço)', icon: <Pause size={14} /> },
-  { v: 1, label: '1×', icon: <Play size={14} /> },
-  { v: 2, label: '2×', icon: <FastForward size={14} /> },
-  { v: 4, label: '4×', icon: <span className="x4">4×</span> },
-];
-
-const LIGHTS: { id: LightingMode; label: string; icon: JSX.Element }[] = [
-  { id: 'day', label: 'Dia', icon: <Sun size={13} /> },
-  { id: 'golden', label: 'Dourado', icon: <Sunset size={13} /> },
-  { id: 'night', label: 'Noite', icon: <Moon size={13} /> },
+  { v: 0, label: 'Pausar (Espaço)', icon: <Pause size={15} fill="currentColor" strokeWidth={1.5} /> },
+  { v: 1, label: 'Velocidade normal', icon: <SpeedIcon n={1} /> },
+  { v: 2, label: 'Velocidade 2×', icon: <SpeedIcon n={2} /> },
+  { v: 4, label: 'Velocidade 4×', icon: <SpeedIcon n={3} /> },
 ];
 
 const TOAST_ICONS = {
@@ -57,43 +34,46 @@ function afterPaint(fn: () => void) {
   return () => cancelAnimationFrame(id);
 }
 
+const INITIAL: GameUIState = {
+  seed: 0,
+  day: 0,
+  money: 750000,
+  speed: 1,
+  light: 'golden',
+  fps: 60,
+  trainCount: 0,
+  roadCount: 0,
+  tool: 'pan',
+  signalType: 0,
+  bridgeKind: 'rail',
+  stationMode: 'station',
+  stationAxis: 0,
+  roadStopKind: 'bus',
+  terraMode: 'raise',
+  labels: true,
+  orbit: false,
+  followKey: null,
+  list: 'fleet',
+  directory: { counts: { stations: 0, towns: 0, industries: 0 }, stations: [], towns: [], industries: [] },
+  vehicles: [],
+  vehicle: null,
+  station: null,
+  industry: null,
+  town: null,
+  railDepot: null,
+  depot: null,
+  hover: null,
+  cursorTag: null,
+  toasts: [],
+  dialog: null,
+};
+
 export default function App() {
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<Scene3D | null>(null);
   const [loading, setLoading] = useState(true);
-  const [askNewMap, setAskNewMap] = useState(false);
-  const [ui, setUi] = useState<GameUIState>({
-    seed: 0,
-    day: 0,
-    money: 750000,
-    speed: 1,
-    light: 'golden',
-    fps: 60,
-    trainCount: 0,
-    roadCount: 0,
-    tool: 'pan',
-    signalType: 0,
-    bridgeKind: 'rail',
-    stationMode: 'station',
-    stationAxis: 0,
-    roadStopKind: 'bus',
-    terraMode: 'raise',
-    labels: true,
-    orbit: false,
-    followKey: null,
-    vehiclesOpen: true,
-    vehicles: [],
-    vehicle: null,
-    station: null,
-    industry: null,
-    town: null,
-    railDepot: null,
-    depot: null,
-    hover: null,
-    cursorTag: null,
-    toasts: [],
-    showHelp: false,
-  });
+  const [ui, setUi] = useState(INITIAL);
+  const [prefs, setPrefs] = usePrefs();
 
   useEffect(() => {
     const cancel = afterPaint(() => {
@@ -111,11 +91,18 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => sceneRef.current?.setUiScale(prefs.scale), [prefs.scale, loading]);
+
   const s = useCallback(() => sceneRef.current, []);
   const cursorRef = useCallback((el: HTMLDivElement | null) => sceneRef.current?.attachCursorTag(el), []);
+  const closeDialog = () => s()?.setDialog(null);
+  const select = (key: string) => {
+    s()?.selectVehicle(key);
+    s()?.focusVehicle(key);
+  };
 
   const newMap = (seed: number) => {
-    setAskNewMap(false);
+    closeDialog();
     setLoading(true);
     afterPaint(() => {
       s()?.loadSeed(seed);
@@ -128,75 +115,37 @@ export default function App() {
       <div ref={hostRef} className="viewport" />
       <div className="vignette" />
 
-      {/* TopBar moderna e completa */}
-      <div className={`topbar glass ${ui.speed === 0 ? 'paused' : ''}`}>
-        <div className="brand">
-          <div className="logo">
-            <TrainFront size={18} />
-          </div>
-          <div>
-            <div className="title">Ferrovias Horizonte 3D</div>
-            <div className="sub">
-              {ui.speed === 0
-                ? 'Pausado'
-                : `${ui.trainCount} ${ui.trainCount === 1 ? 'trem' : 'trens'} · ${ui.roadCount} rodoviário${ui.roadCount === 1 ? '' : 's'} · ${ui.fps} FPS`}
-            </div>
-          </div>
-        </div>
-        <div className="divider" />
-        <div className={`stat money ${ui.money < 0 ? 'neg' : ''}`} title="Caixa da companhia">
-          <Wallet size={15} />
-          <span>{fmtMoney(ui.money)}</span>
-        </div>
-        <div className="stat" title="Data atual">
-          <CalendarDays size={15} />
-          <span>{fmtDate(ui.day)}</span>
-        </div>
-        <div className="divider" />
-        <div className="segmented">
+      <div className="company panel">
+        <button className="menu-btn" onClick={() => s()?.setDialog('menu')} title="Menu (Esc)" aria-label="Abrir o menu">
+          <Logo size={32} />
+          <span className="company-name">Kargo Lines</span>
+        </button>
+        <span className={`cash ${ui.money < 0 ? 'neg' : ''}`} title="Caixa da companhia">{fmtMoney(ui.money)}</span>
+        {prefs.fps && <span className="fps">{ui.fps} FPS</span>}
+      </div>
+
+      <div className={`clock panel ${ui.speed === 0 ? 'paused' : ''}`}>
+        <span className="clock-date">
+          <CalendarDays size={16} />
+          {fmtDate(ui.day)}
+        </span>
+        <div className="speeds">
           {SPEEDS.map((sp) => (
-            <button key={sp.v} className={ui.speed === sp.v ? 'active' : ''} onClick={() => s()?.setSpeed(sp.v)} title={sp.label}>
+            <button key={sp.v} className={ui.speed === sp.v ? 'active' : ''} aria-pressed={ui.speed === sp.v} onClick={() => s()?.setSpeed(sp.v)} title={sp.label} aria-label={sp.label}>
               {sp.icon}
             </button>
           ))}
         </div>
-        <button className="icon-btn" onClick={() => s()?.toggleHelp()} title="Atalhos (?)">
-          <CircleHelp size={16} />
-        </button>
       </div>
 
-      {/* Controles de clima e câmera no topo direito */}
-      <div className="top-right-group">
-        <div className="hud-chip glass">
-          <div className="segmented">
-            {LIGHTS.map((m) => (
-              <button key={m.id} className={ui.light === m.id ? 'active' : ''} onClick={() => s()?.setLighting(m.id)} title={m.label}>
-                {m.icon}
-                <span>{m.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="hud-chip glass cam-mini">
-          <button onClick={() => s()?.focusNextTrain()} title="Seguir próximo trem"><Eye size={14} /></button>
-          <button onClick={() => s()?.focusOverview()} title="Visão geral"><Globe size={14} /></button>
-          <button className={ui.orbit ? 'active' : ''} onClick={() => s()?.toggleAutoOrbit()} title="Girar câmera"><RotateCw size={14} /></button>
-          <button className={ui.labels ? 'active' : ''} onClick={() => s()?.toggleLabels()} title="Mostrar/ocultar nomes"><Tag size={14} /></button>
-          <button onClick={() => setAskNewMap(true)} title={`Novo mapa (atual #${ui.seed})`}><RefreshCw size={14} /></button>
-        </div>
-      </div>
+      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onVisit={(k, id) => s()?.visit(k, id)} />
 
-      {/* Painéis laterais: Frota + Contextual (Estação / Cidade / Depósito / Garagem) */}
       <SidePanels
         ui={ui}
-        onToggleVehicles={() => s()?.toggleVehicles()}
         onToggleStop={(k) => s()?.toggleStop(k)}
-        onSelect={(k) => {
-          s()?.selectVehicle(k);
-          s()?.focusVehicle(k);
-        }}
-        onFollow={(k) => s()?.follow(k)}
-        onClosePanel={() => s()?.closePanels()}
+        onSelect={select}
+        onVisit={(k, id) => s()?.visit(k, id)}
+        onClose={() => s()?.closePanels()}
         onBuyTrain={(d, kind) => s()?.buyTrainPreset(d, kind)}
         onBuyRoad={(d, c) => s()?.buyRoadVehicle(d, c)}
         onAdCampaign={(id) => s()?.townAdCampaign(id)}
@@ -213,6 +162,7 @@ export default function App() {
           onReverse={(k) => s()?.reverseTrain(k)}
           onSendToDepot={(k) => s()?.sendToDepot(k)}
           onFollow={(k) => s()?.follow(k)}
+          onLocate={(k) => s()?.focusVehicle(k)}
           onSell={(k) => s()?.sellVehicle(k)}
           onOrder={(k, a) => s()?.editOrders(k, a)}
           onPick={(on) => s()?.setOrderPick(on)}
@@ -220,20 +170,19 @@ export default function App() {
         />
       )}
 
-      <Minimap getScene={s} />
+      <Minimap getScene={s} ui={ui} scale={prefs.scale} />
 
-      {/* Info compacta do tile sob o mouse */}
       {ui.hover && (
-        <div className="tile-info glass">
-          <div className="ti-title">{ui.hover.title}</div>
-          <div className="ti-sub">
-            {ui.hover.sub ? `${ui.hover.sub} · ` : ''}
-            {ui.hover.altitude} m{ui.hover.slope ? ' (encosta)' : ''} · {ui.hover.coords}
-          </div>
+        <div className="tile-info panel">
+          <b>{ui.hover.title}</b>
+          <span>
+            {ui.hover.sub && `${ui.hover.sub}, `}
+            {ui.hover.altitude} m{ui.hover.slope && ', encosta'}
+            <em>{ui.hover.coords}</em>
+          </span>
         </div>
       )}
 
-      {/* Dock principal de construção */}
       <BuildDock
         ui={ui}
         onTool={(t) => s()?.setTool(t)}
@@ -245,23 +194,23 @@ export default function App() {
         onTerraMode={(m) => s()?.setTerraMode(m)}
       />
 
-      {/* Toasts */}
-      <div className="toasts">
+      <div className="toasts" role="status">
         {ui.toasts.map((t) => {
           const Icon = TOAST_ICONS[t.kind];
           return (
-            <div key={t.id} className={`toast glass t-${t.kind}`}>
-              <Icon size={16} />
+            <div key={t.id} className={`toast panel t-${t.kind}`}>
+              <Icon size={19} />
               <div>
-                <div className="toast-title">{t.title}</div>
-                {t.text && <div className="toast-text">{t.text}</div>}
+                <b>{t.title}</b>
+                {t.text && <p>{t.text}</p>}
               </div>
+              {t.at && <button className="btn" onClick={() => s()?.flyTo(t.at!.x, t.at!.y)}>Ver</button>}
             </div>
           );
         })}
       </div>
 
-      {/* Etiqueta de custo/erro seguindo o cursor */}
+      {/* custo ou motivo do erro, colado no cursor */}
       {ui.cursorTag && (
         <div ref={cursorRef} className={`cursor-tag tag-${ui.cursorTag.kind}`}>
           <div>{ui.cursorTag.text}</div>
@@ -269,8 +218,20 @@ export default function App() {
         </div>
       )}
 
-      {ui.showHelp && <HelpDialog onClose={() => s()?.toggleHelp()} />}
-      {askNewMap && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={() => setAskNewMap(false)} />}
+      {ui.dialog === 'menu' && (
+        <MenuDialog
+          seed={ui.seed}
+          prefs={prefs}
+          labels={ui.labels}
+          onPrefs={setPrefs}
+          onLabels={() => s()?.toggleLabels()}
+          onHelp={() => s()?.setDialog('help')}
+          onNewMap={() => s()?.setDialog('newmap')}
+          onClose={closeDialog}
+        />
+      )}
+      {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
+      {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {loading && <LoadingScreen />}
     </div>
   );

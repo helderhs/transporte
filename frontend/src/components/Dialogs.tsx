@@ -1,40 +1,123 @@
-import { Dices, Map as MapIcon, TrainFront, X } from 'lucide-react';
-import { useState } from 'react';
+import { CircleHelp, Dices, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { SCALES, type Prefs } from '../prefs';
+import type { CarView } from '../types';
+import { ConsistStrip } from './ConsistStrip';
+import { Logo } from './icons';
+import { Modal } from './Window';
 
-const HELP_ROWS: [string, string][] = [
-  ['Arrastar (Mover)', 'Mover o mapa paralelo ao chão'],
-  ['Botão direito / meio', 'Girar e inclinar a câmera'],
-  ['Roda do mouse', 'Zoom direto no cursor'],
-  ['Clique', 'Abrir trem, estação, cidade, indústria ou depósito'],
-  ['Clique no minimapa', 'Levar a câmera até o ponto'],
-  ['W A S D / Q E / Shift', 'Mover, girar e acelerar câmera'],
-  ['1 – 6', 'Trilhos, Sinais, Ponte, Túnel, Estação, Depósito'],
-  ['7 – 9', 'Estrada, Ponto, Garagem'],
-  ['T / B (ou Delete)', 'Terreno / Demolir'],
-  ['R', 'Girar eixo da estação'],
-  ['Espaço / Esc', 'Pausar / Voltar para Mover ou fechar'],
+const HELP: [string, [string[], string][]][] = [
+  [
+    'Câmera',
+    [
+      [['Arrastar'], 'Mover o mapa'],
+      [['Botão direito'], 'Girar e inclinar'],
+      [['Roda'], 'Aproximar no cursor'],
+      [['W', 'A', 'S', 'D'], 'Mover (Shift acelera)'],
+      [['Q', 'E'], 'Girar'],
+    ],
+  ],
+  [
+    'Construir',
+    [
+      [['1', '–', '6'], 'Ferrovia: trilhos a depósito'],
+      [['7', '–', '9'], 'Rodovia: estrada, parada, garagem'],
+      [['T'], 'Relevo'],
+      [['B'], 'Demolir'],
+      [['R'], 'Girar a estação'],
+      [['H'], 'Voltar a mover'],
+    ],
+  ],
+  [
+    'Jogo',
+    [
+      [['Clique'], 'Abrir trem, estação, cidade, indústria ou depósito'],
+      [['Espaço'], 'Pausar e continuar'],
+      [['Esc'], 'Cancelar, fechar ou abrir o menu'],
+      [['?'], 'Esta ajuda'],
+    ],
+  ],
 ];
 
 export function HelpDialog({ onClose }: { onClose: () => void }) {
   return (
-    <div className="modal-bg" onClick={onClose}>
-      <div className="help-modal glass" role="dialog" aria-label="Controles" onClick={(e) => e.stopPropagation()}>
-        <div className="ctx-head">
-          <div className="ctx-titles ctx-title">Controles</div>
-          <button className="ctx-close" onClick={onClose} title="Fechar (Esc)"><X size={14} /></button>
-        </div>
-        <table className="help-table">
-          <tbody>
-            {HELP_ROWS.map(([k, v]) => (
-              <tr key={k}>
-                <td><kbd>{k}</kbd></td>
-                <td>{v}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <Modal title="Controles" className="help" onClose={onClose}>
+      <div className="help-cols">
+        {HELP.map(([group, rows]) => (
+          <section key={group}>
+            <h3>{group}</h3>
+            <dl>
+              {rows.map(([keys, what]) => (
+                <div key={what}>
+                  <dt>{keys.map((k) => (k === '–' ? <span key={k}>a</span> : <kbd key={k}>{k}</kbd>))}</dt>
+                  <dd>{what}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
       </div>
-    </div>
+    </Modal>
+  );
+}
+
+function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button className="opt" role="switch" aria-checked={on} onClick={() => onChange(!on)}>
+      <span>{label}</span>
+      <i className="switch" />
+    </button>
+  );
+}
+
+export interface MenuDialogProps {
+  seed: number;
+  prefs: Prefs;
+  labels: boolean;
+  onPrefs: (p: Partial<Prefs>) => void;
+  onLabels: () => void;
+  onHelp: () => void;
+  onNewMap: () => void;
+  onClose: () => void;
+}
+
+export function MenuDialog(p: MenuDialogProps) {
+  const [full, setFull] = useState(!!document.fullscreenElement);
+  useEffect(() => {
+    const sync = () => setFull(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  const toggleFull = () => (full ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+  const item = (icon: ReactNode, label: string, onClick: () => void, primary = false) => (
+    <button className={`menu-item ${primary ? 'primary' : ''}`} onClick={onClick}>
+      {icon}
+      {label}
+    </button>
+  );
+  return (
+    <Modal title="Jogo pausado" className="menu" onClose={p.onClose}>
+      <div className="menu-items">
+        {item(<Play size={18} />, 'Continuar', p.onClose, true)}
+        {item(<MapIcon size={18} />, 'Novo mapa', p.onNewMap)}
+        {item(<CircleHelp size={18} />, 'Controles', p.onHelp)}
+        {item(full ? <Minimize size={18} /> : <Maximize size={18} />, full ? 'Sair da tela cheia' : 'Tela cheia', toggleFull)}
+      </div>
+      <h3>Interface</h3>
+      <div className="opt">
+        <span>Tamanho</span>
+        <div className="seg">
+          {SCALES.map(([k, label]) => (
+            <button key={k} className={p.prefs.scale === k ? 'active' : ''} aria-pressed={p.prefs.scale === k} onClick={() => p.onPrefs({ scale: k })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
+      <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />
+      <p className="muted menu-seed">Mapa nº {p.seed}</p>
+    </Modal>
   );
 }
 
@@ -46,45 +129,44 @@ export function NewMapDialog({ seed, onStart, onClose }: { seed: number; onStart
   const parsed = Number(value);
   const valid = value !== '' && Number.isInteger(parsed) && parsed > 0;
   return (
-    <div className="modal-bg" onClick={onClose}>
+    <Modal title="Novo mapa" className="newmap" onClose={onClose}>
       <form
-        className="help-modal newmap glass"
-        role="dialog"
-        aria-label="Novo mapa"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}
         onSubmit={(e) => {
           e.preventDefault();
           if (valid) onStart(parsed);
         }}
       >
-        <div className="ctx-head">
-          <div className="ctx-badge"><MapIcon size={16} /></div>
-          <div className="ctx-titles">
-            <div className="ctx-title">Novo mapa</div>
-            <div className="ctx-sub">A partida atual (mapa {seed}) será perdida.</div>
-          </div>
-          <button type="button" className="ctx-close" onClick={onClose} title="Fechar (Esc)"><X size={14} /></button>
-        </div>
-        <label className="ctx-sec" htmlFor="map-seed">Número do mapa</label>
+        <p className="warn">A partida atual (mapa nº {seed}) será perdida.</p>
+        <label htmlFor="map-seed">Número do mapa</label>
         <div className="seed-row">
           <input id="map-seed" autoFocus inputMode="numeric" value={value} maxLength={9} onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))} />
-          <button type="button" className="mini-btn" onClick={() => setValue(randomSeed())}><Dices size={14} /> Sortear</button>
+          <button type="button" className="btn" onClick={() => setValue(randomSeed())}><Dices size={16} /> Sortear</button>
         </div>
-        <div className="muted seed-hint">O mesmo número sempre gera o mesmo mapa.</div>
-        <button type="submit" className="primary-btn" disabled={!valid}>Gerar mapa</button>
+        <p className="muted">O mesmo número sempre gera o mesmo mapa.</p>
+        <button type="submit" className="menu-item primary" disabled={!valid}>Gerar mapa</button>
       </form>
-    </div>
+    </Modal>
   );
 }
+
+const LOADING_TRAIN: CarView[] = [
+  { spec: 'mogul', cargo: null, fill: 0 },
+  { spec: 'coach', cargo: 'pax', fill: 0 },
+  { spec: 'coach', cargo: 'pax', fill: 0 },
+  { spec: 'coach', cargo: 'mail', fill: 0 },
+  { spec: 'hopper', cargo: 'coal', fill: 0.9 },
+  { spec: 'hopper', cargo: 'grain', fill: 0.9 },
+];
 
 export function LoadingScreen() {
   return (
     <div className="loading">
-      <div className="loading-logo"><TrainFront size={34} /></div>
-      <div className="loading-title">Ferrovias Horizonte</div>
-      <div className="loading-track"><span /></div>
-      <div className="muted">Preparando o terreno, as cidades e as linhas…</div>
+      <Logo size={76} />
+      <h1>Kargo Lines</h1>
+      <div className="loading-track">
+        <ConsistStrip cars={LOADING_TRAIN} />
+      </div>
+      <p>Preparando o terreno, as cidades e as linhas</p>
     </div>
   );
 }

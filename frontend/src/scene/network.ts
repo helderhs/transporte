@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { structureInward } from '@engine/rail/graph';
+import { straightTrack, trackLinked } from '@engine/rail/curve';
 import { bit, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
+import { RailBuilder } from './rails';
+import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP } from './roads';
+import { StripBuilder } from './strips';
 import { ELEV } from './terrain';
 import type { ProceduralTextures } from './textures';
 
@@ -92,36 +96,6 @@ export interface NetworkResult {
   dispose: () => void;
 }
 
-function makeStripMatrix(
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  width: number,
-  height: number,
-  yOffset = 0,
-): THREE.Matrix4 {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const dz = bz - az;
-  const len = Math.hypot(dx, dy, dz) || 1;
-  const mx = (ax + bx) * 0.5;
-  const my = (ay + by) * 0.5 + yOffset;
-  const mz = (az + bz) * 0.5;
-
-  const xAxis = new THREE.Vector3(dx / len, dy / len, dz / len);
-  const up = new THREE.Vector3(0, 1, 0);
-  const zAxis = new THREE.Vector3().crossVectors(xAxis, up).normalize();
-  const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
-
-  const mat = new THREE.Matrix4();
-  mat.makeBasis(xAxis.multiplyScalar(len), yAxis.multiplyScalar(height), zAxis.multiplyScalar(width));
-  mat.setPosition(mx, my, mz);
-  return mat;
-}
-
 function addInstanced(
   parent: THREE.Group,
   geo: THREE.BufferGeometry,
@@ -142,19 +116,6 @@ function addInstanced(
 
 const BOX = markShared(new THREE.BoxGeometry(1, 1, 1));
 
-/** Seção trapezoidal do lastro: base larga (1.0) e topo chanfrado (0.62) ao longo de X (talude real!). */
-function makeTrapezoidBallastGeo(): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(1, 1, 1);
-  const pos = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    if (pos.getY(i) > 0) pos.setZ(i, pos.getZ(i) * 0.62);
-  }
-  g.computeVertexNormals();
-  return g;
-}
-
-const BALLAST_TRAP_GEO = markShared(makeTrapezoidBallastGeo());
-const BALLAST_HUB_GEO = markShared(new THREE.CylinderGeometry(0.31, 0.5, 1, 10));
 const POLE_SHAFT_GEO = markShared(new THREE.CylinderGeometry(0.016, 0.024, 0.62, 6));
 const POLE_INS_GEO = markShared(new THREE.CylinderGeometry(0.01, 0.012, 0.028, 6));
 const BUFFER_PAD_GEO = markShared(new THREE.CylinderGeometry(0.024, 0.024, 0.024, 8));
@@ -219,6 +180,20 @@ const TUNNEL_ARCH_GEO = markShared(makeTunnelArchGeo());
 const TUNNEL_RIM_GEO = markShared(makeTunnelRimGeo());
 const TUNNEL_WING_GEO = markShared(makeTunnelWingGeo());
 
+/** Ponto do poste na calçada: numa esquina ou curva, no canto de dentro (o de fora cairia na grama). */
+function lampSpot(road: number, x: number, y: number): [number, number] {
+  const pick = [x % 2 === 0 ? 1 : 0, y % 2 === 0 ? 1 : 0];
+  const has = (e: number) => (road >> e) & 1;
+  const alongX = has(1) || has(3);
+  const alongY = has(0) || has(2);
+  // com braço nos dois eixos, só vale um canto entre dois braços
+  if (alongX && alongY) return [has(pick[0] ? 1 : 3) ? (pick[0] ? 0.79 : 0.21) : pick[0] ? 0.21 : 0.79, has(pick[1] ? 2 : 0) ? (pick[1] ? 0.79 : 0.21) : pick[1] ? 0.21 : 0.79];
+  // fim de rua: do lado de onde a rua vem
+  if (alongX) pick[0] = has(1) && has(3) ? pick[0] : has(1);
+  else pick[1] = has(0) && has(2) ? pick[1] : has(2);
+  return [pick[0] ? 0.79 : 0.21, pick[1] ? 0.79 : 0.21];
+}
+
 export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBounds): NetworkResult {
   const N = w.size;
   const bx0 = bounds ? Math.max(0, bounds.x0) : 0;
@@ -228,16 +203,10 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   const group = new THREE.Group();
   const emissiveMaterials: THREE.MeshStandardMaterial[] = [];
 
-  const roadMats: THREE.Matrix4[] = [];
-  const roadHubMats: THREE.Matrix4[] = [];
-  const sidewalkMats: THREE.Matrix4[] = [];
-  const dashMats: THREE.Matrix4[] = [];
-  const ballastMats: THREE.Matrix4[] = [];
-  const ballastHubMats: THREE.Matrix4[] = [];
-  const tieMats: THREE.Matrix4[] = [];
-  const tieColors: THREE.Color[] = [];
-  const railWebMats: THREE.Matrix4[] = [];
-  const railMats: THREE.Matrix4[] = [];
+  const rails = new RailBuilder();
+  /** tile em construção: a pista acompanha só os cantos dele */
+  let cur: [number, number] = [0, 0];
+  const roads = new StripBuilder((px, pz) => zLocal(cur[0], cur[1], px - cur[0], pz - cur[1]));
   const poleMats: THREE.Matrix4[] = [];
   const lampMats: THREE.Matrix4[] = [];
   const glowMats: THREE.Matrix4[] = [];
@@ -257,20 +226,13 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
     roughness: 0.9,
   });
 
-  const asphaltMat = new THREE.MeshStandardMaterial({
-    map: tex.asphaltMap,
-    bumpMap: tex.asphaltBump,
-    bumpScale: 0.03,
-    roughness: 0.86,
-    metalness: 0.04,
-  });
+  const roadMat = new THREE.MeshStandardMaterial({ map: tex.roadAtlas, roughness: 0.9, metalness: 0.02 });
+  const bedMat = new THREE.MeshStandardMaterial({ map: tex.ballastMap, vertexColors: true, roughness: 0.98, metalness: 0 });
   const ballastSharedMat = new THREE.MeshStandardMaterial({ map: tex.ballastMap, roughness: 0.98, metalness: 0.0 });
   const tieSharedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
   const railWebSharedMat = new THREE.MeshStandardMaterial({ color: 0x4b3e33, roughness: 0.72, metalness: 0.48 });
   const railSharedMat = new THREE.MeshStandardMaterial({ color: 0xdce4ee, roughness: 0.2, metalness: 0.94 });
   const TIE_TONES = [new THREE.Color(0x4c3c2f), new THREE.Color(0x5b4838), new THREE.Color(0x64513f)];
-  const dashSharedMat = new THREE.MeshStandardMaterial({ color: 0xcfcac0, roughness: 0.82 });
-  const sidewalkSharedMat = new THREE.MeshStandardMaterial({ color: 0xc8c1b4, roughness: 0.9 });
 
   const bridgeMats: BridgeMaterials = {
     stone: stoneMat,
@@ -278,9 +240,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
     steel: new THREE.MeshStandardMaterial({ color: 0x455a6e, roughness: 0.36, metalness: 0.66 }),
     steelDark: new THREE.MeshStandardMaterial({ color: 0x2c3b49, roughness: 0.42, metalness: 0.74 }),
     roadGuard: new THREE.MeshStandardMaterial({ color: 0x8a95a0, roughness: 0.46, metalness: 0.5 }),
-    asphalt: asphaltMat,
-    sidewalk: sidewalkSharedMat,
-    dash: dashSharedMat,
+    asphalt: roadMat,
     ballast: ballastSharedMat,
     tie: new THREE.MeshStandardMaterial({ color: 0x564536, roughness: 0.94 }),
     rail: railSharedMat,
@@ -324,294 +284,38 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       const track = w.track[i];
 
       if (road && o !== Obj.Depot && o !== Obj.BridgeHead) {
-        const town = !!w.roadTown[i];
-        const cx = x + 0.5;
-        const cz = y + 0.5;
-        const cy = zLocal(x, y, 0.5, 0.5);
+        cur = [x, y];
+        addRoadTile(roads, w, x, y);
 
-        // junta circular suave alinhada à inclinação real do tile
-        roadHubMats.push(makeSlopePadMatrix(x, y, town ? 0.21 : 0.17, 0.044, town ? 0.21 : 0.17, 0.022));
-
-        if (town) {
-          // calçada central alinhada à inclinação real do tile (sem degrau nem placa flutuando!)
-          sidewalkMats.push(makeSlopePadMatrix(x, y, 0.68, 0.036, 0.68, 0.012));
-
-          // postes de luz alternados nas ruas da cidade + halo quente alinhado à rampa
-          if ((x + y) % 2 === 0 && o === Obj.None && !track) {
-            const ou = x % 2 === 0 ? 0.79 : 0.21;
-            const ov = y % 2 === 0 ? 0.79 : 0.21;
-            const ox = x + ou;
-            const oz = y + ov;
-            const py = zLocal(x, y, ou, ov);
-            const pm = new THREE.Matrix4().makeScale(0.025, 0.44, 0.025);
-            pm.setPosition(ox, py + 0.22, oz);
-            poleMats.push(pm);
-            lampMats.push(new THREE.Matrix4().makeTranslation(ox, py + 0.45, oz));
-            const gm = makeSlopePadMatrix(x, y, 1.05, 1.05, 1.05, 0.048);
-            gm.setPosition(ox, py + 0.048, oz);
-            gm.multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
-            glowMats.push(gm);
-          }
-        }
-
-        for (let e = 0; e < 4; e++) {
-          if (!(road & (1 << e))) continue;
-          const [eu, ev] = EDGE_MID[e];
-          const ex = x + eu;
-          const ez = y + ev;
-          const ey = zLocal(x, y, eu, ev);
-          // se o tile for inclinado em rampa, dá uma pequena folga de altura na calçada para cobrir o encontro
-          roadMats.push(makeStripMatrix(cx, cy, cz, ex, ey, ez, town ? 0.38 : 0.32, 0.046, 0.024));
-          if (town) sidewalkMats.push(makeStripMatrix(cx, cy, cz, ex, ey, ez, 0.66, 0.042, 0.012));
-          if (!track) {
-            const mx0 = cx + (ex - cx) * 0.36;
-            const my0 = cy + (ey - cy) * 0.36;
-            const mz0 = cz + (ez - cz) * 0.36;
-            const mx1 = cx + (ex - cx) * 0.86;
-            const my1 = cy + (ey - cy) * 0.86;
-            const mz1 = cz + (ez - cz) * 0.86;
-            dashMats.push(makeStripMatrix(mx0, my0, mz0, mx1, my1, mz1, 0.02, 0.007, 0.049));
-          }
-
-          const arms = ((road & 1) ? 1 : 0) + ((road & 2) ? 1 : 0) + ((road & 4) ? 1 : 0) + ((road & 8) ? 1 : 0);
-          if (town && arms >= 3 && !track) {
-            const zfx = cx + (ex - cx) * 0.46;
-            const zfz = cz + (ez - cz) * 0.46;
-            const zfy = cy + (ey - cy) * 0.46;
-            const px = -(ez - cz) * 2;
-            const pz = (ex - cx) * 2;
-            for (const s of [-0.1, -0.035, 0.035, 0.1]) {
-              dashMats.push(
-                makeStripMatrix(
-                  zfx + px * s - (ex - cx) * 0.1, zfy, zfz + pz * s - (ez - cz) * 0.1,
-                  zfx + px * s + (ex - cx) * 0.1, zfy, zfz + pz * s + (ez - cz) * 0.1,
-                  0.022, 0.007, 0.05,
-                ),
-              );
-            }
-          }
+        // postes de luz alternados nas ruas da cidade + halo quente alinhado à rampa
+        if (w.roadTown[i] && (x + y) % 2 === 0 && o === Obj.None && !track) {
+          const [ou, ov] = lampSpot(road, x, y);
+          const ox = x + ou;
+          const oz = y + ov;
+          const py = zLocal(x, y, ou, ov);
+          const pm = new THREE.Matrix4().makeScale(0.025, 0.44, 0.025);
+          pm.setPosition(ox, py + 0.22, oz);
+          poleMats.push(pm);
+          lampMats.push(new THREE.Matrix4().makeTranslation(ox, py + 0.45, oz));
+          const gm = makeSlopePadMatrix(x, y, 1.05, 1.05, 1.05, 0.066);
+          gm.setPosition(ox, py + 0.066, oz);
+          gm.multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+          glowMats.push(gm);
         }
       }
 
       if (track && o !== Obj.BridgeHead) {
         const tunY = o === Obj.Tunnel ? (w.tunnels[w.objData[i]]?.h ?? w.tileBase(x, y)) * ELEV : null;
-        const straightOnly = o === Obj.Tunnel || o === Obj.Station || o === Obj.RailDepot || o === Obj.Waypoint || !!road;
-
-        /** Procura a direção única conectada no tile vizinho através da borda `e`. */
-        const neighborDir = (e: number): { dx: number; dz: number; hasLink: boolean; isStraightTile: boolean } => {
-          const nx = x + EDGE_DX[e];
-          const ny = y + EDGE_DY[e];
-          if (!w.inside(nx, ny)) return { dx: 0, dz: 0, hasLink: true, isStraightTile: true };
-          const ni = w.idx(nx, ny);
-          const nObj = w.obj[ni];
-          const opp = opposite(e);
-          const nStraight =
-            nObj === Obj.BridgeHead ||
-            nObj === Obj.Tunnel ||
-            nObj === Obj.Station ||
-            nObj === Obj.RailDepot ||
-            nObj === Obj.Waypoint ||
-            !!w.road[ni];
-          if (nObj === Obj.BridgeHead || nObj === Obj.Tunnel || nObj === Obj.RailDepot) {
-            return { dx: EDGE_DX[e], dz: EDGE_DY[e], hasLink: !!w.track[ni], isStraightTile: true };
-          }
-          const nb = w.track[ni];
-          if (!nb) return { dx: 0, dz: 0, hasLink: false, isStraightTile: false };
-          const matches: [number, number][] = [];
-          for (let np = 0; np < 6; np++) {
-            if (!(nb & bit(np))) continue;
-            const [a, b] = PIECE_EDGES[np];
-            if (a !== opp && b !== opp) continue;
-            const other = a === opp ? b : a;
-            const p0 = EDGE_MID[opp];
-            const p1 = EDGE_MID[other];
-            const dl = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1;
-            matches.push([(p1[0] - p0[0]) / dl, (p1[1] - p0[1]) / dl]);
-          }
-          if (matches.length === 1) return { dx: matches[0][0], dz: matches[0][1], hasLink: true, isStraightTile: nStraight };
-          return { dx: 0, dz: 0, hasLink: matches.length > 0, isStraightTile: nStraight };
-        };
-
         for (let p = 0; p < 6; p++) {
           if (!(track & bit(p))) continue;
           const [e0, e1] = PIECE_EDGES[p];
           const g = pieceGeom(p);
-          const ax = x + g.a[0];
-          const az = y + g.a[1];
-          const bx = x + g.b[0];
-          const bz = y + g.b[1];
           // dentro da boca do túnel o trilho segue reto e plano na cota do túnel (sem escalar o morro!)
           const ay = tunY !== null ? tunY : zLocal(x, y, g.a[0], g.a[1]);
           const by = tunY !== null ? tunY : zLocal(x, y, g.b[0], g.b[1]);
-
-          const endX = o === Obj.Tunnel ? ax + (bx - ax) * 0.78 : bx;
-          const endY = o === Obj.Tunnel ? ay + (by - ay) * 0.78 : by;
-          const endZ = o === Obj.Tunnel ? az + (bz - az) * 0.78 : bz;
-
-          const baseLen = Math.hypot(endX - ax, endZ - az) || 1;
-          const n0 = straightOnly ? { dx: g.d[0], dz: g.d[1], hasLink: true, isStraightTile: true } : neighborDir(e0);
-          const n1 = straightOnly ? { dx: g.d[0], dz: g.d[1], hasLink: true, isStraightTile: true } : neighborDir(e1);
-
-          // verifica se há exatamente 1 peça saindo desta borda aqui dentro (senão mantém tangente reta na bifurcação)
-          const edgeSelfCount = (edge: number) => {
-            let cnt = 0;
-            for (let sp = 0; sp < 6; sp++) {
-              if (!(track & bit(sp))) continue;
-              const [sa, sb] = PIECE_EDGES[sp];
-              if (sa === edge || sb === edge) cnt++;
-            }
-            return cnt;
-          };
-
-          // bissetriz suave compartilhada com o vizinho (continuidade C1 nas curvas de 45° — zero "V"!).
-          // Se o vizinho for straightOnly (passagem de nível, estação, túnel, ponte, depósito), adota a tangente EXATA dele!
-          let t0x = g.d[0];
-          let t0z = g.d[1];
-          if (!straightOnly && edgeSelfCount(e0) === 1 && n0.hasLink && (n0.dx || n0.dz)) {
-            const inX = -n0.dx;
-            const inZ = -n0.dz;
-            const dot = inX * g.d[0] + inZ * g.d[1];
-            if (dot > 0.25) {
-              if (n0.isStraightTile) {
-                t0x = inX;
-                t0z = inZ;
-              } else {
-                const bxv = inX + g.d[0];
-                const bzv = inZ + g.d[1];
-                const bl = Math.hypot(bxv, bzv) || 1;
-                t0x = bxv / bl;
-                t0z = bzv / bl;
-              }
-            }
-          }
-          let t1x = g.d[0];
-          let t1z = g.d[1];
-          if (!straightOnly && edgeSelfCount(e1) === 1 && n1.hasLink && (n1.dx || n1.dz)) {
-            const dot = n1.dx * g.d[0] + n1.dz * g.d[1];
-            if (dot > 0.25) {
-              if (n1.isStraightTile) {
-                t1x = n1.dx;
-                t1z = n1.dz;
-              } else {
-                const bxv = n1.dx + g.d[0];
-                const bzv = n1.dz + g.d[1];
-                const bl = Math.hypot(bxv, bzv) || 1;
-                t1x = bxv / bl;
-                t1z = bzv / bl;
-              }
-            }
-          }
-
-          const isCurved =
-            !straightOnly &&
-            (Math.abs(t0x * g.d[0] + t0z * g.d[1]) < 0.996 || Math.abs(t1x * g.d[0] + t1z * g.d[1]) < 0.996);
-          const steps = isCurved ? 6 : 1;
-          const tanScale = baseLen * 0.92;
-
-          // amostra pontos e tangentes ao longo da peça (reta ou curva cúbica de Hermite)
-          const pts: { x: number; y: number; z: number; nx: number; nz: number; tx: number; tz: number }[] = [];
-          for (let s = 0; s <= steps; s++) {
-            const t = s / steps;
-            const t2 = t * t;
-            const t3 = t2 * t;
-            const h00 = 2 * t3 - 3 * t2 + 1;
-            const h10 = t3 - 2 * t2 + t;
-            const h01 = -2 * t3 + 3 * t2;
-            const h11 = t3 - t2;
-            const px = h00 * ax + h10 * t0x * tanScale + h01 * endX + h11 * t1x * tanScale;
-            const pz = h00 * az + h10 * t0z * tanScale + h01 * endZ + h11 * t1z * tanScale;
-            const py = ay + (endY - ay) * t;
-
-            const d00 = 6 * t2 - 6 * t;
-            const d10 = 3 * t2 - 4 * t + 1;
-            const d01 = -6 * t2 + 6 * t;
-            const d11 = 3 * t2 - 2 * t;
-            let dx = d00 * ax + d10 * t0x * tanScale + d01 * endX + d11 * t1x * tanScale;
-            let dz = d00 * az + d10 * t0z * tanScale + d01 * endZ + d11 * t1z * tanScale;
-            const dl = Math.hypot(dx, dz) || 1;
-            dx /= dl;
-            dz /= dl;
-            pts.push({ x: px, y: py, z: pz, nx: -dz, nz: dx, tx: dx, tz: dz });
-          }
-
-          // comprimento total do arco (para dormentes bem espaçados mesmo em curvas)
-          let arcLen = 0;
-          for (let s = 0; s < steps; s++) {
-            arcLen += Math.hypot(pts[s + 1].x - pts[s].x, pts[s + 1].z - pts[s].z);
-          }
-
-          const isSloped = Math.abs(ay - endY) > 0.01;
-
-          // segmentos contínuos de lastro trapezoidal + alma escura + boleto de aço polido
-          for (let s = 0; s < steps; s++) {
-            const A = pts[s];
-            const B = pts[s + 1];
-            const segLen = Math.hypot(B.x - A.x, B.z - A.z) || 1;
-            const ov = isCurved && s > 0 ? 0.045 : 0;
-            const ovEnd = isCurved && s < steps - 1 ? 0.045 : 0;
-            const sdx = (B.x - A.x) / segLen;
-            const sdz = (B.z - A.z) / segLen;
-            const sdy = (B.y - A.y) / segLen;
-
-            if (o !== Obj.Station) {
-              // lastro trapezoidal rebaixado (topo <= 0.030) para nunca engolir dormentes em cristas de rampa!
-              ballastMats.push(
-                makeStripMatrix(
-                  A.x - sdx * ov, A.y - sdy * ov, A.z - sdz * ov,
-                  B.x + sdx * ovEnd, B.y + sdy * ovEnd, B.z + sdz * ovEnd,
-                  0.58,
-                  road ? 0.028 : 0.036,
-                  road ? 0.012 : 0.012,
-                ),
-              );
-              // junta cônica nas curvas internas (somente quando plano) para borda externa 100% lisa
-              if (isCurved && s > 0 && !road && !isSloped) {
-                const hm = new THREE.Matrix4().makeScale(0.57, 0.034, 0.57);
-                hm.setPosition(A.x, A.y + 0.011, A.z);
-                ballastHubMats.push(hm);
-              }
-            }
-
-            // perfil duplo de trilho: alma/base escura + boleto fino de aço brilhante (sem cruzar na curva!)
-            for (const side of [-0.088, 0.088]) {
-              const rax = A.x + A.nx * side;
-              const raz = A.z + A.nz * side;
-              const rbx = B.x + B.nx * side;
-              const rbz = B.z + B.nz * side;
-              railWebMats.push(makeStripMatrix(rax, A.y, raz, rbx, B.y, rbz, 0.025, 0.014, 0.048));
-              railMats.push(makeStripMatrix(rax, A.y, raz, rbx, B.y, rbz, 0.014, 0.012, 0.059));
-            }
-          }
-
-          // Emendas retas entre tiles não usam cilindro horizontal — o talude já fecha reto com reto,
-          // e um cilindro em borda de rampa avançava 0.28 para dentro da descida e "comia" os trilhos!
-
-          // dormentes densos (~0.095 entre eixos) com variação sutil de madeira envelhecida
-          const ties = Math.max(4, Math.round(arcLen / 0.095));
-          for (let k = 0; k < ties; k++) {
-            const u = (k + 0.5) / ties;
-            const sf = u * steps;
-            const si = Math.min(steps - 1, Math.floor(sf));
-            const lf = sf - si;
-            const A = pts[si];
-            const B = pts[si + 1];
-            const px = A.x + (B.x - A.x) * lf;
-            const py = A.y + (B.y - A.y) * lf;
-            const pz = A.z + (B.z - A.z) * lf;
-            let nx = A.nx + (B.nx - A.nx) * lf;
-            let nz = A.nz + (B.nz - A.nz) * lf;
-            const nl = Math.hypot(nx, nz) || 1;
-            nx /= nl;
-            nz /= nl;
-            tieMats.push(
-              makeStripMatrix(
-                px - nx * 0.145, py, pz - nz * 0.145,
-                px + nx * 0.145, py, pz + nz * 0.145,
-                0.04, 0.015, 0.035,
-              ),
-            );
-            tieColors.push(TIE_TONES[(x * 7 + y * 13 + k * 3 + p) % TIE_TONES.length]);
-          }
+          // na boca do túnel o trilho acaba no fundo escuro: corta a ponta de dentro
+          const inward = o === Obj.Tunnel ? structureInward(w, x, y) : -1;
+          const path = rails.piece(w, x, y, p, ay, by, inward === e0 ? 0.22 : 0, inward === e1 ? 0.78 : 1);
 
           // auxiliares locais para instancing de para-choques e postes (zero Mesh solto!)
           const tmpObj = new THREE.Object3D();
@@ -651,15 +355,15 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           };
 
           // para-choques ferroviários em fins de linha (sem vizinho conectado!)
-          if (!straightOnly && !n0.hasLink && edgeSelfCount(e0) === 1) {
-            pushBuf(ax + t0x * 0.08, ay, az + t0z * 0.08, -t0x, -t0z);
-          }
-          if (!straightOnly && !n1.hasLink && edgeSelfCount(e1) === 1) {
-            pushBuf(endX - t1x * 0.08, endY, endZ - t1z * 0.08, t1x, t1z);
+          if (!straightTrack(w, i)) {
+            const head = path[0];
+            const tail = path[path.length - 1];
+            if (!trackLinked(w, x, y, e0)) pushBuf(head.x + head.nz * 0.08, ay, head.z - head.nx * 0.08, -head.nz, head.nx);
+            if (!trackLinked(w, x, y, e1)) pushBuf(tail.x - tail.nz * 0.08, by, tail.z + tail.nx * 0.08, tail.nz, -tail.nx);
           }
 
           // postes de telégrafo discretos em madeira com cruzeta em T (em retas, espaçados)
-          if (o === Obj.None && !road && !isCurved && (x + y) % 5 === 0 && p < 2) {
+          if (o === Obj.None && !road && track === bit(p) && (x + y) % 5 === 0 && p < 2) {
             const tu = (g.a[0] + g.b[0]) * 0.5 + -g.d[1] * 0.36;
             const tv = (g.a[1] + g.b[1]) * 0.5 + g.d[0] * 0.36;
             const tx = x + tu;
@@ -681,7 +385,11 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), lampMats);
       } else if (o === Obj.Depot) {
         const dep = w.depots[w.objData[i]];
-        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), false);
+        if (dep) {
+          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), false);
+          cur = [x, y];
+          addDepotApron(roads, x, y, dep.dir);
+        }
       } else if (o === Obj.RailDepot) {
         const dep = w.railDepots[w.objData[i]];
         if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), true);
@@ -716,19 +424,15 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
     }
   }
 
-  addInstanced(group, BOX, sidewalkSharedMat, sidewalkMats, false, true);
-  addInstanced(group, BOX, asphaltMat, roadMats, false, true);
-  addInstanced(group, new THREE.CylinderGeometry(1, 1, 1, 12), asphaltMat, roadHubMats, false, true);
-  addInstanced(group, BOX, dashSharedMat, dashMats, false, false);
-  addInstanced(group, BALLAST_TRAP_GEO, ballastSharedMat, ballastMats, false, true);
-  addInstanced(group, BALLAST_HUB_GEO, ballastSharedMat, ballastHubMats, false, true);
-  const tieInst = addInstanced(group, BOX, tieSharedMat, tieMats, false, true);
+  if (!roads.empty) group.add(roads.build(roadMat));
+  if (!rails.bed.empty) group.add(rails.bed.build(bedMat));
+  const tieInst = addInstanced(group, BOX, tieSharedMat, rails.ties, false, true);
   if (tieInst) {
-    for (let k = 0; k < tieColors.length; k++) tieInst.setColorAt(k, tieColors[k]);
+    for (let k = 0; k < rails.tieTones.length; k++) tieInst.setColorAt(k, TIE_TONES[rails.tieTones[k] % TIE_TONES.length]);
     if (tieInst.instanceColor) tieInst.instanceColor.needsUpdate = true;
   }
-  addInstanced(group, BOX, railWebSharedMat, railWebMats, false, true);
-  addInstanced(group, BOX, railSharedMat, railMats, true, true);
+  if (!rails.web.empty) group.add(rails.web.build(railWebSharedMat));
+  if (!rails.steel.empty) group.add(rails.steel.build(railSharedMat, true));
   addInstanced(group, POLE_SHAFT_GEO, new THREE.MeshStandardMaterial({ color: 0x524030, roughness: 0.9 }), teleShaftMats, true, false);
   addInstanced(group, BOX, new THREE.MeshStandardMaterial({ color: 0x524030, roughness: 0.9 }), teleArmMats, false, false);
   addInstanced(group, POLE_INS_GEO, new THREE.MeshStandardMaterial({ color: 0xd8e0e6, roughness: 0.3 }), teleInsMats, false, false);
@@ -826,8 +530,8 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const isClosed = closed.has(gt.tileIdx);
         // aberta: inclinada elegantemente (~70°) em vez de espetada reta pra cima
         const target = isClosed ? 0 : Math.PI * 0.39;
-        gt.barA.rotation.x += (-target - gt.barA.rotation.x) * 0.18;
-        gt.barB.rotation.x += (target - gt.barB.rotation.x) * 0.18;
+        gt.barA.rotation.z += (target - gt.barA.rotation.z) * 0.18;
+        gt.barB.rotation.z += (-target - gt.barB.rotation.z) * 0.18;
         gt.lampA.visible = isClosed && blink;
         gt.lampB.visible = isClosed && !blink;
       }
@@ -849,21 +553,21 @@ function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y:
   const darkHousingMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.55 });
   const lightMat = new THREE.MeshStandardMaterial({ color: 0xff5a50, emissive: 0xff3b30, emissiveIntensity: 2.6 });
 
-  // placas niveladas de concreto/borracha exatamente na cota do asfalto (topo = 0.047, zero degrau!)
-  const midPad = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.046, 0.15), padMat);
-  midPad.position.set(0, 0.024, 0);
+  // placas de borracha entre os trilhos e ao lado deles, um pouco acima do asfalto: o boleto quase some na pista
+  const midPad = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.14), padMat);
+  midPad.position.set(0, 0.034, 0);
   midPad.receiveShadow = true;
   g.add(midPad);
-  for (const s of [-0.145, 0.145]) {
-    const outerPad = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.046, 0.085), padMat);
-    outerPad.position.set(0, 0.024, s);
+  for (const s of [-0.135, 0.135]) {
+    const outerPad = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.07), padMat);
+    outerPad.position.set(0, 0.034, s);
     outerPad.receiveShadow = true;
     g.add(outerPad);
   }
-  // faixas de parada na estrada antes dos trilhos (sem cruzar o tracejado central!)
-  for (const s of [-0.36, 0.36]) {
-    const stopLine = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.004, 0.032), stripeWhiteMat);
-    stopLine.position.set(0, 0.049, s);
+  // linha de parada, só na faixa de quem chega (mão direita)
+  for (const s of [-1, 1]) {
+    const stopLine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.004, 0.03), stripeWhiteMat);
+    stopLine.position.set(s * 0.105, ROAD_TOP + 0.001, s * 0.42);
     g.add(stopLine);
   }
 
@@ -909,29 +613,30 @@ function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y:
     lamp.visible = false;
     g.add(lamp);
 
-    // pivô da cancela listrada vermelho e branco com contrapeso
+    // pivô da cancela listrada vermelho e branco com contrapeso: a haste atravessa a pista
     const pivot = new THREE.Group();
     pivot.position.set(px, 0.165, pz);
-    const weight = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.036, 0.07), darkHousingMat);
-    weight.position.set(0, 0, flip * 0.04);
+    const weight = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.036, 0.034), darkHousingMat);
+    weight.position.set(flip * 0.04, 0, 0);
     pivot.add(weight);
 
     const segs = 5;
-    const segLen = 0.088;
+    const segLen = 0.094;
     for (let k = 0; k < segs; k++) {
       const seg = new THREE.Mesh(
-        new THREE.BoxGeometry(0.018, 0.02, segLen),
+        new THREE.BoxGeometry(segLen, 0.02, 0.018),
         k % 2 === 0 ? stripeRedMat : stripeWhiteMat,
       );
-      seg.position.set(0, 0, -flip * (k + 0.5) * segLen);
+      seg.position.set(-flip * (k + 0.5) * segLen, 0, 0);
       pivot.add(seg);
     }
     g.add(pivot);
     return { pivot, lamp };
   };
 
-  const a = makeSide(0.25, -0.34, -1);
-  const b = makeSide(-0.25, 0.34, 1);
+  // cada poste fica à direita de quem chega
+  const a = makeSide(-0.28, -0.35, -1);
+  const b = makeSide(0.28, 0.35, 1);
   parent.add(g);
   return { tileIdx, barA: a.pivot, barB: b.pivot, lampA: a.lamp, lampB: b.lamp };
 }
@@ -1155,7 +860,8 @@ function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number
         g.add(post);
       }
     }
-    lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5, baseY + 0.27, y + 0.5));
+    // uma lâmpada embaixo de cada cobertura
+    for (const s of [-0.34, 0.34]) lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5 + (axis === 1 ? s : 0), baseY + 0.262, y + 0.5 + (axis === 1 ? 0 : s)));
   }
   parent.add(g);
 }
@@ -1286,8 +992,6 @@ interface BridgeMaterials {
   steelDark: THREE.Material;
   roadGuard: THREE.Material;
   asphalt: THREE.Material;
-  sidewalk: THREE.Material;
-  dash: THREE.Material;
   ballast: THREE.Material;
   tie: THREE.Material;
   rail: THREE.Material;
@@ -1321,23 +1025,7 @@ function getBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
 /** Adiciona superfície ferroviária (lastro, dormentes e trilhos) ou rodoviária (asfalto, calçadas e faixas). */
 function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: BridgeMaterials) {
   if (isRoad) {
-    const road = new THREE.Mesh(new THREE.BoxGeometry(len, 0.02, 0.46), m.asphalt);
-    road.position.y = 0.01;
-    road.receiveShadow = true;
-    parent.add(road);
-    for (const s of [-0.275, 0.275]) {
-      const sw = new THREE.Mesh(new THREE.BoxGeometry(len, 0.032, 0.09), m.sidewalk);
-      sw.position.set(0, 0.016, s);
-      sw.receiveShadow = true;
-      parent.add(sw);
-    }
-    const dashes = Math.max(2, Math.round(len / 0.34));
-    for (let k = 0; k < dashes; k++) {
-      const dx = -len * 0.5 + ((k + 0.5) / dashes) * len;
-      const d = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.024), m.dash);
-      d.position.set(dx, 0.022, 0);
-      parent.add(d);
-    }
+    parent.add(makeBridgeRoad(len, m.asphalt));
     return;
   }
 

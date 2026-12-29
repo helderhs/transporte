@@ -3,7 +3,14 @@ import type { VehicleKind } from './vehicleKinds';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite } from '../world/types';
 import type { World } from '../world/World';
 
-const LANE = 0.14;
+/** Meia largura do asfalto, em tiles. O desenho (scene/roads.ts) usa o mesmo valor: a pista e a faixa não podem divergir. */
+export const ROAD_HALF = 0.22;
+/** centro da faixa: metade da meia pista (cabe um caminhão em cada uma) */
+const LANE = ROAD_HALF / 2;
+/** nas curvas e esquinas, trecho reto entre a borda do tile e o começo do arco (igual no desenho) */
+export const TURN_INSET = 0.1;
+/** retorno: até onde vai reto antes de girar (com folga para um ônibus caber no fim da rua) */
+const UTURN_AT = 0.45;
 /** distância mínima (tiles) até o veículo da frente */
 const MIN_GAP = 0.3;
 const ACCEL = 1.6;
@@ -59,10 +66,11 @@ export class RoadVehicle {
   /** segundos travado atrás de alguém */
   blocked = 0;
   hidden = false;
-  protected A: V2 = [0, 0];
-  protected B: V2 = [0, 0];
-  protected C: V2 = [0, 0];
   protected len = 1;
+  /** curva: centro do arco (no tile), raio e sentido (+1 vira à direita, -1 à esquerda, 0 reto) */
+  private pivot: V2 = [0, 0];
+  private radius = 0;
+  private turn = 0;
 
   constructor(
     readonly id: number,
@@ -77,27 +85,48 @@ export class RoadVehicle {
   }
 
   protected build() {
-    const nIn: V2 = [-EDGE_DX[this.from], -EDGE_DY[this.from]];
-    const nOut: V2 = [EDGE_DX[this.to], EDGE_DY[this.to]];
-    const right = (h: V2): V2 => [-h[1], h[0]];
-    const mIn = EDGE_MID[this.from];
-    const mOut = EDGE_MID[this.to];
-    const rIn = right(nIn);
-    const rOut = right(nOut);
-    this.A = [mIn[0] + rIn[0] * LANE, mIn[1] + rIn[1] * LANE];
-    this.B = [mOut[0] + rOut[0] * LANE, mOut[1] + rOut[1] * LANE];
-    if (this.from === this.to) {
-      // retorno (beco sem saída)
-      this.C = [0.5 + nIn[0] * 0.25, 0.5 + nIn[1] * 0.25];
-      this.len = 0.8;
-    } else if (opposite(this.from) === this.to) {
-      this.C = [(this.A[0] + this.B[0]) / 2, (this.A[1] + this.B[1]) / 2];
+    if (opposite(this.from) === this.to) {
+      this.turn = 0;
       this.len = 1;
+    } else if (this.from === this.to) {
+      // retorno (beco sem saída): vai até o meio, dá a volta pela esquerda e retorna na outra faixa
+      this.turn = -1;
+      this.pivot = [0.5 + EDGE_DX[this.from] * (0.5 - UTURN_AT), 0.5 + EDGE_DY[this.from] * (0.5 - UTURN_AT)];
+      this.radius = LANE;
+      this.len = 2 * UTURN_AT + Math.PI * LANE;
     } else {
-      const d = (this.B[0] - this.A[0]) * nIn[0] + (this.B[1] - this.A[1]) * nIn[1];
-      this.C = [this.A[0] + nIn[0] * d, this.A[1] + nIn[1] * d];
-      this.len = 0.75;
+      // rumo de entrada × rumo de saída: positivo = direita
+      const right = EDGE_DY[this.from] * EDGE_DX[this.to] - EDGE_DX[this.from] * EDGE_DY[this.to] > 0;
+      const k = 0.5 - TURN_INSET;
+      this.turn = right ? 1 : -1;
+      this.pivot = [0.5 + (EDGE_DX[this.from] + EDGE_DX[this.to]) * k, 0.5 + (EDGE_DY[this.from] + EDGE_DY[this.to]) * k];
+      this.radius = k - LANE * this.turn;
+      this.len = 2 * TURN_INSET + (Math.PI / 2) * this.radius;
     }
+  }
+
+  /** Ponto e rumo a uma distância s da entrada do tile, já na faixa da direita. */
+  private along(s: number): { x: number; y: number; hx: number; hy: number } {
+    const hx = -EDGE_DX[this.from];
+    const hy = -EDGE_DY[this.from];
+    const m = EDGE_MID[this.from];
+    const straight = this.turn === 0 ? 1 : this.from === this.to ? UTURN_AT : TURN_INSET;
+    // a faixa fica à direita de quem vai no rumo (hx, hy)
+    if (s <= straight) return { x: m[0] - hy * LANE + hx * s, y: m[1] + hx * LANE + hy * s, hx, hy };
+    const total = this.from === this.to ? Math.PI : Math.PI / 2;
+    const a = Math.min(total, (s - straight) / this.radius);
+    const rest = s - straight - a * this.radius;
+    const c = Math.cos(a);
+    const q = Math.sin(a) * this.turn;
+    // rumo girado de a; o centro do arco fica do lado para onde se vira
+    const gx = hx * c - hy * q;
+    const gy = hy * c + hx * q;
+    return {
+      x: this.pivot[0] + gy * this.radius * this.turn + gx * rest,
+      y: this.pivot[1] - gx * this.radius * this.turn + gy * rest,
+      hx: gx,
+      hy: gy,
+    };
   }
 
   get isUTurn() {
@@ -297,26 +326,13 @@ export class RoadVehicle {
     return null;
   }
 
-  pose(): { x: number; y: number; dir: number } {
-    const t = this.t;
-    const u = 1 - t;
-    let px = u * u * this.A[0] + 2 * u * t * this.C[0] + t * t * this.B[0];
-    let py = u * u * this.A[1] + 2 * u * t * this.C[1] + t * t * this.B[1];
-    let dx = 2 * u * (this.C[0] - this.A[0]) + 2 * t * (this.B[0] - this.C[0]);
-    let dy = 2 * u * (this.C[1] - this.A[1]) + 2 * t * (this.B[1] - this.C[1]);
-    if (Math.abs(dx) + Math.abs(dy) < 1e-4) {
-      dx = this.B[0] - this.A[0];
-      dy = this.B[1] - this.A[1];
-    }
-    if (this.laneShift > 0) {
-      // ultrapassando: desloca para a faixa da esquerda
-      const L = Math.hypot(dx, dy) || 1;
-      px += (dy / L) * 2 * LANE * this.laneShift;
-      py -= (dx / L) * 2 * LANE * this.laneShift;
-    }
-    const ang = Math.atan2(dy, dx);
-    const dir = ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8;
-    return { x: this.x + px, y: this.y + py, dir };
+  pose(): { x: number; y: number; dir: number; yaw: number } {
+    const p = this.along(this.t * this.len);
+    // ultrapassando: desloca para a faixa da esquerda
+    const side = 2 * LANE * this.laneShift;
+    const yaw = Math.atan2(p.hy, p.hx);
+    const dir = ((Math.round(yaw / (Math.PI / 4)) % 8) + 8) % 8;
+    return { x: this.x + p.x + p.hy * side, y: this.y + p.y - p.hx * side, dir, yaw };
   }
 
   /** Altura (níveis) para desenhar: terreno, rampa da cabeceira ou tabuleiro da ponte. */

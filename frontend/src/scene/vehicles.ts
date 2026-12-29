@@ -132,7 +132,7 @@ function makeVehicle(kind: string): THREE.Group {
     const isBig = kind === 'steam_big';
     const bodyCol = isBig ? 0x222830 : 0x2d6847;
     addBox(g, 0.56, 0.08, 0.21, 0, 0.125, 0, CHASSIS_MAT);
-    addWheelPairs(g, isBig ? [-0.18, -0.04, 0.09, 0.2] : [-0.14, 0.0, 0.14], 0.115, 0.095, isBig ? 1.25 : 1.1, RED_WHEEL_MAT);
+    addWheelPairs(g, isBig ? [-0.18, -0.04, 0.09, 0.2] : [-0.14, 0.0, 0.14], 0.094, 0.095, isBig ? 1.25 : 1.1, RED_WHEEL_MAT);
     // cabine
     addBox(g, 0.18, 0.24, 0.24, -0.18, 0.27, 0, bodyCol, 0.22, 0.46);
     addBox(g, 0.14, 0.08, 0.252, -0.18, 0.31, 0, GLASS_MAT);
@@ -180,7 +180,7 @@ function makeVehicle(kind: string): THREE.Group {
     const col = kind === 'diesel_fast' ? 0x22589c : kind === 'railcar' ? 0x2f8260 : 0xc73830;
     const stripe = kind === 'diesel_fast' ? 0xf5c04e : 0xf4eee2;
     addBox(g, 0.54, 0.075, 0.22, 0, 0.115, 0, CHASSIS_MAT);
-    addWheelPairs(g, [-0.18, -0.09, 0.09, 0.18], 0.115, 0.085, 0.95);
+    addWheelPairs(g, [-0.18, -0.09, 0.09, 0.18], 0.094, 0.085, 0.95);
     addBox(g, kind === 'diesel_fast' ? 0.44 : 0.53, 0.24, 0.23, kind === 'diesel_fast' ? -0.04 : 0, 0.26, 0, col, 0.28, 0.42);
     if (kind === 'diesel_fast') {
       // nariz aerodinâmico inclinado!
@@ -200,7 +200,7 @@ function makeVehicle(kind: string): THREE.Group {
 
   if (kind.startsWith('wagon')) {
     addBox(g, 0.51, 0.07, 0.21, 0, 0.11, 0, CHASSIS_MAT);
-    addWheelPairs(g, [-0.17, -0.09, 0.09, 0.17], 0.11, 0.082, 0.9);
+    addWheelPairs(g, [-0.17, -0.09, 0.09, 0.17], 0.094, 0.082, 0.9);
     if (kind === 'wagon_pass' || kind === 'wagon_mail') {
       const col = kind === 'wagon_mail' ? 0xc24334 : 0x8f3a32;
       addBox(g, 0.51, 0.22, 0.22, 0, 0.25, 0, col, 0.2, 0.48);

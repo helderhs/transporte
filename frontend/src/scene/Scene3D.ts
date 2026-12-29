@@ -22,6 +22,7 @@ import {
   type Placement,
 } from '@engine/rail/track';
 import { goalTest, segPoint, trackZ } from '@engine/rail/graph';
+import { curveAt, segCurve } from '@engine/rail/curve';
 import { findRoute } from '@engine/rail/route';
 import { crossingHits, resolveCollisions } from '@engine/sim/accidents';
 import { CAR_SPECS, carValue, presetCars, presetCost, type Car, type TrainKind } from '@engine/sim/catalog';
@@ -83,13 +84,18 @@ import {
 import { CROP_NAMES, INDUSTRY_CARGO, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
+  CarView,
   CursorTagData,
   DepotPanelData,
+  DialogId,
+  DirectoryData,
   GameUIState,
   HoverTileData,
   IndustryPanelData,
   LightingMode,
+  ListTab,
   OrderRowData,
+  PlaceKind,
   RailDepotPanelData,
   StationPanelData,
   ToastItem,
@@ -99,9 +105,12 @@ import type {
   VehicleRowData,
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewTile } from './buildOverlay';
+import { MAP_SIZE_3D } from '@engine/core/constants';
+import { CloudLayer, enableCloudShadows, type CloudLook } from './clouds';
 import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
 import { paintMinimap } from './minimap';
 import { bridgeDeckVisualY, bridgeVisualY, buildNetwork, type NetworkResult } from './network';
+import { ROAD_TOP } from './roads';
 import { RouteOverlay, type RoutePoint } from './routeOverlay';
 import { buildScenery, type DetailLevel, type SceneryResult } from './scenery';
 import { buildTerrain, ELEV, type TerrainResult } from './terrain';
@@ -110,7 +119,6 @@ import { buildVehicleMesh, HEADLIGHT_BEAM_MAT, SmokeSystem } from './vehicles';
 
 const fmtMoney = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
 /** ~10,5x a área do mapa original (128x128 -> 416x416, múltiplo exato de CHUNK_SIZE = 32 -> 13x13 chunks). */
-const MAP_SIZE_3D = 416;
 /** Passo máximo da simulação (s): em 2×/4× roda vários passos curtos em vez de um longo. */
 const SIM_STEP = 0.05;
 /** A névoa vale inteira até esta distância de câmera e vai rareando ao afastar (senão some com o mapa). */
@@ -119,6 +127,9 @@ const FOG_REF_DIST = 46;
 const LOD_DIST = [42, 100];
 /** Carros das cidades somem daqui em diante (menores que 2 px). */
 const CAR_VIEW_DIST = 170;
+/** assenta as rodas no asfalto e no boleto dos trilhos (os modelos têm as rodas um pouco abaixo disso) */
+const ROAD_LIFT = ROAD_TOP - 0.024;
+const TRAIN_LIFT = 0.014;
 
 interface LabelAnchor {
   /** `town_<id>`, `st_<id>` ou `ind_<id>` */
@@ -126,6 +137,8 @@ interface LabelAnchor {
   text: string;
   sub?: string;
   kind: 'town' | 'rail' | 'road' | 'industry';
+  /** tamanho do nome em px (cidades maiores têm letreiro maior) */
+  size: number;
   pos: THREE.Vector3;
   el?: HTMLDivElement;
 }
@@ -154,10 +167,6 @@ interface FloatingPopup {
   life: number;
 }
 
-interface CloudCluster {
-  g: THREE.Group;
-  speed: number;
-}
 
 const PRESETS: Record<
   LightingMode,
@@ -176,8 +185,7 @@ const PRESETS: Record<
     waterDeep: number;
     winEmissive: number;
     lampEmissive: number;
-    cloudColor: number;
-    cloudOpacity: number;
+    cloud: CloudLook;
     bloomStrength: number;
     bloomThreshold: number;
     envInt: number;
@@ -200,8 +208,7 @@ const PRESETS: Record<
     waterDeep: 0x135982,
     winEmissive: 0.02,
     lampEmissive: 0.18,
-    cloudColor: 0xffffff,
-    cloudOpacity: 0.28,
+    cloud: { light: 0xffffff, shade: 0xb9cbdc, opacity: 0.56, shadow: 0.8 },
     bloomStrength: 0.08,
     bloomThreshold: 1.08,
     envInt: 0.45,
@@ -223,8 +230,7 @@ const PRESETS: Record<
     waterDeep: 0x164a6c,
     winEmissive: 0.58,
     lampEmissive: 1.25,
-    cloudColor: 0xffdec2,
-    cloudOpacity: 0.22,
+    cloud: { light: 0xffe9d2, shade: 0xb79a9c, opacity: 0.52, shadow: 0.8 },
     bloomStrength: 0.1,
     bloomThreshold: 1.15,
     envInt: 0.32,
@@ -246,8 +252,7 @@ const PRESETS: Record<
     waterDeep: 0x071526,
     winEmissive: 1.15,
     lampEmissive: 1.9,
-    cloudColor: 0x1d2c46,
-    cloudOpacity: 0.0,
+    cloud: { light: 0x4a6186, shade: 0x1b2a45, opacity: 0.34, shadow: 0.6 },
     bloomStrength: 0.26,
     bloomThreshold: 1.04,
     envInt: 0.08,
@@ -305,16 +310,14 @@ export class Scene3D {
   private buildOverlay = new BuildOverlay();
   private smoke = new SmokeSystem();
   private worldRoot = new THREE.Group();
-  private cloudsGroup = new THREE.Group();
-  private clouds: CloudCluster[] = [];
-  private cloudMat = new THREE.MeshStandardMaterial({ color: 0xffdec2, roughness: 1, transparent: true, opacity: 0.22, depthWrite: false });
+  private clouds: CloudLayer;
 
   private trains: Train[] = [];
   private cars: RoadVehicle[] = [];
   private fleet: CompanyVehicle[] = [];
   private nextTrainId = 1;
   private nextRoadId = 1;
-  private vehMeshes = new Map<string, { group: THREE.Group; kind: string; lastX: number; lastY: number; lastZ: number; yaw: number; pitch: number }>();
+  private vehMeshes = new Map<string, { group: THREE.Group; kind: string; lastX: number; lastY: number; lastZ: number; pitch: number }>();
   /** número fixo de cada vagão: o modelo 3D acompanha o vagão mesmo quando a composição inverte */
   private carIds = new WeakMap<Car, number>();
   private nextCarId = 1;
@@ -358,8 +361,11 @@ export class Scene3D {
   private showLabels = true;
   private autoOrbit = false;
   private followKey: string | null = null;
-  private vehiclesOpen = true;
-  private showHelp = false;
+  private list: ListTab | null = 'fleet';
+  private dialog: DialogId | null = null;
+  /** velocidade a retomar quando o diálogo fechar */
+  private resumeSpeed = 1;
+  private uiScale = 1;
   /** veículo com a janela aberta (`t<id>` trem, `r<id>` rodoviário) */
   private selectedKey: string | null = null;
   /** próximo clique no mapa adiciona um destino às ordens do veículo selecionado */
@@ -389,6 +395,7 @@ export class Scene3D {
     const w = host.clientWidth;
     const h = Math.max(1, host.clientHeight);
 
+    enableCloudShadows();
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
@@ -533,11 +540,11 @@ export class Scene3D {
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
-    this.buildClouds();
+    this.clouds = new CloudLayer();
     this.scene.add(this.worldRoot);
     this.scene.add(this.buildOverlay.group);
     this.scene.add(this.routeOverlay.mesh);
-    this.scene.add(this.cloudsGroup);
+    this.scene.add(this.clouds.mesh);
     this.scene.add(this.smoke.group);
 
     const dom = this.renderer.domElement;
@@ -558,24 +565,6 @@ export class Scene3D {
 
     this.lastT = performance.now();
     this.loop(this.lastT);
-  }
-
-  private buildClouds() {
-    const geo = new THREE.IcosahedronGeometry(1, 2);
-    for (let k = 0; k < 20; k++) {
-      const g = new THREE.Group();
-      const puffs = 3 + (k % 2);
-      for (let p = 0; p < puffs; p++) {
-        const m = new THREE.Mesh(geo, this.cloudMat);
-        const s = 1.6 + ((k * 7 + p * 11) % 8) * 0.16;
-        m.scale.set(s * 1.55, s * 0.44, s * 1.05);
-        m.position.set((p - puffs / 2) * 2.1, (p % 2) * 0.22, ((p * 3) % 2 - 0.5) * 0.95);
-        g.add(m);
-      }
-      g.position.set((k * 43) % (MAP_SIZE_3D + 60) - 30, 35 + (k % 4) * 3.8, (k * 67) % (MAP_SIZE_3D + 40) - 20);
-      this.cloudsGroup.add(g);
-      this.clouds.push({ g, speed: 0.65 + (k % 4) * 0.2 });
-    }
   }
 
   // ------------------------------------------------------------ mundo / rebuild
@@ -641,7 +630,7 @@ export class Scene3D {
     this.camera.position.set(fx + 22, fy + 16, fz + 24);
     this.controls.update();
 
-    this.toast('news', 'Ferrovias Horizonte 3D', 'Construa trilhos (1), estações (5), depósitos (6), estradas (7) e garagens (9). Direito gira a câmera.');
+    this.toast('news', 'Duas linhas já estão rodando', 'Clique num trem, numa cidade ou numa estação para abrir. Esc abre o menu; ? mostra os controles.', 7000);
     this.emitUI();
   }
 
@@ -792,7 +781,7 @@ export class Scene3D {
 
   // ------------------------------------------------------------ labels & popups
 
-  private labelRects: { x: number; y: number; half: number; h: number }[] = [];
+  private labelRects: { a: LabelAnchor; x: number; y: number; half: number; h: number }[] = [];
 
   private clearLabelNodes() {
     for (const a of this.labelAnchors) a.el?.remove();
@@ -807,6 +796,7 @@ export class Scene3D {
       el.style.display = 'none';
       const name = document.createElement('span');
       name.className = 'map-label-name';
+      name.style.fontSize = `${a.size / 16}rem`;
       name.textContent = a.text;
       el.appendChild(name);
       if (a.sub) {
@@ -827,18 +817,19 @@ export class Scene3D {
         text: t.name,
         sub: `${t.population.toLocaleString('pt-BR')} hab.`,
         kind: 'town',
+        size: t.population >= 3500 ? 19 : t.population >= 1500 ? 16.5 : 14.5,
         pos: new THREE.Vector3(t.x + 0.5, this.world.surfaceZ(t.x + 0.5, t.y + 0.5) * ELEV + 2.1, t.y + 0.5),
       });
     }
     for (const st of this.world.stations) {
       if (st.removed || !st.tiles.length) continue;
       const mid = st.tiles[Math.floor(st.tiles.length / 2)];
-      const dup = this.world.towns.some((t) => st.name.toLowerCase() === t.name.toLowerCase() && Math.hypot(t.x - mid.x, t.y - mid.y) < 12);
-      if (dup) continue;
+
       add({
         id: `st_${st.id}`,
         text: st.name,
         kind: st.kind === 'rail' ? 'rail' : 'road',
+        size: 13.5,
         pos: new THREE.Vector3(mid.x + 0.5, this.world.surfaceZ(mid.x + 0.5, mid.y + 0.5) * ELEV + 1.35, mid.y + 0.5),
       });
     }
@@ -849,6 +840,7 @@ export class Scene3D {
         id: `ind_${ind.id}`,
         text: ind.name,
         kind: 'industry',
+        size: 13.5,
         pos: new THREE.Vector3(cx, this.world.surfaceZ(cx, cy) * ELEV + 2.2, cy),
       });
     }
@@ -875,6 +867,7 @@ export class Scene3D {
 
     if (!this.showLabels) {
       this.labelsLayer.style.display = 'none';
+      this.labelRects.length = 0;
     } else {
       this.labelsLayer.style.display = '';
       const placed = this.labelRects;
@@ -887,15 +880,16 @@ export class Scene3D {
         const sx = (proj.x * 0.5 + 0.5) * width;
         const sy = (-proj.y * 0.5 + 0.5) * height;
         // tamanho estimado pelo texto: medir no DOM a cada quadro forçaria layout
-        const half = Math.max(a.text.length * 3.7, (a.sub?.length ?? 0) * 3) + 12;
-        const h = a.sub ? 36 : 22;
-        const inView = proj.z > -1 && proj.z < 1 && d < maxD && sy - h > 64 && sy < height - 102 && sx > 40 && sx < width - 40;
+        const k = this.uiScale;
+        const half = k * (Math.max(a.text.length * a.size * 0.27, (a.sub?.length ?? 0) * 3.1) + (a.kind === 'town' ? 3 : 11));
+        const h = k * (a.size * 1.15 + (a.sub ? 14 : 9));
+        const inView = proj.z > -1 && proj.z < 1 && d < maxD && sy - h > 62 * k && sy < height - 112 * k && sx > 40 && sx < width - 40;
         const free = inView && placed.every((r) => Math.abs(r.x - sx) > r.half + half || sy - h > r.y + 2 || r.y - r.h > sy + 2);
         if (!free) {
           if (el.style.display !== 'none') el.style.display = 'none';
           return;
         }
-        placed.push({ x: sx, y: sy, half, h });
+        placed.push({ a, x: sx, y: sy, half, h });
         if (el.style.display === 'none') el.style.display = '';
         el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
       };
@@ -937,9 +931,9 @@ export class Scene3D {
     });
   }
 
-  private toast(kind: ToastItem['kind'], title: string, text?: string, ms = 4200) {
+  private toast(kind: ToastItem['kind'], title: string, text?: string, ms = 4200, at?: ToastItem['at']) {
     const id = this.nextToastId++;
-    this.toasts = [...this.toasts.slice(-3), { id, kind, title, text }];
+    this.toasts = [...this.toasts.slice(-3), { id, kind, title, text, at }];
     this.emitUI();
     setTimeout(() => {
       this.toasts = this.toasts.filter((x) => x.id !== id);
@@ -1073,7 +1067,8 @@ export class Scene3D {
     switch (this.tool) {
       case 'pan': {
         if (this.orderPick) {
-          const d = this.orderTargetAt(m.x, m.y);
+          const at = this.orderPickTile() ?? m;
+          const d = this.orderTargetAt(at.x, at.y);
           if (d) {
             for (const t of d.tiles) tiles.push({ x: t.x, y: t.y, color: 0x6dffaa, alpha: 0.42 });
             tag = { text: `+ ${d.name}`, sub: 'Adicionar às ordens', kind: 'cost' };
@@ -1362,7 +1357,7 @@ export class Scene3D {
             spent += total;
             changed = true;
             last = ok[ok.length - 1];
-            this.toast('success', `Estação ${w.stations[id].name}`, `${ok.length} tile(s) de plataforma.`);
+            this.toast('success', `Estação ${w.stations[id].name}`, 'Pronta. Agora ligue os trilhos e dê ordens a um trem.');
           }
         }
         break;
@@ -1546,10 +1541,31 @@ export class Scene3D {
     return best;
   }
 
+  /** Letreiro sob o ponto da tela (o da frente, se houver mais de um). */
+  private labelAt(clientX: number, clientY: number): LabelAnchor | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const x = clientX - r.left;
+    const y = clientY - r.top;
+    return this.labelRects.find((l) => Math.abs(l.x - x) <= l.half && y <= l.y && y >= l.y - l.h)?.a ?? null;
+  }
+
+  /** Tile para onde o clique aponta ao escolher destino: o letreiro vale pela estação dele. */
+  private orderPickTile() {
+    const l = this.labelAt(this.pointerScreen.x, this.pointerScreen.y);
+    return l?.id.startsWith('st_') ? { x: Math.floor(l.pos.x), y: Math.floor(l.pos.z) } : this.hoverTile;
+  }
+
   private clickInspect() {
     if (this.orderPick && this.selectedKey) {
-      const d = this.hoverTile && this.orderTargetAt(this.hoverTile.x, this.hoverTile.y);
+      const m = this.orderPickTile();
+      const d = m && this.orderTargetAt(m.x, m.y);
       if (d) this.editOrders(this.selectedKey, { type: 'add', kind: d.kind, target: d.id });
+      return;
+    }
+    const label = this.labelAt(this.pointerScreen.x, this.pointerScreen.y);
+    if (label) {
+      const [kind, id] = label.id.split('_');
+      this.openPanel(kind === 'town' ? 'town' : kind === 'st' ? 'station' : 'industry', Number(id));
       return;
     }
     const hit = this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y);
@@ -1638,9 +1654,11 @@ export class Scene3D {
     const m = this.hoverTile;
     let cursor = 'crosshair';
     if (this.tool === 'pan') {
-      if (this.orderPick) cursor = m && this.orderTargetAt(m.x, m.y) ? 'copy' : 'default';
-      else if (dragging) cursor = 'grabbing';
-      else if (this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y) || (m && this.inspectTiles(m.x, m.y).length)) cursor = 'pointer';
+      if (this.orderPick) {
+        const t = this.orderPickTile();
+        cursor = t && this.orderTargetAt(t.x, t.y) ? 'copy' : 'default';
+      } else if (dragging) cursor = 'grabbing';
+      else if (this.labelAt(this.pointerScreen.x, this.pointerScreen.y) || this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y) || (m && this.inspectTiles(m.x, m.y).length)) cursor = 'pointer';
       else cursor = 'grab';
     }
     this.renderer.domElement.style.cursor = cursor;
@@ -1702,6 +1720,10 @@ export class Scene3D {
     const el = e.target as HTMLElement | null;
     if (el?.matches?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
+    if (this.dialog) {
+      if (k === 'escape') this.setDialog(null);
+      return;
+    }
     if (['w', 'a', 's', 'd', 'q', 'e', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       this.keys.add(k);
       return;
@@ -1715,22 +1737,22 @@ export class Scene3D {
       e.preventDefault();
       this.setSpeed(this.speed === 0 ? 1 : 0);
     } else if (k === 'escape') {
-      if (this.showHelp) {
-        this.showHelp = false;
-      } else if (this.dragStart) {
+      if (this.dragStart) {
         this.dragStart = null;
         this.updatePreview();
       } else if (this.orderPick) {
         this.setOrderPick(false);
       } else if (this.tool !== 'pan') {
         this.setTool('pan');
-      } else {
+      } else if (this.anyPanelOpen()) {
         this.closePanels();
+      } else {
+        this.setDialog('menu');
       }
       this.emitUI();
     } else if (k === '?' || k === 'f1') {
       e.preventDefault();
-      this.toggleHelp();
+      this.setDialog('help');
     }
   };
 
@@ -1811,9 +1833,7 @@ export class Scene3D {
     this.bloom.strength = p.bloomStrength;
     this.bloom.threshold = p.bloomThreshold;
 
-    this.cloudMat.color.setHex(p.cloudColor);
-    this.cloudMat.opacity = p.cloudOpacity;
-    this.cloudsGroup.visible = p.cloudOpacity > 0.01;
+    this.clouds.setLook(p.cloud, p.sunDir, p.fog);
     this.stars.visible = this.light === 'night';
     HEADLIGHT_BEAM_MAT.opacity = this.light === 'night' ? 0.34 : this.light === 'golden' ? 0.14 : 0.0;
 
@@ -1861,17 +1881,47 @@ export class Scene3D {
     this.emitUI();
   }
 
-  toggleVehicles() {
-    this.vehiclesOpen = !this.vehiclesOpen;
+  /** Abre uma aba da lista (ou fecha a lista, com null). */
+  setList(tab: ListTab | null) {
+    this.list = tab;
     this.emitUI();
   }
 
-  toggleHelp() {
-    this.showHelp = !this.showHelp;
+  /** Menu e diálogos pausam o jogo; fechar devolve a velocidade de antes. */
+  setDialog(d: DialogId | null) {
+    if (d && !this.dialog) {
+      this.resumeSpeed = this.speed;
+      this.speed = 0;
+    } else if (!d && this.dialog) this.speed = this.resumeSpeed;
+    this.dialog = d;
+    this.keys.clear();
     this.emitUI();
   }
 
-  openPanel(kind: 'station' | 'industry' | 'town' | 'railDepot' | 'depot', id: number) {
+  /** Tamanho da interface (1 = normal): os letreiros acompanham. */
+  setUiScale(k: number) {
+    this.uiScale = k;
+  }
+
+  /** Abre a janela de um lugar e leva a câmera até ele. */
+  visit(kind: PlaceKind, id: number) {
+    const w = this.world;
+    const p =
+      kind === 'station' ? w.stations[id]?.tiles[0]
+      : kind === 'town' ? w.towns[id]
+      : kind === 'railDepot' ? w.railDepots[id]
+      : kind === 'depot' ? w.depots[id]
+      : w.industries[id] && { x: w.industries[id].x + w.industries[id].w / 2, y: w.industries[id].y + w.industries[id].h / 2 };
+    if (!p) return;
+    this.openPanel(kind, id);
+    this.flyTo(p.x + 0.5, p.y + 0.5);
+  }
+
+  private anyPanelOpen() {
+    return !!this.selectedKey || [this.openStationId, this.openIndustryId, this.openTownId, this.openRailDepotId, this.openDepotId].some((id) => id !== null);
+  }
+
+  openPanel(kind: PlaceKind, id: number) {
     this.clearSelection();
     this.openStationId = kind === 'station' ? id : null;
     this.openIndustryId = kind === 'industry' ? id : null;
@@ -2268,12 +2318,57 @@ export class Scene3D {
       accepts: spec.accepts.map((c) => CARGO[c as CargoId].name),
       // no primeiro mês ainda não há histórico: mostra a capacidade nominal
       lastProduced: Math.round(produced || (spec.rate ?? 0)),
+      hasHistory: produced > 0,
       transportedPct: produced > 0 ? Math.min(100, Math.round(((ind.lastTransported ?? 0) / produced) * 100)) : 0,
       stock: Math.round(ind.stock ?? 0),
       delivered: Math.round(ind.delivered ?? 0),
       stations: this.world.stations
         .filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id))
-        .map((s) => s.name),
+        .map((s) => ({ id: s.id, name: s.name })),
+    };
+  }
+
+  /** Só a aba aberta é montada; as outras informam apenas a quantidade. */
+  private buildDirectory(): DirectoryData {
+    const w = this.world;
+    const stations = w?.stations.filter((s) => !s.removed && s.tiles.length) ?? [];
+    return {
+      counts: { stations: stations.length, towns: w?.towns.length ?? 0, industries: w?.industries.length ?? 0 },
+      stations:
+        this.list !== 'stations'
+          ? []
+          : stations.map((s) => {
+              const on = CARGO_IDS.filter((c) => s.cargo?.[c]?.enabled);
+              return {
+                id: s.id,
+                name: s.name,
+                kind: s.kind,
+                colors: on.map((c) => CARGO[c].css),
+                waiting: Math.floor(on.reduce((n, c) => n + (s.cargo?.[c]?.waiting ?? 0), 0)),
+                rating: on.length ? Math.round((on.reduce((n, c) => n + (s.cargo?.[c]?.rating ?? 0), 0) / on.length / 255) * 100) : null,
+              };
+            }),
+      towns:
+        this.list !== 'towns'
+          ? []
+          : w.towns.map((t0) => {
+              const t = initTown(t0);
+              return { id: t.id, name: t.name, population: t.population, rating: t.rating, ratingLabel: ratingLabel(t.rating) };
+            }),
+      industries:
+        this.list !== 'industries'
+          ? []
+          : w.industries.map((i) => {
+              const spec = INDUSTRY_CARGO[i.kind];
+              const produced = i.lastProduced ?? 0;
+              return {
+                id: i.id,
+                name: i.name,
+                kind: i.kind,
+                color: CARGO[(spec.produces ?? spec.accepts[0]) as CargoId].css,
+                transportedPct: spec.produces && produced > 0 ? Math.min(100, Math.round(((i.lastTransported ?? 0) / produced) * 100)) : null,
+              };
+            }),
     };
   }
 
@@ -2298,6 +2393,7 @@ export class Scene3D {
         stopped: t.stopped,
         inDepot: t.inDepot,
         reliability: Math.round(t.reliability),
+        cars: t.consist.map((c): CarView => ({ spec: c.spec, cargo: c.cargo, fill: c.hold ? c.hold.amount / c.hold.capacity : 0 })),
       };
     });
     for (const v of this.fleet) {
@@ -2309,7 +2405,7 @@ export class Scene3D {
         name: v.name,
         subtitle: this.world.depots[v.depotId]?.name ?? '',
         ...this.roadStatus(v),
-        speedKmh: v.stopped || v.state === 'load' ? 0 : Math.round(v.speed * KMH_PER_TILE),
+        speedKmh: v.state === 'run' ? Math.round(v.vel * KMH_PER_TILE) : 0,
         cargoName: spec.name,
         cargoColor: spec.css,
         load: Math.round(v.hold.amount),
@@ -2318,6 +2414,7 @@ export class Scene3D {
         profit: v.profit,
         stopped: v.stopped,
         reliability: Math.round(v.reliability),
+        cars: [{ spec: v.type === 'bus' ? 'bus' : 'truck', cargo: v.hold.cargo, fill: v.hold.amount / v.hold.capacity }],
       });
     }
     return out;
@@ -2347,8 +2444,11 @@ export class Scene3D {
       kind: st.kind,
       radius: c.radius,
       pop: c.pop,
-      industries: c.industries.map((i) => this.world.industries[i].name),
+      industries: c.industries.map((i) => ({ id: i, name: this.world.industries[i].name })),
       accepts: c.accepts.map((k) => CARGO[k as keyof typeof CARGO]?.name ?? k),
+      vehicles: [...this.trains, ...this.fleet]
+        .filter((v) => v.orders.some((o) => o.kind === 'station' && o.target === st.id))
+        .map((v) => ({ key: `${v instanceof Train ? 't' : 'r'}${v.id}`, name: v.name })),
       cargo,
     };
   }
@@ -2373,7 +2473,7 @@ export class Scene3D {
       growEvery: Math.round(growthInterval(t)),
       funded: t.funded,
       built: t.built,
-      stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.townId === t.id).map((s) => s.name),
+      stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.townId === t.id).map((s) => ({ id: s.id, name: s.name })),
     };
   }
 
@@ -2430,7 +2530,8 @@ export class Scene3D {
       labels: this.showLabels,
       orbit: this.autoOrbit,
       followKey: this.followKey,
-      vehiclesOpen: this.vehiclesOpen,
+      list: this.list,
+      directory: this.buildDirectory(),
       vehicles,
       vehicle: this.buildVehicleData(vehicles),
       station: this.world ? this.buildStationData() : null,
@@ -2441,7 +2542,7 @@ export class Scene3D {
       hover: this.hoverData,
       cursorTag: this.cursorTag,
       toasts: this.toasts,
-      showHelp: this.showHelp,
+      dialog: this.dialog,
     });
   }
 
@@ -2460,7 +2561,8 @@ export class Scene3D {
     return { at: (k) => map.get(k) };
   }
 
-  private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, dir: number, hidden?: boolean, dt = 0.016) {
+  /** Põe o modelo no lugar. `heading` = rumo exato no mapa (radianos): vem da mesma curva em que a via é desenhada. */
+  private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, heading: number, hidden?: boolean, dt = 0.016) {
     let entry = this.vehMeshes.get(id);
     if (entry && entry.kind !== kind) {
       // vagão encheu/esvaziou: troca o modelo e mantém a pose
@@ -2473,11 +2575,9 @@ export class Scene3D {
     }
     if (!entry) {
       const group = buildVehicleMesh(kind);
-      const yaw = (-dir * Math.PI) / 4;
       group.rotation.order = 'YXZ';
-      group.rotation.y = yaw;
       this.scene.add(group);
-      entry = { group, kind, lastX: x, lastY: y, lastZ: yWorld, yaw, pitch: 0 };
+      entry = { group, kind, lastX: x, lastY: y, lastZ: yWorld, pitch: 0 };
       this.vehMeshes.set(id, entry);
     }
     entry.group.visible = !hidden;
@@ -2487,25 +2587,12 @@ export class Scene3D {
     const dz = y - entry.lastY;
     const dy = yWorld - entry.lastZ;
     const dist = Math.hypot(dx, dz);
-    let targetYaw = (-dir * Math.PI) / 4;
-    let targetPitch = 0;
     if (dist > 0.002 && dist < 0.8) {
-      targetYaw = Math.atan2(-dz, dx);
-      const dirYaw = (-dir * Math.PI) / 4;
-      let diffDir = targetYaw - dirYaw;
-      while (diffDir > Math.PI) diffDir -= Math.PI * 2;
-      while (diffDir < -Math.PI) diffDir += Math.PI * 2;
-      const reversing = Math.abs(diffDir) > Math.PI * 0.55;
-      if (reversing) targetYaw += Math.PI;
-      targetPitch = Math.max(-0.56, Math.min(0.56, Math.atan2(dy, dist))) * (reversing ? -1 : 1);
+      const reversing = dx * Math.cos(heading) + dz * Math.sin(heading) < 0;
+      const pitch = Math.max(-0.56, Math.min(0.56, Math.atan2(dy, dist))) * (reversing ? -1 : 1);
+      entry.pitch += (pitch - entry.pitch) * Math.min(1, dt * 10);
     }
-    let dyaw = targetYaw - entry.yaw;
-    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    const k = Math.min(1, dt * 10);
-    entry.yaw += dyaw * k;
-    entry.pitch += (targetPitch - entry.pitch) * k;
-    entry.group.rotation.y = entry.yaw;
+    entry.group.rotation.y = -heading;
     entry.group.rotation.z = entry.pitch;
     entry.lastX = x;
     entry.lastY = y;
@@ -2603,7 +2690,7 @@ export class Scene3D {
     const people = (n: number) => `${n} ${n === 1 ? 'pessoa morreu' : 'pessoas morreram'}`;
     for (const c of resolveCollisions(w, this.trains)) {
       this.explosion(c.x, bridgeVisualY(w, c.x, c.y, c.z, c.layer === LAYER_BRIDGE), c.y);
-      this.toast('error', 'Acidente ferroviário!', `${c.a.name} e ${c.b.name} colidiram; ${people(c.dead)}. Sinais (2) mantêm os trens separados.`, 7000);
+      this.toast('error', 'Acidente ferroviário!', `${c.a.name} e ${c.b.name} colidiram; ${people(c.dead)}. Sinais (2) mantêm os trens separados.`, 9000, { x: c.x, y: c.y });
     }
     const gone = this.trains.filter((t) => t.state === 'crashed' && t.timer <= 0);
     if (!gone.length) return;
@@ -2622,7 +2709,7 @@ export class Scene3D {
       }
       this.fleet = this.fleet.filter((c) => c !== v);
       this.forget(`r${v.id}`);
-      this.toast('error', 'Acidente na passagem de nível!', `${v.name} foi atingido pelo ${h.train.name}.`, 7000);
+      this.toast('error', 'Acidente na passagem de nível!', `${v.name} foi atingido pelo ${h.train.name}.`, 9000, { x: h.x, y: h.y });
     }
   }
 
@@ -2636,7 +2723,7 @@ export class Scene3D {
         if (n.kind === 'breakdown') {
           const p = this.vehiclePos(`${isTrain ? 't' : 'r'}${v.id}`);
           if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
-          this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 3500);
+          this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, p ?? undefined);
           continue;
         }
         const cost = isTrain ? COST.service : Math.round(COST.service / 3);
@@ -2668,45 +2755,24 @@ export class Scene3D {
       if (rest) segs.push(...rest);
     }
     const hidden = (s?: Seg) => !s || s.layer === LAYER_TUNNEL || s.layer === LAYER_DEPOT;
-    const dir = (s: Seg) => {
-      const [ax, ay] = segPoint(s, 0);
-      const [bx, by] = segPoint(s, 1);
-      const len = Math.hypot(bx - ax, by - ay) || 1;
-      return { ax, ay, bx, by, dx: (bx - ax) / len, dy: (by - ay) / len, len };
-    };
-    /** Tangente na emenda: bissetriz dos dois trechos, a mesma regra do desenho dos trilhos (network.ts). */
-    const joint = (d: { dx: number; dy: number }, other?: Seg) => {
-      if (!other || hidden(other)) return [d.dx, d.dy];
-      const o = dir(other);
-      if (o.dx * d.dx + o.dy * d.dy <= 0.25) return [d.dx, d.dy];
-      const len = Math.hypot(o.dx + d.dx, o.dy + d.dy);
-      return [(o.dx + d.dx) / len, (o.dy + d.dy) / len];
-    };
     const pts: RoutePoint[] = [];
-    segs.forEach((s, i) => {
+    segs.forEach((s) => {
       if (hidden(s)) {
         pts.push(null);
         return;
       }
-      const d = dir(s);
-      const [t0x, t0y] = joint(d, segs[i - 1]);
-      const [t1x, t1y] = joint(d, segs[i + 1]);
-      const steps = t0x * d.dx + t0y * d.dy < 0.996 || t1x * d.dx + t1y * d.dy < 0.996 ? 6 : 2;
-      const m = d.len * 0.92;
+      const curve = segCurve(w, s);
+      const steps = curve.curved ? 8 : 2;
       for (let k = pts[pts.length - 1] ? 1 : 0; k <= steps; k++) {
         const u = k / steps;
-        const u2 = u * u;
-        const u3 = u2 * u;
-        const h0 = 2 * u3 - 3 * u2 + 1;
-        const h1 = u3 - 2 * u2 + u;
-        const h3 = u3 - u2;
+        const q = curveAt(curve, u);
         // a borda do tile pertence ao vizinho: amostra a altura um pouco para dentro do trecho
         const [ix, iy] = segPoint(s, Math.min(0.98, Math.max(0.02, u)));
         pts.push({
-          x: h0 * d.ax + h1 * t0x * m + (1 - h0) * d.bx + h3 * t1x * m,
+          x: q.x,
           // logo acima do boleto (0,065): mais alto, a perspectiva joga a faixa para o lado do trilho
           y: bridgeVisualY(w, ix, iy, trackZ(w, s, u), s.layer === LAYER_BRIDGE) + 0.074,
-          z: h0 * d.ay + h1 * t0y * m + (1 - h0) * d.by + h3 * t1y * m,
+          z: q.y,
         });
       }
     });
@@ -2744,7 +2810,7 @@ export class Scene3D {
         const n = this.carId(t.consist[k]);
         const id = `t${t.id}_${n}`;
         seen.add(id);
-        const g = this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE), p.dir, p.hidden, dt);
+        const g = this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, p.yaw, p.hidden, dt);
         // destroços: vagões tombados para os dois lados
         if (t.state === 'crashed') g.rotation.x = (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22);
       }
@@ -2757,7 +2823,7 @@ export class Scene3D {
       const z = c.zAt(w, p.x, p.y);
       const cam = this.camera.position;
       const far = !own && Math.hypot(p.x - cam.x, cam.y, p.y - cam.z) > CAR_VIEW_DIST;
-      this.syncVehicle(id, c.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0), p.dir, c.hidden || far, dt);
+      this.syncVehicle(id, c.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, c.hidden || far, dt);
     }
     for (const [id, entry] of this.vehMeshes) {
       if (!seen.has(id)) {
@@ -2776,11 +2842,6 @@ export class Scene3D {
     }
     for (const net of this.networkChunks.values()) net.updateCrossings(w.closedCrossings, this.elapsed);
 
-    for (const cl of this.clouds) {
-      cl.g.position.x += cl.speed * dt;
-      if (cl.g.position.x > w.size + 32) cl.g.position.x = -32;
-      cl.g.visible = this.camera.position.distanceTo(cl.g.position) > 22;
-    }
 
     this.smokeTimer -= simDt;
     if (this.smokeTimer <= 0 && simDt > 0) {
@@ -2897,6 +2958,7 @@ export class Scene3D {
     const haze = p.fogDensity * Math.max(0.2, Math.min(1, FOG_REF_DIST / dist));
     this.fog.density = haze;
     if (this.terrain) this.terrain.waterMaterial.uniforms.uFogDensity.value = haze;
+    this.clouds.update(dt, haze, this.tool !== 'pan');
     this.routeOverlay.update(this.elapsed, dist);
     for (const [key, sc] of this.sceneryChunks) {
       const [cx, cy] = key.split('_');
@@ -2945,6 +3007,7 @@ export class Scene3D {
     this.unsubWorld?.();
     this.clearChunks();
     this.terrain?.dispose();
+    this.clouds.dispose();
     this.buildOverlay.dispose();
     this.routeOverlay.dispose();
     this.tex.dispose();

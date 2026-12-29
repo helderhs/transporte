@@ -1,0 +1,279 @@
+import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { fmtInt, fmtMoney, ratingColor } from '../format';
+import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
+import { ConsistStrip } from './ConsistStrip';
+import { StationIcon } from './icons';
+
+const TABS: { id: ListTab; label: string }[] = [
+  { id: 'fleet', label: 'Frota' },
+  { id: 'stations', label: 'Estações' },
+  { id: 'towns', label: 'Cidades' },
+  { id: 'industries', label: 'Indústrias' },
+];
+
+/** Com poucos itens a busca só ocuparia espaço. */
+const SEARCH_FROM = 9;
+const TONE_ORDER = { bad: 0, warn: 1, idle: 2, ok: 3 };
+const byText = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' }).compare;
+const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+interface Column<T> {
+  label: string;
+  num?: boolean;
+  get: (r: T) => string | number;
+}
+
+
+interface ListProps<T> {
+  rows: T[];
+  columns: Column<T>[];
+  /** classe da grade de colunas */
+  grid: string;
+  empty: string;
+  row: (r: T) => ReactNode;
+}
+
+/** Lista com cabeçalho que ordena e campo de busca. A primeira coluna é sempre o nome. */
+function List<T extends { name: string }>({ rows, columns, grid, empty, row }: ListProps<T>) {
+  const [sort, setSort] = useState({ col: 0, desc: false });
+  const [query, setQuery] = useState('');
+  const get = columns[sort.col].get;
+  const shown = rows
+    .filter((r) => plain(r.name).includes(plain(query)))
+    .sort((a, b) => {
+      const x = get(a);
+      const y = get(b);
+      const d = typeof x === 'number' && typeof y === 'number' ? x - y : byText(String(x), String(y));
+      return (sort.desc ? -d : d) || byText(a.name, b.name);
+    });
+
+  if (!rows.length) return <p className="dir-empty">{empty}</p>;
+  return (
+    <>
+      {(rows.length >= SEARCH_FROM || query) && (
+        <label className="dir-search">
+          <Search size={15} />
+          <input
+            id="dir-search"
+            type="search"
+            placeholder="Buscar pelo nome"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && (query ? setQuery('') : e.currentTarget.blur())}
+          />
+        </label>
+      )}
+      <div className={`dir-cols ${grid}`}>
+        {columns.map((c, i) => (
+          <button
+            key={c.label}
+            className={`${c.num ? 'num' : ''} ${sort.col === i ? 'on' : ''}`}
+            // números interessam do maior para o menor; nomes, de A a Z
+            onClick={() => setSort({ col: i, desc: sort.col === i ? !sort.desc : !!c.num })}
+            aria-label={`Ordenar por ${c.label.toLowerCase()}`}
+          >
+            {c.label}
+            {sort.col === i && (sort.desc ? <ChevronDown size={12} /> : <ChevronUp size={12} />)}
+          </button>
+        ))}
+      </div>
+      <div className="dir-rows">
+        {shown.map(row)}
+        {!shown.length && <p className="dir-empty">Nada com “{query}”.</p>}
+      </div>
+    </>
+  );
+}
+
+const FLEET_COLS: Column<VehicleRowData>[] = [
+  { label: 'Veículo', get: (v) => v.name },
+  { label: 'Situação', get: (v) => TONE_ORDER[v.tone] },
+  { label: 'Receita', num: true, get: (v) => v.profit },
+];
+
+type FleetKind = 'rail' | 'road';
+const fleetKind = (v: VehicleRowData): FleetKind => (v.type === 'train' ? 'rail' : 'road');
+
+const FLEET_TABS: { id: FleetKind; label: string; icon: ReactNode; empty: string }[] = [
+  { id: 'rail', label: 'Trens', icon: <TrainFront size={16} />, empty: 'Nenhum trem ainda. Construa um depósito (6) para comprar.' },
+  { id: 'road', label: 'Ônibus e caminhões', icon: <BusFront size={16} />, empty: 'Nenhum ainda. Construa uma garagem (9) para comprar ônibus e caminhões.' },
+];
+
+function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void }) {
+  const load = `${fmtInt(v.load)}/${fmtInt(v.capacity)}`;
+  if (fleetKind(v) === 'road')
+    // um veículo só: o desenho cabe ao lado e a linha fica mais baixa
+    return (
+      <button className={`fleet-row road ${selected ? 'selected' : ''}`} onClick={() => onSelect(v.key)}>
+        <ConsistStrip cars={v.cars} />
+        <span className="fleet-top">
+          <b>{v.name}</b>
+          <b className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</b>
+        </span>
+        <span className={`fleet-status tone-${v.tone}`}>
+          <i className="tone-dot" />
+          {/* a seta deixa espaço para o nome da parada aparecer inteiro */}
+          <span title={v.status}>{v.status.replace(/^Indo para /, '→ ')}</span>
+          {v.speedKmh > 0 && <em>{v.speedKmh} km/h</em>}
+          <em className="fleet-load" title={v.cargoName}>{load}</em>
+        </span>
+      </button>
+    );
+  return (
+    <button className={`fleet-row ${selected ? 'selected' : ''}`} onClick={() => onSelect(v.key)}>
+      <span className="fleet-top">
+        <b>{v.name}</b>
+        <b className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</b>
+      </span>
+      <span className={`fleet-status tone-${v.tone}`}>
+        <i className="tone-dot" />
+        <span>{v.status}</span>
+        {v.speedKmh > 0 && <em>{v.speedKmh} km/h</em>}
+      </span>
+      <span className="fleet-cars">
+        <ConsistStrip cars={v.cars} />
+        <em>{load}</em>
+      </span>
+    </button>
+  );
+}
+
+const STATION_ICON = { rail: <StationIcon size={16} />, bus: <BusFront size={15} />, truck: <Package size={15} /> };
+
+export interface DirectoryProps {
+  ui: GameUIState;
+  onTab: (tab: ListTab | null) => void;
+  onSelect: (key: string) => void;
+  onVisit: (kind: PlaceKind, id: number) => void;
+}
+
+/** Listas da companhia e do mapa: frota, estações, cidades e indústrias. */
+export function Directory({ ui, onTab, onSelect, onVisit }: DirectoryProps) {
+  const { directory: d, list } = ui;
+  const [fleet, setFleet] = useState<FleetKind>('rail');
+  // abrir um veículo pelo mapa mostra a aba dele
+  const opened = ui.vehicle?.row;
+  useEffect(() => {
+    if (opened) setFleet(fleetKind(opened));
+  }, [opened?.key]);
+  const problems = ui.vehicles.filter((v) => v.tone === 'bad').length;
+  const count = (id: ListTab) => (id === 'fleet' ? ui.vehicles.length : d.counts[id]);
+
+  return (
+    <aside className="dir panel" aria-label="Listas">
+      <nav className="dir-tabs">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            className={list === t.id ? 'active' : ''}
+            aria-expanded={list === t.id}
+            onClick={() => onTab(list === t.id ? null : t.id)}
+          >
+            <span>{t.label}</span>
+            {t.id === 'fleet' && problems > 0 ? <em className="alert" title="Veículos com problema">{problems}</em> : <em>{count(t.id)}</em>}
+          </button>
+        ))}
+      </nav>
+
+      {list === 'fleet' && (
+        <>
+          <div className="fleet-tabs" role="tablist" aria-label="Tipo de veículo">
+            {FLEET_TABS.map((t) => {
+              const rows = ui.vehicles.filter((v) => fleetKind(v) === t.id);
+              const bad = rows.filter((v) => v.tone === 'bad').length;
+              return (
+                <button key={t.id} role="tab" aria-selected={fleet === t.id} onClick={() => setFleet(t.id)}>
+                  <span className={`kind-${t.id}`}>{t.icon}</span>
+                  <span>{t.label}</span>
+                  <em>{rows.length}</em>
+                  {bad > 0 && <em className="alert" title="Com problema">{bad}</em>}
+                </button>
+              );
+            })}
+          </div>
+          <List
+            key={fleet}
+            rows={ui.vehicles.filter((v) => fleetKind(v) === fleet)}
+            columns={FLEET_COLS}
+            grid="g-fleet"
+            empty={FLEET_TABS.find((t) => t.id === fleet)!.empty}
+            row={(v) => <FleetRow key={v.key} v={v} selected={opened?.key === v.key} onSelect={onSelect} />}
+          />
+        </>
+      )}
+
+      {list === 'stations' && (
+        <List
+          key="stations"
+          rows={d.stations}
+          columns={[
+            { label: 'Estação', get: (s) => s.name },
+            { label: 'Espera', num: true, get: (s) => s.waiting },
+            { label: 'Serviço', num: true, get: (s) => s.rating ?? -1 },
+          ]}
+          grid="g-place"
+          empty="Nenhuma estação ainda. Use Estação (5) ou Parada (8)."
+          row={(s) => (
+            <button key={s.id} className={`dir-row g-place ${ui.station?.id === s.id ? 'selected' : ''}`} onClick={() => onVisit('station', s.id)}>
+              <span className="dir-name">
+                <span className={`kind-${s.kind === 'rail' ? 'rail' : 'road'}`}>{STATION_ICON[s.kind]}</span>
+                <b>{s.name}</b>
+              </span>
+              <span className="num">
+                {s.colors.map((c) => (
+                  <i key={c} className="cargo-dot" style={{ background: c }} />
+                ))}
+                {fmtInt(s.waiting)}
+              </span>
+              <span className="num">{s.rating === null ? <span className="muted">sem uso</span> : `${s.rating}%`}</span>
+            </button>
+          )}
+        />
+      )}
+
+      {list === 'towns' && (
+        <List
+          key="towns"
+          rows={d.towns}
+          columns={[
+            { label: 'Cidade', get: (t) => t.name },
+            { label: 'Habitantes', num: true, get: (t) => t.population },
+            { label: 'Prefeitura', num: true, get: (t) => t.rating },
+          ]}
+          grid="g-place"
+          empty="Este mapa não tem cidades."
+          row={(t) => (
+            <button key={t.id} className={`dir-row g-place ${ui.town?.id === t.id ? 'selected' : ''}`} onClick={() => onVisit('town', t.id)}>
+              <span className="dir-name"><b>{t.name}</b></span>
+              <span className="num">{fmtInt(t.population)}</span>
+              <span className="num" style={{ color: ratingColor(t.rating) }}>{t.ratingLabel}</span>
+            </button>
+          )}
+        />
+      )}
+
+      {list === 'industries' && (
+        <List
+          key="industries"
+          rows={d.industries}
+          columns={[
+            { label: 'Indústria', get: (i) => i.name },
+            { label: 'Transportado', num: true, get: (i) => i.transportedPct ?? -1 },
+          ]}
+          grid="g-ind"
+          empty="Este mapa não tem indústrias."
+          row={(i) => (
+            <button key={i.id} className={`dir-row g-ind ${ui.industry?.id === i.id ? 'selected' : ''}`} onClick={() => onVisit('industry', i.id)}>
+              <span className="dir-name">
+                <i className="cargo-dot" style={{ background: i.color }} />
+                <b>{i.name}</b>
+              </span>
+              <span className="num">{i.transportedPct === null ? <span className="muted">—</span> : `${i.transportedPct}%`}</span>
+            </button>
+          )}
+        />
+      )}
+    </aside>
+  );
+}

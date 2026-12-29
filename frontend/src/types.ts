@@ -1,6 +1,5 @@
 import type { CargoId } from '@engine/economy/cargo';
-import type { TrainKind } from '@engine/sim/catalog';
-import type { RoadCargo } from '@engine/sim/CompanyVehicle';
+import type { CarSpecId } from '@engine/sim/catalog';
 import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
 import type { IndustryKind } from '@engine/world/types';
 
@@ -20,11 +19,35 @@ export type Tool =
 
 export type LightingMode = 'day' | 'golden' | 'night';
 
+/** Abas da lista à direita. */
+export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries';
+
+/** Diálogos no meio da tela; enquanto um está aberto o jogo fica pausado. */
+export type DialogId = 'menu' | 'help' | 'newmap';
+
+/** O que pode ser aberto e localizado no mapa. */
+export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
+
+export interface PlaceRef {
+  id: number;
+  name: string;
+}
+
 export interface ToastItem {
   id: number;
   kind: 'info' | 'success' | 'error' | 'news';
   title: string;
   text?: string;
+  /** onde aconteceu (o aviso ganha o botão "Ver") */
+  at?: { x: number; y: number };
+}
+
+/** Um veículo da composição, para o desenho de perfil. */
+export interface CarView {
+  spec: CarSpecId | 'bus' | 'truck';
+  cargo: CargoId | null;
+  /** quanto da capacidade está ocupada (0–1) */
+  fill: number;
 }
 
 export interface CursorTagData {
@@ -52,6 +75,44 @@ export interface VehicleRowData {
   stopped: boolean;
   inDepot?: boolean;
   reliability: number;
+  /** da frente para trás */
+  cars: CarView[];
+}
+
+export interface StationRowData {
+  id: number;
+  name: string;
+  kind: 'rail' | 'bus' | 'truck';
+  /** cores das cargas em movimento na estação */
+  colors: string[];
+  waiting: number;
+  /** média das cargas (0–100) ou null se nenhum veículo passou ainda */
+  rating: number | null;
+}
+
+export interface TownRowData {
+  id: number;
+  name: string;
+  population: number;
+  rating: number;
+  ratingLabel: string;
+}
+
+export interface IndustryRowData {
+  id: number;
+  name: string;
+  kind: IndustryKind;
+  color: string;
+  /** null = não produz, ou ainda sem um mês fechado */
+  transportedPct: number | null;
+}
+
+/** Listas da aba aberta (as outras vêm vazias) e quantos itens cada aba tem. */
+export interface DirectoryData {
+  counts: Record<Exclude<ListTab, 'fleet'>, number>;
+  stations: StationRowData[];
+  towns: TownRowData[];
+  industries: IndustryRowData[];
 }
 
 export interface OrderRowData {
@@ -101,13 +162,15 @@ export interface IndustryPanelData {
   produces: string | null;
   producesColor: string;
   accepts: string[];
-  /** mês anterior */
+  /** mês anterior (ou a capacidade, enquanto nenhum mês fechou) */
   lastProduced: number;
+  /** false no primeiro mês: ainda não há o que comparar */
+  hasHistory: boolean;
   transportedPct: number;
   /** insumo aguardando processamento */
   stock: number;
   delivered: number;
-  stations: string[];
+  stations: PlaceRef[];
 }
 
 export interface StationPanelData {
@@ -116,8 +179,10 @@ export interface StationPanelData {
   kind: 'rail' | 'bus' | 'truck';
   radius: number;
   pop: number;
-  industries: string[];
+  industries: PlaceRef[];
   accepts: string[];
+  /** veículos com ordem de parar aqui */
+  vehicles: { key: string; name: string }[];
   cargo: {
     id: CargoId;
     name: string;
@@ -140,7 +205,7 @@ export interface TownPanelData {
   growEvery: number;
   funded: number;
   built: number;
-  stations: string[];
+  stations: PlaceRef[];
 }
 
 export interface RailDepotPanelData {
@@ -191,7 +256,9 @@ export interface GameUIState {
   labels: boolean;
   orbit: boolean;
   followKey: string | null;
-  vehiclesOpen: boolean;
+  /** aba aberta na lista à direita */
+  list: ListTab | null;
+  directory: DirectoryData;
   vehicles: VehicleRowData[];
   vehicle: VehiclePanelData | null;
   station: StationPanelData | null;
@@ -202,8 +269,5 @@ export interface GameUIState {
   hover: HoverTileData | null;
   cursorTag: CursorTagData | null;
   toasts: ToastItem[];
-  showHelp: boolean;
+  dialog: DialogId | null;
 }
-
-export type BuyTrainPresetFn = (depotId: number, kind: TrainKind) => void;
-export type BuyRoadFn = (depotId: number, cargo: RoadCargo) => void;
