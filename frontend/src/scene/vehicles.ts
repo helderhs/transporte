@@ -1,19 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({
-  color: 0xfff8dc,
-  emissive: new THREE.Color(0xffe194),
-  emissiveIntensity: 2.2,
-  roughness: 0.15,
-});
-
-const TAILLIGHT_MAT = new THREE.MeshStandardMaterial({
-  color: 0xff5a4f,
-  emissive: new THREE.Color(0xff3b30),
-  emissiveIntensity: 1.8,
-  roughness: 0.2,
-});
+/** Faróis e lanternas: brilham sozinhos (a cor passa de 1 para o bloom pegar). */
+const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({ color: new THREE.Color(2.7, 2.1, 1.1) });
+const TAILLIGHT_MAT = new THREE.MeshStandardMaterial({ color: new THREE.Color(2.2, 0.17, 0.12) });
+const LIGHT_MAT = new THREE.MeshBasicMaterial({ vertexColors: true });
 
 const GLASS_MAT = new THREE.MeshStandardMaterial({
   color: 0x3b5c7d,
@@ -27,17 +18,55 @@ const RED_WHEEL_MAT = new THREE.MeshStandardMaterial({ color: 0x9c3228, roughnes
 const WHEEL_GEO = new THREE.CylinderGeometry(0.042, 0.042, 0.028, 10);
 WHEEL_GEO.rotateX(Math.PI / 2);
 
+/** Luz dos faróis: soma na imagem, e a cor de cada vértice diz quanto. `opacity` é a força geral. */
 export const HEADLIGHT_BEAM_MAT = new THREE.MeshBasicMaterial({
-  color: 0xffeeb8,
+  vertexColors: true,
   transparent: true,
-  opacity: 0.13,
+  opacity: 0,
   depthWrite: false,
+  fog: false,
   blending: THREE.AdditiveBlending,
   side: THREE.DoubleSide,
 });
-const BEAM_GEO = new THREE.ConeGeometry(0.28, 0.95, 10, 1, true);
-BEAM_GEO.rotateZ(Math.PI / 2);
-BEAM_GEO.translate(0.47, 0, 0);
+
+/** Grade nx × ny colorida ponto a ponto por `at(u, v)` → [x, y, z, brilho]. */
+function lightGrid(nx: number, ny: number, at: (u: number, v: number) => [number, number, number, number]) {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  for (let j = 0; j <= ny; j++) {
+    for (let i = 0; i <= nx; i++) {
+      const [x, y, z, k] = at(i / nx, j / ny);
+      pos.push(x, y, z);
+      col.push(k, k * 0.8, k * 0.46);
+      const n = j * (nx + 1) + i;
+      if (i < nx && j < ny) idx.push(n, n + 1, n + nx + 2, n, n + nx + 2, n + nx + 1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Mancha de luz no chão, à frente do veículo: abre e some com a distância. */
+const POOL_GEO = lightGrid(9, 8, (u, v) => {
+  const side = v * 2 - 1;
+  const fade = Math.min(1, u * 5) * (1 - u) ** 1.4;
+  return [u, 0, side * (0.09 + u * 0.4), fade * (1 - side * side) ** 2];
+});
+
+/** Facho no ar: cones um dentro do outro, cada vez mais fracos, para não ter borda. */
+const BEAM_GEO = mergeGeometries(
+  [0.04, 0.08, 0.125, 0.175].map((r) =>
+    lightGrid(4, 10, (u, v) => {
+      const a = v * Math.PI * 2;
+      const w = 0.014 + r * u;
+      return [u * 0.85, Math.cos(a) * w - u * 0.1, Math.sin(a) * w, 0.16 * (1 - u) ** 2];
+    }),
+  ),
+);
 
 function addBox(
   parent: THREE.Group,
@@ -71,10 +100,15 @@ function addWheelPairs(parent: THREE.Group, xs: number[], halfZ: number, y: numb
   }
 }
 
-function addHeadlightBeam(parent: THREE.Group, x: number, y: number) {
+/** Farol aceso: a mancha no chão (altura `ground`, alcance `reach`) e, nos trens, o facho saindo da altura `y`. */
+function addHeadlight(parent: THREE.Group, x: number, ground: number, reach: number, y?: number) {
+  const pool = new THREE.Mesh(POOL_GEO, HEADLIGHT_BEAM_MAT);
+  pool.position.set(x, ground, 0);
+  pool.scale.set(reach, 1, reach);
+  parent.add(pool);
+  if (y === undefined) return;
   const beam = new THREE.Mesh(BEAM_GEO, HEADLIGHT_BEAM_MAT);
   beam.position.set(x, y, 0);
-  beam.rotation.z = -0.14;
   parent.add(beam);
 }
 
@@ -90,7 +124,6 @@ export function buildVehicleMesh(kind: string): THREE.Group {
 /** Tinta e metal usam a cor por vértice, então todas as peças pintadas viram um objeto só. */
 const PAINT_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.22 });
 const METAL_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.7 });
-const SPECIAL_MATS = new Set<THREE.Material>([HEADLIGHT_MAT, TAILLIGHT_MAT, GLASS_MAT, HEADLIGHT_BEAM_MAT]);
 
 /** Funde as ~14 peças de um modelo em uma por material (cada peça custaria uma chamada de desenho por veículo). */
 function mergeParts(src: THREE.Group): THREE.Group {
@@ -103,8 +136,8 @@ function mergeParts(src: THREE.Group): THREE.Group {
     geo.applyMatrix4(o.matrixWorld);
     geo.deleteAttribute('uv');
     let out: THREE.Material = mat;
-    if (!SPECIAL_MATS.has(mat)) {
-      out = mat.metalness > 0.5 ? METAL_MAT : PAINT_MAT;
+    if (out !== HEADLIGHT_BEAM_MAT) {
+      out = mat === HEADLIGHT_MAT || mat === TAILLIGHT_MAT ? LIGHT_MAT : mat.metalness > 0.5 ? METAL_MAT : PAINT_MAT;
       const n = geo.attributes.position.count;
       const col = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) mat.color.toArray(col, i * 3);
@@ -118,7 +151,7 @@ function mergeParts(src: THREE.Group): THREE.Group {
   for (const [mat, geos] of byMat) {
     const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
     mesh.castShadow = mat === PAINT_MAT;
-    mesh.receiveShadow = !SPECIAL_MATS.has(mat);
+    mesh.receiveShadow = mat === PAINT_MAT || mat === METAL_MAT;
     g.add(mesh);
   }
   return g;
@@ -172,7 +205,7 @@ function makeVehicle(kind: string): THREE.Group {
     // para-choque, farol e feixe
     addBox(g, 0.045, 0.08, 0.25, 0.29, 0.145, 0, 0xc2382e);
     addBox(g, 0.035, 0.06, 0.06, 0.275, 0.27, 0, HEADLIGHT_MAT);
-    addHeadlightBeam(g, 0.29, 0.24);
+    addHeadlight(g, 0.29, 0.056, 1.5, 0.27);
     return g;
   }
 
@@ -194,7 +227,7 @@ function makeVehicle(kind: string): THREE.Group {
     // faróis e lanterna traseira
     addBox(g, 0.025, 0.045, 0.09, 0.28, 0.19, 0, HEADLIGHT_MAT);
     addBox(g, 0.02, 0.035, 0.06, -0.27, 0.19, 0, TAILLIGHT_MAT);
-    addHeadlightBeam(g, 0.29, 0.19);
+    addHeadlight(g, 0.29, 0.056, 1.7, 0.19);
     return g;
   }
 
@@ -242,6 +275,7 @@ function makeVehicle(kind: string): THREE.Group {
     addBox(g, 0.31, 0.06, 0.158, 0, 0.155, 0, GLASS_MAT);
     addBox(g, 0.33, 0.028, 0.14, 0, 0.22, 0, 0xf4f4ee);
     addBox(g, 0.02, 0.03, 0.08, 0.176, 0.09, 0, HEADLIGHT_MAT);
+    addHeadlight(g, 0.19, 0.03, 0.8);
     return g;
   }
 
@@ -250,6 +284,8 @@ function makeVehicle(kind: string): THREE.Group {
     addBox(g, 0.24, 0.15, 0.15, -0.05, 0.13, 0, kind === 'truck_co' ? 0x244675 : 0xdcd6c8);
     addBox(g, 0.12, 0.12, 0.13, 0.12, 0.11, 0, kind === 'truck_co' ? 0xf5c04e : 0x3b6ea8, 0.24, 0.42);
     addBox(g, 0.02, 0.045, 0.11, 0.18, 0.13, 0, GLASS_MAT);
+    addBox(g, 0.02, 0.026, 0.1, 0.18, 0.075, 0, HEADLIGHT_MAT);
+    addHeadlight(g, 0.19, 0.03, 0.8);
     return g;
   }
 
@@ -261,72 +297,6 @@ function makeVehicle(kind: string): THREE.Group {
   addBox(g, 0.11, 0.058, 0.105, -0.01, 0.135, 0, col, 0.34, 0.36);
   addBox(g, 0.116, 0.036, 0.109, -0.01, 0.136, 0, GLASS_MAT);
   addBox(g, 0.014, 0.022, 0.08, 0.106, 0.078, 0, HEADLIGHT_MAT);
+  addHeadlight(g, 0.115, 0.028, 0.6);
   return g;
-}
-
-interface Puff {
-  mesh: THREE.Mesh;
-  age: number;
-  life: number;
-  s0: number;
-  s1: number;
-  vx: number;
-  vy: number;
-  vz: number;
-}
-
-export class SmokeSystem {
-  readonly group = new THREE.Group();
-  private geo = new THREE.IcosahedronGeometry(0.16, 1);
-  private puffs: Puff[] = [];
-  private pool: THREE.Mesh[] = [];
-
-  emit(x: number, y: number, z: number, size: number, color: number, life = 2.6, rise = 0.7) {
-    if (this.puffs.length > 280) return;
-    let mesh = this.pool.pop();
-    if (!mesh) {
-      mesh = new THREE.Mesh(
-        this.geo,
-        new THREE.MeshStandardMaterial({ color, roughness: 1, transparent: true, opacity: 0.7, depthWrite: false }),
-      );
-      this.group.add(mesh);
-    } else {
-      const m = mesh.material as THREE.MeshStandardMaterial;
-      m.color.setHex(color);
-      m.opacity = 0.7;
-      mesh.visible = true;
-    }
-    mesh.position.set(x, y, z);
-    this.puffs.push({
-      mesh,
-      age: 0,
-      life,
-      s0: size * 0.65,
-      s1: size * 2.5,
-      vx: 0.25 + Math.random() * 0.22,
-      vy: rise + Math.random() * 0.24,
-      vz: 0.08 + (Math.random() - 0.5) * 0.15,
-    });
-  }
-
-  update(dt: number) {
-    for (let i = this.puffs.length - 1; i >= 0; i--) {
-      const p = this.puffs[i];
-      p.age += dt;
-      const t = p.age / p.life;
-      if (t >= 1) {
-        p.mesh.visible = false;
-        this.pool.push(p.mesh);
-        this.puffs.splice(i, 1);
-        continue;
-      }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.vy *= 1 - 0.28 * dt;
-      const sc = p.s0 + (p.s1 - p.s0) * t;
-      p.mesh.scale.set(sc, sc * 0.88, sc);
-      (p.mesh.material as THREE.MeshStandardMaterial).opacity = 0.66 * Math.min(1, t * 5) * (1 - t) ** 1.3;
-    }
-  }
 }

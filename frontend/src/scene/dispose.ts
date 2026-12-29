@@ -20,6 +20,8 @@ export function markShared<T extends THREE.BufferGeometry | THREE.Material>(item
 export function disposeObject3D(root: THREE.Object3D) {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
+    // as listas de cópias (matriz e cor) também ocupam a placa de vídeo
+    if ((obj as THREE.InstancedMesh).isInstancedMesh) (obj as THREE.InstancedMesh).dispose();
     if (mesh.geometry && !mesh.geometry.userData?.shared) {
       mesh.geometry.dispose();
     }

@@ -25,7 +25,7 @@ import {
 import { useEffect, useState } from 'react';
 import type { OrderAction } from '@engine/sim/orderEdit';
 import type { CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
-import { fmtDays, fmtMoney } from '../format';
+import { fmtDays, fmtEta, fmtMoney } from '../format';
 import type { OrderRowData, VehiclePanelData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { Section, Window } from './Window';
@@ -242,7 +242,10 @@ export function VehiclePanel(p: VehiclePanelProps) {
 
       <div className={`veh-status tone-${row.tone}`}>
         <span className="tone-dot" />
-        <span>{row.status}</span>
+        <span>
+          {row.status}
+          {row.eta !== null && <small>{row.eta ? `Chega em ${fmtEta(row.eta)}` : 'Chegando'}</small>}
+        </span>
         <b>{row.speedKmh} km/h</b>
       </div>
 

@@ -3,8 +3,8 @@ import { fbm, makeNoise2D } from '@engine/core/noise';
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
-import { CLOUD_GLSL, CLOUD_UNIFORMS } from './clouds';
 import type { ProceduralTextures } from './textures';
+import { Water } from './water';
 
 /** Escala vertical: 1 nível de altura do World -> unidades 3D. */
 export const ELEV = 0.28;
@@ -13,47 +13,57 @@ export function tileTo3D(fx: number, fy: number, hLevels: number, out = new THRE
   return out.set(fx, hLevels * ELEV, fy);
 }
 
-/** Constrói a altura visual suavizada em áreas naturais, mantendo exatidão onde há obras. */
-function buildSmoothHeights(w: World): Float32Array {
-  const N = w.size;
-  const stride = N + 1;
-  const raw = new Float32Array(stride * stride);
-  const pinned = new Uint8Array(stride * stride);
+/** Passadas de suavização: cada uma espalha uma mudança por mais um canto. */
+const SMOOTH_PASSES = 3;
 
-  for (let cy = 0; cy <= N; cy++) {
-    for (let cx = 0; cx <= N; cx++) {
-      raw[cy * stride + cx] = w.corner(cx, cy);
-      let pin = false;
-      for (let dy = -1; dy <= 0 && !pin; dy++) {
-        for (let dx = -1; dx <= 0 && !pin; dx++) {
-          const tx = cx + dx;
-          const ty = cy + dy;
-          if (!w.inside(tx, ty)) continue;
-          const i = w.idx(tx, ty);
-          if (w.track[i] || w.road[i] || w.foundation[i] || w.bridgeAt[i] >= 0 || w.tunnelAt[i] >= 0) pin = true;
-          else if (w.obj[i] !== Obj.None && w.obj[i] !== Obj.Trees) pin = true;
-          else if (w.terrain[i] === Terrain.Water) pin = true;
-        }
-      }
-      if (pin) pinned[cy * stride + cx] = 1;
+/**
+ * Altura visual por canto: suavizada em áreas naturais, exata onde há obras. Escreve em `out` só os cantos de `b` (inclusive);
+ * a conta usa uma margem em volta, então refazer um pedaço dá o mesmo resultado que refazer o mapa todo.
+ */
+function smoothHeights(w: World, out: Float32Array, b: TileBounds) {
+  const N = w.size;
+  const x0 = Math.max(0, b.x0 - SMOOTH_PASSES);
+  const y0 = Math.max(0, b.y0 - SMOOTH_PASSES);
+  const x1 = Math.min(N, b.x1 + SMOOTH_PASSES);
+  const y1 = Math.min(N, b.y1 + SMOOTH_PASSES);
+  const cols = x1 - x0 + 1;
+  const rows = y1 - y0 + 1;
+
+  const fixed = (tx: number, ty: number) => {
+    if (!w.inside(tx, ty)) return false;
+    const i = w.idx(tx, ty);
+    if (w.track[i] || w.road[i] || w.foundation[i] || w.bridgeAt[i] >= 0 || w.tunnelAt[i] >= 0) return true;
+    return (w.obj[i] !== Obj.None && w.obj[i] !== Obj.Trees) || w.terrain[i] === Terrain.Water;
+  };
+
+  let cur = new Float32Array(cols * rows);
+  const pinned = new Uint8Array(cols * rows);
+  for (let cy = y0; cy <= y1; cy++) {
+    for (let cx = x0; cx <= x1; cx++) {
+      const k = (cy - y0) * cols + cx - x0;
+      cur[k] = w.corner(cx, cy);
+      if (cx === 0 || cy === 0 || cx === N || cy === N || fixed(cx - 1, cy - 1) || fixed(cx, cy - 1) || fixed(cx - 1, cy) || fixed(cx, cy)) pinned[k] = 1;
     }
   }
 
-  let cur = raw;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
     const next = cur.slice();
-    for (let cy = 1; cy < N; cy++) {
-      for (let cx = 1; cx < N; cx++) {
-        const k = cy * stride + cx;
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < cols - 1; x++) {
+        const k = y * cols + x;
         if (pinned[k]) continue;
-        const avg = (cur[k - 1] + cur[k + 1] + cur[k - stride] + cur[k + stride]) * 0.25;
-        const diag = (cur[k - stride - 1] + cur[k - stride + 1] + cur[k + stride - 1] + cur[k + stride + 1]) * 0.25;
+        const avg = (cur[k - 1] + cur[k + 1] + cur[k - cols] + cur[k + cols]) * 0.25;
+        const diag = (cur[k - cols - 1] + cur[k - cols + 1] + cur[k + cols - 1] + cur[k + cols + 1]) * 0.25;
         next[k] = cur[k] * 0.36 + avg * 0.44 + diag * 0.2;
       }
     }
     cur = next;
   }
-  return cur;
+
+  const stride = N + 1;
+  for (let cy = Math.max(0, b.y0); cy <= Math.min(N, b.y1); cy++) {
+    for (let cx = Math.max(0, b.x0); cx <= Math.min(N, b.x1); cx++) out[cy * stride + cx] = cur[(cy - y0) * cols + cx - x0];
+  }
 }
 
 function sampleGrid(grid: Float32Array, stride: number, N: number, fx: number, fy: number): number {
@@ -89,16 +99,17 @@ const C_DIRT = new THREE.Color(0x9e8666);
 const C_PAVED = new THREE.Color(0xc9c3b6);
 const C_ROUGH = new THREE.Color(0x848b58);
 const C_CROPS = [
-  new THREE.Color(0x8f6b40),
-  new THREE.Color(0xdfbe5c),
-  new THREE.Color(0x6aa34e),
-  new THREE.Color(0xa6bd5e),
+  new THREE.Color(0x8a6843),
+  new THREE.Color(0xd2b157),
+  new THREE.Color(0x7d8f4c),
+  new THREE.Color(0xa09a4e),
 ];
+/** Pátio em volta das indústrias: mina, fazenda e as demais. */
+const C_YARDS = [new THREE.Color(0x7d7062), new THREE.Color(0xa8946c), new THREE.Color(0x9f998a)];
 
 export interface TerrainResult {
   group: THREE.Group;
-  waterMaterial: THREE.ShaderMaterial;
-  outerWaterMaterial: THREE.MeshBasicMaterial;
+  water: Water;
   sampleVisualY: (fx: number, fy: number) => number;
   /** Raymarch O(1) contra a superfície do terreno — instantâneo mesmo em mapas gigantes. */
   pickRay: (ray: THREE.Ray, out: THREE.Vector3) => boolean;
@@ -109,7 +120,7 @@ export interface TerrainResult {
 
 /**
  * Terreno contínuo PBR em chunks (32x32 tiles) com frustum culling, micro-textura, bump map,
- * água animada GLSL com cáusticas/espuma e diorama geológico nas bordas.
+ * água (water.ts) e diorama geológico nas bordas.
  */
 export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   const N = w.size;
@@ -119,7 +130,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   const vStride = V + 1;
   const chunksPerSide = Math.ceil(N / CHUNK_SIZE);
 
-  let smoothH = buildSmoothHeights(w);
+  const smoothH = new Float32Array(stride * stride);
+  smoothHeights(w, smoothH, { x0: 0, y0: 0, x1: N, y1: N });
   const noise1 = makeNoise2D(w.seed + 131);
   const noise2 = makeNoise2D(w.seed + 409);
 
@@ -153,21 +165,24 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     return wgt > 0 ? sum / wgt : 0;
   };
 
-  const refreshWaterData = (vx0 = 0, vz0 = 0, vx1 = V, vz1 = V) => {
-    for (let vz = vz0; vz <= vz1; vz++) {
-      const fy = vz / sub;
-      for (let vx = vx0; vx <= vx1; vx++) {
-        const fx = vx / sub;
-        const vi = vz * vStride + vx;
-        const wf = sampleWaterBlend(fx, fy);
-        waterFrac[vi] = wf;
-        shoreTexData[vi] = Math.round(Math.min(1, Math.max(0, wf)) * 255);
-      }
+  // nada cria nem seca água durante a partida, então esta conta é feita uma vez só (e só perto de água)
+  const waterNear = new Uint8Array(N * N);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (!w.isWater(x, y)) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (w.inside(x + dx, y + dy)) waterNear[w.idx(x + dx, y + dy)] = 1;
     }
-    shoreTex.needsUpdate = true;
-  };
-
-  refreshWaterData();
+  }
+  for (let vz = 0; vz <= V; vz++) {
+    for (let vx = 0; vx <= V; vx++) {
+      if (!waterNear[w.idx(Math.min(N - 1, vx >> 1), Math.min(N - 1, vz >> 1))]) continue;
+      const vi = vz * vStride + vx;
+      const wf = sampleWaterBlend(vx / sub, vz / sub);
+      waterFrac[vi] = wf;
+      shoreTexData[vi] = Math.round(Math.min(1, Math.max(0, wf)) * 255);
+    }
+  }
+  shoreTex.needsUpdate = true;
 
   const mat = markShared(
     new THREE.MeshStandardMaterial({
@@ -240,6 +255,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         let fField = 0;
         let fDirt = 0;
         let fPaved = 0;
+        let fYard = 0;
+        let yard = C_YARDS[0];
         let fRough = 0;
         let cropIdx = 0;
         let cWgt = 0;
@@ -254,7 +271,11 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
             if (k <= 0) continue;
             const i = w.idx(tx, ty);
             const t = w.terrain[i];
-            if (t === Terrain.Field) {
+            if (w.obj[i] === Obj.Industry) {
+              const kind = w.industries[w.industryAt[i]]?.kind;
+              yard = C_YARDS[kind === 'coal' ? 0 : kind === 'farm' ? 1 : 2];
+              fYard += k;
+            } else if (t === Terrain.Field) {
               fField += k;
               if (k > cWgt) {
                 cWgt = k;
@@ -268,12 +289,9 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         }
         if (fRough > 0) mixColor(baseCol, baseCol, C_ROUGH, Math.min(0.76, fRough * 0.62));
         if (fField > 0) {
-          // sulcos suaves de arado diretamente nos vértices do terreno (ZERO z-fighting!)
-          const orient = w.inside(bx, by) ? (w.crop[w.idx(bx, by)] >> 3) & 1 : 0;
-          const stripe = Math.sin((orient ? fx : fy) * Math.PI * 4) * 0.055;
           mixColor(baseCol, baseCol, C_CROPS[cropIdx], Math.min(0.94, fField * 0.92));
-          baseCol.offsetHSL(0, 0, stripe * Math.min(1, fField));
         }
+        if (fYard > 0) mixColor(baseCol, baseCol, yard, Math.min(0.85, fYard * 0.8));
         if (fDirt > 0) mixColor(baseCol, baseCol, C_DIRT, Math.min(0.9, fDirt * 0.86));
         if (fPaved > 0) mixColor(baseCol, baseCol, C_PAVED, Math.min(0.92, fPaved * 0.92));
 
@@ -338,8 +356,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       return;
     }
     const mesh = new THREE.Mesh(geo, mat);
+    // não projeta sombra: as encostas são mais suaves que o sol mais baixo, então ela nunca apareceria
     mesh.receiveShadow = true;
-    mesh.castShadow = true;
     chunkMeshes.set(key, mesh);
     chunksGroup.add(mesh);
   };
@@ -350,166 +368,13 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     }
   }
 
-  const waterSegs = Math.min(128, Math.max(48, Math.round(N * 0.5)));
-  const waterGeo = new THREE.PlaneGeometry(N, N, waterSegs, waterSegs);
-  waterGeo.rotateX(-Math.PI / 2);
-  waterGeo.translate(N / 2, -0.04, N / 2);
+  const water = new Water(N, shoreTex);
 
-  const waterMaterial = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: {
-      uTime: { value: 0 },
-      uSunDir: { value: new THREE.Vector3(-0.6, 0.72, -0.4).normalize() },
-      uSunColor: { value: new THREE.Color(0xfff1cf) },
-      uShallow: { value: new THREE.Color(0x4bc0c9) },
-      uDeep: { value: new THREE.Color(0x165e85) },
-      uSky: { value: new THREE.Color(0xd6eaf7) },
-      uFoam: { value: new THREE.Color(0xf4fcff) },
-      uFogColor: { value: new THREE.Color(0xbfd8eb) },
-      uFogDensity: { value: 0.0028 },
-      uNight: { value: 0.0 },
-      uShoreTex: { value: shoreTex },
-      ...CLOUD_UNIFORMS,
-    },
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec3 p = position;
-        float w1 = sin(dot(p.xz, vec2(0.71, 0.43)) + uTime * 1.2) * 0.012;
-        float w2 = sin(dot(p.xz, vec2(-0.52, 0.89)) - uTime * 0.95) * 0.01;
-        p.y += w1 + w2;
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uShallow;
-      uniform vec3 uDeep;
-      uniform vec3 uSky;
-      uniform vec3 uFoam;
-      uniform vec3 uFogColor;
-      uniform float uFogDensity;
-      uniform float uNight;
-      uniform sampler2D uShoreTex;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-
-      ${CLOUD_GLSL}
-
-      // ruído de valor contínuo (ZERO padrão xadrez/grade!)
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = hash21(i);
-        float b = hash21(i + vec2(1.0, 0.0));
-        float c = hash21(i + vec2(0.0, 1.0));
-        float d = hash21(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-      }
-
-      float fbmWater(vec2 p, float t) {
-        float v = 0.0;
-        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-        v += 0.50 * vnoise(p + vec2(t * 0.18, t * 0.11));
-        p = rot * p * 2.05;
-        v += 0.30 * vnoise(p - vec2(t * 0.14, -t * 0.17));
-        p = rot * p * 2.13;
-        v += 0.20 * vnoise(p + vec2(-t * 0.22, t * 0.13));
-        return v;
-      }
-
-      void main() {
-        float wf = texture2D(uShoreTex, vec2(vUv.x, 1.0 - vUv.y)).r;
-        if (wf < 0.05) discard;
-
-        float depth = smoothstep(0.14, 0.78, wf);
-        // ondinhas bem finas e calmas (sem manchas marmorizadas largas!)
-        float n1 = fbmWater(vWorldPos.xz * 1.15, uTime * 0.45);
-        float n2 = fbmWater(vWorldPos.xz * 2.1 + vec2(7.3, -4.1), -uTime * 0.35);
-        float nx = fbmWater(vWorldPos.xz * 1.6 + vec2(0.14, 0.0), uTime * 0.45) - n1;
-        float nz = fbmWater(vWorldPos.xz * 1.6 + vec2(0.0, 0.14), uTime * 0.45) - n1;
-
-        vec3 col = mix(uShallow, uDeep, depth);
-        col += vec3(0.01, 0.022, 0.028) * (n1 - 0.5) * (1.0 - uNight * 0.65);
-
-        // linha fina de espuma branca colada na costa
-        float foamEdge = smoothstep(0.24, 0.1, wf) * smoothstep(0.04, 0.1, wf);
-        float foamWave = 0.5 + 0.5 * sin(wf * 26.0 - uTime * 1.8 + n2 * 1.8);
-        float foam = foamEdge * smoothstep(0.36, 0.88, foamWave);
-        col = mix(col, uFoam, foam * mix(0.62, 0.15, uNight));
-
-        // reflexão sutil sempre puxando para o tom azul/turquesa da própria água
-        vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 n = normalize(vec3(-nx * 0.24, 1.0, -nz * 0.24));
-        float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 4.5);
-        vec3 reflCol = mix(uShallow, uSky, 0.32);
-        col = mix(col, reflCol, fresnel * mix(0.22, 0.16, uNight));
-
-        // sol na água: de perto, faíscas curtas nas cristas; de longe elas virariam manchas
-        // chapadas, então dão lugar a um clarão largo e bem fraco
-        float dist = length(cameraPosition - vWorldPos);
-        float near = smoothstep(75.0, 18.0, dist);
-        vec3 h = normalize(uSunDir + viewDir);
-        float crest = vnoise(vWorldPos.xz * 19.0 + vec2(uTime * 1.4, -uTime * 1.1)) * vnoise(vWorldPos.xz * 11.3 - vec2(uTime * 0.9, uTime * 0.6));
-        float sparkle = pow(max(dot(n, h), 0.0), 60.0) * smoothstep(0.52, 0.8, crest) * near;
-        float glow = pow(max(h.y, 0.0), 48.0);
-        col += uSunColor * (sparkle * 0.4 + glow * 0.045) * mix(1.0, 0.3, uNight);
-
-        // sombra das nuvens; some junto à borda do mapa, onde começa o mar externo (sem iluminação)
-        vec2 rim = min(vWorldPos.xz, vec2(${N.toFixed(1)}) - vWorldPos.xz);
-        col *= 1.0 - cloudShade(vWorldPos.xz) * 0.6 * smoothstep(0.0, 14.0, min(rim.x, rim.y));
-
-        float fogF = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-        col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
-
-        float alpha = mix(0.62, 0.94, depth);
-        alpha = max(alpha, foam * mix(0.84, 0.4, uNight));
-        alpha *= smoothstep(0.04, 0.13, wf);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  });
-
-  const waterMesh = new THREE.Mesh(waterGeo, waterMaterial);
-  waterMesh.renderOrder = 2;
-
-  // oceano externo infinito fora do mapa (elimina a quina reta da água contra o vazio bege!)
   let skirtGroup = buildDioramaSkirt(w, smoothH, stride, N, tex);
   let foundGroup = buildFoundations(w, tex);
 
-  const seaFrame = new THREE.Group();
-  // sem iluminação, como o shader da água do mapa: assim as duas têm exatamente a mesma cor na emenda
-  const outerWaterMaterial = markShared(new THREE.MeshBasicMaterial({ color: 0x164a6c }));
-  const E = Math.max(420, N * 2);
-  const addSeaStrip = (cx: number, cz: number, sx: number, sz: number) => {
-    const g = new THREE.PlaneGeometry(sx, sz);
-    g.rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, outerWaterMaterial);
-    m.position.set(cx, -0.05, cz);
-    seaFrame.add(m);
-  };
-  addSeaStrip(N / 2, -E / 2, N + E * 2, E);
-  addSeaStrip(N / 2, N + E / 2, N + E * 2, E);
-  addSeaStrip(-E / 2, N / 2, E, N);
-  addSeaStrip(N + E / 2, N / 2, E, N);
-
   const group = new THREE.Group();
-  group.add(chunksGroup, skirtGroup, foundGroup, waterMesh, seaFrame);
+  group.add(chunksGroup, skirtGroup, foundGroup, water.mesh);
 
   // Picking O(1) via raymarch na superfície (com bissecção para exatidão nos morros e rampas)
   const hitBox = new THREE.Box3(new THREE.Vector3(0, -1, 0), new THREE.Vector3(N, Math.max(8, (w.maxHeight + 2) * ELEV), N));
@@ -561,12 +426,11 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   };
 
   const updateArea = (b: TileBounds) => {
-    smoothH = buildSmoothHeights(w);
+    smoothHeights(w, smoothH, { x0: b.x0 - SMOOTH_PASSES, y0: b.y0 - SMOOTH_PASSES, x1: b.x1 + 1 + SMOOTH_PASSES, y1: b.y1 + 1 + SMOOTH_PASSES });
     const x0 = Math.max(0, b.x0 - 2);
     const y0 = Math.max(0, b.y0 - 2);
     const x1 = Math.min(N - 1, b.x1 + 2);
     const y1 = Math.min(N - 1, b.y1 + 2);
-    refreshWaterData(x0 * sub, y0 * sub, Math.min(V, (x1 + 1) * sub), Math.min(V, (y1 + 1) * sub));
 
     const cx0 = Math.floor(x0 / CHUNK_SIZE);
     const cy0 = Math.floor(y0 / CHUNK_SIZE);
@@ -591,8 +455,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
   return {
     group,
-    waterMaterial,
-    outerWaterMaterial,
+    water,
     sampleVisualY: (fx, fy) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV,
     pickRay,
     updateArea,
@@ -600,12 +463,9 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       disposeObject3D(chunksGroup);
       disposeObject3D(skirtGroup);
       disposeObject3D(foundGroup);
-      disposeObject3D(seaFrame);
       mat.dispose();
-      waterGeo.dispose();
-      waterMaterial.dispose();
+      water.dispose();
       shoreTex.dispose();
-      outerWaterMaterial.dispose();
     },
   };
 }

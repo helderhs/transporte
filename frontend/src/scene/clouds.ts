@@ -178,7 +178,8 @@ function shadowMap(puffs: Puff[], atlas: { data: Uint8Array; size: number }) {
 export class CloudLayer {
   readonly mesh: THREE.Mesh;
   private mat: THREE.ShaderMaterial;
-  private puffTex: THREE.Texture;
+  /** atlas dos flocos, também usado pela fumaça */
+  readonly puffs: THREE.Texture;
   private shadowTex: THREE.Texture;
   private drift = new THREE.Vector2();
   private look: CloudLook = { light: 0xffffff, shade: 0xffffff, opacity: 0, shadow: 0 };
@@ -188,7 +189,7 @@ export class CloudLayer {
   constructor() {
     const atlas = puffAtlas();
     const puffs = layoutPuffs();
-    this.puffTex = alphaTexture(atlas.data, atlas.size, THREE.ClampToEdgeWrapping);
+    this.puffs = alphaTexture(atlas.data, atlas.size, THREE.ClampToEdgeWrapping);
     this.shadowTex = alphaTexture(shadowMap(puffs, atlas), SHADOW_RES, THREE.RepeatWrapping);
     shared.uCloudMap.value = this.shadowTex;
 
@@ -207,7 +208,7 @@ export class CloudLayer {
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uPuff: { value: this.puffTex },
+        uPuff: { value: this.puffs },
         uDrift: { value: this.drift },
         uSun: { value: new THREE.Vector3(0, 1, 0) },
         uLight: { value: new THREE.Color() },
@@ -309,7 +310,7 @@ export class CloudLayer {
   dispose() {
     this.mesh.geometry.dispose();
     this.mat.dispose();
-    this.puffTex.dispose();
+    this.puffs.dispose();
     this.shadowTex.dispose();
   }
 }

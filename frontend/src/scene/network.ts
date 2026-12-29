@@ -4,9 +4,12 @@ import { straightTrack, trackLinked } from '@engine/rail/curve';
 import { bit, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
+import { bakeMeshes } from './bake';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
+import { InstancePool, instanceSphere } from './instances';
 import { RailBuilder } from './rails';
 import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP } from './roads';
+import type { DetailLevel } from './scenery';
 import { StripBuilder } from './strips';
 import { ELEV } from './terrain';
 import type { ProceduralTextures } from './textures';
@@ -67,18 +70,17 @@ export function bridgeVisualY(w: World, x: number, y: number, z: number, onBridg
   return z * ELEV;
 }
 
-export interface SignalMeshEntry {
-  key: string;
+interface SignalEntry {
   x: number;
   y: number;
   piece: number;
   from: number;
   to: number;
-  redMesh: THREE.Mesh;
-  greenMesh: THREE.Mesh;
+  /** aceso agora; `null` = ainda não pintado */
+  red: boolean | null;
 }
 
-export interface CrossingGateEntry {
+interface CrossingGateEntry {
   tileIdx: number;
   barA: THREE.Object3D;
   barB: THREE.Object3D;
@@ -88,38 +90,120 @@ export interface CrossingGateEntry {
 
 export interface NetworkResult {
   group: THREE.Group;
-  signals: SignalMeshEntry[];
-  emissiveMaterials: THREE.MeshStandardMaterial[];
-  lampGlowMaterial: THREE.MeshBasicMaterial;
-  updateSignals: (redFn: (s: SignalMeshEntry) => boolean) => void;
+  /** cópias deste bloco para as peças desenhadas de uma vez no mapa todo (`NetworkPools`) */
+  props: Record<PropKind, THREE.Matrix4[]>;
+  /** longe da câmera os dormentes somem */
+  setDetail: (level: DetailLevel) => void;
+  updateSignals: (redFn: (s: SignalEntry) => boolean) => void;
   updateCrossings: (closed: Set<number>, time: number) => void;
   dispose: () => void;
 }
 
-function addInstanced(
-  parent: THREE.Group,
-  geo: THREE.BufferGeometry,
-  mat: THREE.Material,
-  matrices: THREE.Matrix4[],
-  castShadow = true,
-  receiveShadow = true,
-) {
-  if (!matrices.length) return null;
-  const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
-  mesh.castShadow = castShadow;
-  mesh.receiveShadow = receiveShadow;
-  for (let i = 0; i < matrices.length; i++) mesh.setMatrixAt(i, matrices[i]);
-  mesh.instanceMatrix.needsUpdate = true;
-  parent.add(mesh);
-  return mesh;
+/** Poste, lâmpada, clarão no chão, poste de telégrafo e para-choque: um desenho de cada para o mapa inteiro. */
+const PROP_KINDS = ['post', 'lamp', 'glow', 'telegraph', 'buffer'] as const;
+export type PropKind = (typeof PROP_KINDS)[number];
+export type NetworkPools = Record<PropKind, InstancePool>;
+
+export function createNetworkPools(tex: ProceduralTextures): NetworkPools {
+  const m = networkMaterials(tex);
+  const painted = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
+  return {
+    post: new InstancePool(makePostGeo(), painted, true),
+    lamp: new InstancePool(new THREE.IcosahedronGeometry(0.045, 1), m.lamp),
+    glow: new InstancePool(new THREE.PlaneGeometry(1.05, 1.05), m.glow),
+    telegraph: new InstancePool(makeTelegraphGeo(), painted, true),
+    buffer: new InstancePool(makeBufferGeo(), painted, true),
+  };
 }
 
-const BOX = markShared(new THREE.BoxGeometry(1, 1, 1));
+/** Peça feita de várias partes pintadas, numa geometria só. */
+function paintedGeo(parts: [geo: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rz?: number][]) {
+  const g = new THREE.Group();
+  for (const [geo, color, x, y, z, rz] of parts) {
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color }));
+    m.position.set(x, y, z);
+    m.rotation.z = rz ?? 0;
+    g.add(m);
+  }
+  bakeMeshes(g);
+  return (g.children[0] as THREE.Mesh).geometry;
+}
 
-const POLE_SHAFT_GEO = markShared(new THREE.CylinderGeometry(0.016, 0.024, 0.62, 6));
-const POLE_INS_GEO = markShared(new THREE.CylinderGeometry(0.01, 0.012, 0.028, 6));
-const BUFFER_PAD_GEO = markShared(new THREE.CylinderGeometry(0.024, 0.024, 0.024, 8));
-BUFFER_PAD_GEO.rotateZ(Math.PI / 2);
+function makePostGeo() {
+  const dark = 0x333c48;
+  return paintedGeo([
+    [new THREE.CylinderGeometry(0.03, 0.038, 0.05, 6), dark, 0, 0.025, 0],
+    [new THREE.CylinderGeometry(0.013, 0.021, 0.42, 6), dark, 0, 0.21, 0],
+    [new THREE.ConeGeometry(0.052, 0.034, 8), dark, 0, 0.5, 0],
+  ]);
+}
+
+function makeTelegraphGeo() {
+  const wood = 0x524030;
+  const glass = 0xd8e0e6;
+  return paintedGeo([
+    [new THREE.CylinderGeometry(0.016, 0.024, 0.62, 6), wood, 0, 0.31, 0],
+    [new THREE.BoxGeometry(0.022, 0.024, 0.2), wood, 0, 0.56, 0],
+    [new THREE.CylinderGeometry(0.01, 0.012, 0.028, 6), glass, 0, 0.585, -0.075],
+    [new THREE.CylinderGeometry(0.01, 0.012, 0.028, 6), glass, 0, 0.585, 0.075],
+  ]);
+}
+
+function makeBufferGeo() {
+  const steel = 0x3b4149;
+  const pad = new THREE.CylinderGeometry(0.024, 0.024, 0.024, 8).rotateZ(Math.PI / 2);
+  return paintedGeo([
+    ...[-0.088, 0.088].flatMap((s): Parameters<typeof paintedGeo>[0] => [
+      [new THREE.BoxGeometry(0.14, 0.022, 0.026), steel, -0.04, 0.1, s, 0.65],
+      [new THREE.BoxGeometry(0.13, 0.022, 0.026), steel, 0.06, 0.1, s, -0.65],
+      [pad, steel, -0.032, 0.135, s],
+    ]),
+    [new THREE.BoxGeometry(0.032, 0.052, 0.25), 0xc9352b, -0.015, 0.135, 0],
+    [new THREE.BoxGeometry(0.036, 0.016, 0.16), 0xf2eee4, -0.016, 0.135, 0],
+  ]);
+}
+
+type NetworkMaterials = ReturnType<typeof makeMaterials>;
+const materialCache = new WeakMap<ProceduralTextures, NetworkMaterials>();
+
+/** Materiais das vias, um conjunto só para todos os blocos. Quem muda a luz do dia mexe aqui (`lamp`, `glow`). */
+export function networkMaterials(tex: ProceduralTextures): NetworkMaterials {
+  let m = materialCache.get(tex);
+  if (!m) {
+    m = makeMaterials(tex);
+    Object.values(m).forEach(markShared);
+    materialCache.set(tex, m);
+  }
+  return m;
+}
+
+function makeMaterials(tex: ProceduralTextures) {
+  return {
+    stone: new THREE.MeshStandardMaterial({ map: tex.stoneMap, bumpMap: tex.stoneBump, bumpScale: 0.05, roughness: 0.9 }),
+    road: new THREE.MeshStandardMaterial({ map: tex.roadAtlas, roughness: 0.9, metalness: 0.02 }),
+    bed: new THREE.MeshStandardMaterial({ map: tex.ballastMap, vertexColors: true, roughness: 0.98, metalness: 0 }),
+    ballast: new THREE.MeshStandardMaterial({ map: tex.ballastMap, roughness: 0.98, metalness: 0 }),
+    ties: new THREE.MeshStandardMaterial({ roughness: 0.94 }),
+    web: new THREE.MeshStandardMaterial({ color: 0x4b3e33, roughness: 0.72, metalness: 0.48 }),
+    rail: new THREE.MeshStandardMaterial({ color: 0xdce4ee, roughness: 0.2, metalness: 0.94 }),
+    concrete: new THREE.MeshStandardMaterial({ color: 0xbab4a7, roughness: 0.86 }),
+    steel: new THREE.MeshStandardMaterial({ color: 0x455a6e, roughness: 0.36, metalness: 0.66 }),
+    steelDark: new THREE.MeshStandardMaterial({ color: 0x2c3b49, roughness: 0.42, metalness: 0.74 }),
+    roadGuard: new THREE.MeshStandardMaterial({ color: 0x8a95a0, roughness: 0.46, metalness: 0.5 }),
+    tie: new THREE.MeshStandardMaterial({ color: 0x564536, roughness: 0.94 }),
+    lamp: new THREE.MeshStandardMaterial({ color: 0xfff4d4, emissive: 0xffd27a, emissiveIntensity: 0.4, roughness: 0.2 }),
+    glow: new THREE.MeshBasicMaterial({ map: tex.lampGlow, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+    /** luz de sinal: a cor de cada lente vem da cópia (acesa passa de 1 e brilha) */
+    signal: new THREE.MeshBasicMaterial(),
+  };
+}
+
+const TIE_TONES = [new THREE.Color(0x4c3c2f), new THREE.Color(0x5b4838), new THREE.Color(0x64513f)];
+const SIGNAL_GEO = markShared(new THREE.SphereGeometry(0.038, 8, 8));
+const SIGNAL_ON = { red: new THREE.Color(2.4, 0.09, 0.05), green: new THREE.Color(0.01, 1, 0.13) };
+const SIGNAL_OFF = { red: new THREE.Color(0x3a1210), green: new THREE.Color(0x0f2e18) };
+
+const BOX = markShared(new THREE.BoxGeometry(1, 1, 1));
 
 /** Portal de túnel em arco real, alto e profundo (vão interno 0.56 > chaminé da locomotiva 0.46). */
 function makeTunnelArchGeo(): THREE.BufferGeometry {
@@ -201,50 +285,16 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   const bx1 = bounds ? Math.min(N - 1, bounds.x1) : N - 1;
   const by1 = bounds ? Math.min(N - 1, bounds.y1) : N - 1;
   const group = new THREE.Group();
-  const emissiveMaterials: THREE.MeshStandardMaterial[] = [];
+  const mats = networkMaterials(tex);
 
   const rails = new RailBuilder();
   /** tile em construção: a pista acompanha só os cantos dele */
   let cur: [number, number] = [0, 0];
   const roads = new StripBuilder((px, pz) => zLocal(cur[0], cur[1], px - cur[0], pz - cur[1]));
-  const poleMats: THREE.Matrix4[] = [];
-  const lampMats: THREE.Matrix4[] = [];
-  const glowMats: THREE.Matrix4[] = [];
-  const teleShaftMats: THREE.Matrix4[] = [];
-  const teleArmMats: THREE.Matrix4[] = [];
-  const teleInsMats: THREE.Matrix4[] = [];
-  const bufSteelMats: THREE.Matrix4[] = [];
-  const bufPadMats: THREE.Matrix4[] = [];
-  const bufRedMats: THREE.Matrix4[] = [];
-  const bufWhiteMats: THREE.Matrix4[] = [];
+  const props: NetworkResult['props'] = { post: [], lamp: [], glow: [], telegraph: [], buffer: [] };
   const gates: CrossingGateEntry[] = [];
-
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: tex.stoneMap,
-    bumpMap: tex.stoneBump,
-    bumpScale: 0.05,
-    roughness: 0.9,
-  });
-
-  const roadMat = new THREE.MeshStandardMaterial({ map: tex.roadAtlas, roughness: 0.9, metalness: 0.02 });
-  const bedMat = new THREE.MeshStandardMaterial({ map: tex.ballastMap, vertexColors: true, roughness: 0.98, metalness: 0 });
-  const ballastSharedMat = new THREE.MeshStandardMaterial({ map: tex.ballastMap, roughness: 0.98, metalness: 0.0 });
-  const tieSharedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
-  const railWebSharedMat = new THREE.MeshStandardMaterial({ color: 0x4b3e33, roughness: 0.72, metalness: 0.48 });
-  const railSharedMat = new THREE.MeshStandardMaterial({ color: 0xdce4ee, roughness: 0.2, metalness: 0.94 });
-  const TIE_TONES = [new THREE.Color(0x4c3c2f), new THREE.Color(0x5b4838), new THREE.Color(0x64513f)];
-
-  const bridgeMats: BridgeMaterials = {
-    stone: stoneMat,
-    concrete: new THREE.MeshStandardMaterial({ color: 0xbab4a7, roughness: 0.86 }),
-    steel: new THREE.MeshStandardMaterial({ color: 0x455a6e, roughness: 0.36, metalness: 0.66 }),
-    steelDark: new THREE.MeshStandardMaterial({ color: 0x2c3b49, roughness: 0.42, metalness: 0.74 }),
-    roadGuard: new THREE.MeshStandardMaterial({ color: 0x8a95a0, roughness: 0.46, metalness: 0.5 }),
-    asphalt: roadMat,
-    ballast: ballastSharedMat,
-    tie: new THREE.MeshStandardMaterial({ color: 0x564536, roughness: 0.94 }),
-    rail: railSharedMat,
-  };
+  /** o que se mexe ou pisca fica fora da malha única do bloco */
+  const live = new Set<THREE.Object3D>();
 
   /** Altura exata usando SOMENTE os cantos deste tile (evita vazar para o tile vizinho na borda!). */
   const zLocal = (tx: number, ty: number, u: number, v: number) => {
@@ -293,14 +343,12 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const ox = x + ou;
           const oz = y + ov;
           const py = zLocal(x, y, ou, ov);
-          const pm = new THREE.Matrix4().makeScale(0.025, 0.44, 0.025);
-          pm.setPosition(ox, py + 0.22, oz);
-          poleMats.push(pm);
-          lampMats.push(new THREE.Matrix4().makeTranslation(ox, py + 0.45, oz));
+          props.post.push(new THREE.Matrix4().makeTranslation(ox, py, oz));
+          props.lamp.push(new THREE.Matrix4().makeTranslation(ox, py + 0.45, oz));
           const gm = makeSlopePadMatrix(x, y, 1.05, 1.05, 1.05, 0.066);
           gm.setPosition(ox, py + 0.066, oz);
           gm.multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
-          glowMats.push(gm);
+          props.glow.push(gm);
         }
       }
 
@@ -317,49 +365,15 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const inward = o === Obj.Tunnel ? structureInward(w, x, y) : -1;
           const path = rails.piece(w, x, y, p, ay, by, inward === e0 ? 0.22 : 0, inward === e1 ? 0.78 : 1);
 
-          // auxiliares locais para instancing de para-choques e postes (zero Mesh solto!)
-          const tmpObj = new THREE.Object3D();
-          const pushBuf = (ox: number, oy: number, oz: number, outDx: number, outDz: number) => {
-            const ang = Math.atan2(-outDz, outDx);
-            const rot = new THREE.Matrix4().makeRotationY(ang);
-            const base = new THREE.Matrix4().makeTranslation(ox, oy, oz).multiply(rot);
-            const add = (list: THREE.Matrix4[], px: number, py: number, pz: number, sx: number, sy: number, sz: number, rz = 0) => {
-              tmpObj.position.set(px, py, pz);
-              tmpObj.rotation.set(0, 0, rz);
-              tmpObj.scale.set(sx, sy, sz);
-              tmpObj.updateMatrix();
-              list.push(base.clone().multiply(tmpObj.matrix));
-            };
-            for (const s of [-0.088, 0.088]) {
-              add(bufSteelMats, -0.04, 0.1, s, 0.14, 0.022, 0.026, 0.65);
-              add(bufSteelMats, 0.06, 0.1, s, 0.13, 0.022, 0.026, -0.65);
-              add(bufPadMats, -0.032, 0.135, s, 1, 1, 1);
-            }
-            add(bufRedMats, -0.015, 0.135, 0, 0.032, 0.052, 0.25);
-            add(bufWhiteMats, -0.016, 0.135, 0, 0.036, 0.016, 0.16);
-          };
-          const pushPole = (ox: number, oy: number, oz: number, ang: number) => {
-            const rot = new THREE.Matrix4().makeRotationY(ang);
-            const base = new THREE.Matrix4().makeTranslation(ox, oy, oz).multiply(rot);
-            const add = (list: THREE.Matrix4[], px: number, py: number, pz: number, sx: number, sy: number, sz: number) => {
-              tmpObj.position.set(px, py, pz);
-              tmpObj.rotation.set(0, 0, 0);
-              tmpObj.scale.set(sx, sy, sz);
-              tmpObj.updateMatrix();
-              list.push(base.clone().multiply(tmpObj.matrix));
-            };
-            add(teleShaftMats, 0, 0.31, 0, 1, 1, 1);
-            add(teleArmMats, 0, 0.56, 0, 0.022, 0.024, 0.2);
-            add(teleInsMats, 0, 0.585, -0.075, 1, 1, 1);
-            add(teleInsMats, 0, 0.585, 0.075, 1, 1, 1);
-          };
+          const stand = (list: THREE.Matrix4[], ox: number, oy: number, oz: number, ang: number) =>
+            list.push(new THREE.Matrix4().makeRotationY(ang).setPosition(ox, oy, oz));
 
           // para-choques ferroviários em fins de linha (sem vizinho conectado!)
           if (!straightTrack(w, i)) {
             const head = path[0];
             const tail = path[path.length - 1];
-            if (!trackLinked(w, x, y, e0)) pushBuf(head.x + head.nz * 0.08, ay, head.z - head.nx * 0.08, -head.nz, head.nx);
-            if (!trackLinked(w, x, y, e1)) pushBuf(tail.x - tail.nz * 0.08, by, tail.z + tail.nx * 0.08, tail.nz, -tail.nx);
+            if (!trackLinked(w, x, y, e0)) stand(props.buffer, head.x + head.nz * 0.08, ay, head.z - head.nx * 0.08, Math.atan2(-head.nx, -head.nz));
+            if (!trackLinked(w, x, y, e1)) stand(props.buffer, tail.x - tail.nz * 0.08, by, tail.z + tail.nx * 0.08, Math.atan2(tail.nx, tail.nz));
           }
 
           // postes de telégrafo discretos em madeira com cruzeta em T (em retas, espaçados)
@@ -369,20 +383,22 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
             const tx = x + tu;
             const tz = y + tv;
             const ty = zLocal(x, y, Math.max(0, Math.min(1, tu)), Math.max(0, Math.min(1, tv)));
-            pushPole(tx, ty, tz, Math.atan2(-g.d[1], g.d[0]));
+            stand(props.telegraph, tx, ty, tz, Math.atan2(-g.d[1], g.d[0]));
           }
         }
       }
 
       // cancelas animadas nas passagens de nível
       if (road && track) {
-        gates.push(buildCrossingGate3D(group, i, x, y, track === 1 << TRACK_X, zOf(x + 0.5, y + 0.5)));
+        const gate = buildCrossingGate3D(group, i, x, y, track === 1 << TRACK_X, zOf(x + 0.5, y + 0.5));
+        gates.push(gate);
+        for (const o of [gate.barA, gate.barB, gate.lampA, gate.lampB]) live.add(o);
       }
 
       if (o === Obj.Station) {
-        buildStation3D(group, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), lampMats);
+        buildStation3D(group, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), props.lamp);
       } else if (o === Obj.RoadStop) {
-        buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), lampMats);
+        buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), props.lamp);
       } else if (o === Obj.Depot) {
         const dep = w.depots[w.objData[i]];
         if (dep) {
@@ -394,7 +410,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const dep = w.railDepots[w.objData[i]];
         if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), true);
       } else if (o === Obj.Tunnel) {
-        buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, stoneMat);
+        buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, mats.stone);
       } else if (o === Obj.BridgeHead) {
         const br = w.bridges[w.objData[i]];
         if (br && !br.removed) {
@@ -402,7 +418,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const entryY = bridgeHeadEntryLvl(w, br, x, y) * ELEV;
           const deckY = bridgeDeckVisualY(w, br);
           const groundBaseY = w.tileBase(x, y) * ELEV;
-          buildBridgeHead3D(group, x, y, inward, entryY, deckY, groundBaseY, br.kind === 'road', bridgeMats);
+          buildBridgeHead3D(group, x, y, inward, entryY, deckY, groundBaseY, br.kind === 'road', mats);
         }
       } else if (o === Obj.Waypoint) {
         const wp = w.waypoints[w.objData[i]];
@@ -419,57 +435,18 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const spanPos = axis === 0 ? Math.abs(x - br.x0) : Math.abs(y - br.y0);
         const spanLen = axis === 0 ? Math.abs(br.x1 - br.x0) : Math.abs(br.y1 - br.y0);
         const wantPillar = !obstructedBelow && (w.isWater(x, y) ? spanPos % 2 === 1 : spanLen <= 2 || spanPos % 2 === 1 || spanPos === 1);
-        buildBridgeDeck3D(group, x, y, axis, deckY, groundY, br.kind === 'road', bridgeMats, wantPillar);
+        buildBridgeDeck3D(group, x, y, axis, deckY, groundY, br.kind === 'road', mats, wantPillar);
       }
     }
   }
 
-  if (!roads.empty) group.add(roads.build(roadMat));
-  if (!rails.bed.empty) group.add(rails.bed.build(bedMat));
-  const tieInst = addInstanced(group, BOX, tieSharedMat, rails.ties, false, true);
-  if (tieInst) {
-    for (let k = 0; k < rails.tieTones.length; k++) tieInst.setColorAt(k, TIE_TONES[rails.tieTones[k] % TIE_TONES.length]);
-    if (tieInst.instanceColor) tieInst.instanceColor.needsUpdate = true;
-  }
-  if (!rails.web.empty) group.add(rails.web.build(railWebSharedMat));
-  if (!rails.steel.empty) group.add(rails.steel.build(railSharedMat, true));
-  addInstanced(group, POLE_SHAFT_GEO, new THREE.MeshStandardMaterial({ color: 0x524030, roughness: 0.9 }), teleShaftMats, true, false);
-  addInstanced(group, BOX, new THREE.MeshStandardMaterial({ color: 0x524030, roughness: 0.9 }), teleArmMats, false, false);
-  addInstanced(group, POLE_INS_GEO, new THREE.MeshStandardMaterial({ color: 0xd8e0e6, roughness: 0.3 }), teleInsMats, false, false);
-  addInstanced(group, BOX, new THREE.MeshStandardMaterial({ color: 0x3b4149, roughness: 0.45, metalness: 0.68 }), bufSteelMats, true, false);
-  addInstanced(group, BUFFER_PAD_GEO, new THREE.MeshStandardMaterial({ color: 0x3b4149, roughness: 0.45, metalness: 0.68 }), bufPadMats, false, false);
-  addInstanced(group, BOX, new THREE.MeshStandardMaterial({ color: 0xc9352b, roughness: 0.44 }), bufRedMats, true, false);
-  addInstanced(group, BOX, new THREE.MeshStandardMaterial({ color: 0xf2eee4, roughness: 0.5 }), bufWhiteMats, false, false);
-  addInstanced(group, new THREE.CylinderGeometry(0.6, 1, 1, 6), new THREE.MeshStandardMaterial({ color: 0x333c48, roughness: 0.55, metalness: 0.55 }), poleMats, true, false);
-
-  const lampGlowMaterial = new THREE.MeshBasicMaterial({
-    map: tex.lampGlow,
-    transparent: true,
-    opacity: 0.35,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  addInstanced(group, new THREE.PlaneGeometry(1.05, 1.05), lampGlowMaterial, glowMats, false, false);
-
-  const lampMat = new THREE.MeshStandardMaterial({
-    color: 0xfff4d4,
-    emissive: new THREE.Color(0xffd27a),
-    emissiveIntensity: 0.4,
-    roughness: 0.2,
-  });
-  emissiveMaterials.push(lampMat);
-  addInstanced(group, new THREE.SphereGeometry(0.045, 8, 8), lampMat, lampMats, false, false);
-
-  // sinais ferroviários 3D com brilho emissivo forte (realçado pelo Bloom!)
-  const signals: SignalMeshEntry[] = [];
+  // sinais ferroviários
+  const signals: SignalEntry[] = [];
+  const lenses: THREE.Matrix4[] = [];
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3a414c, roughness: 0.45, metalness: 0.65 });
   const headMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.5 });
   const poleGeo = new THREE.CylinderGeometry(0.02, 0.026, 0.48, 6);
   const headGeo = new THREE.BoxGeometry(0.11, 0.2, 0.09);
-  const lampGeo = new THREE.SphereGeometry(0.038, 8, 8);
-
-  const redOnMat = new THREE.MeshStandardMaterial({ color: 0xff5a50, emissive: 0xff3b30, emissiveIntensity: 2.2 });
-  const greenOnMat = new THREE.MeshStandardMaterial({ color: 0x45e06b, emissive: 0x30d158, emissiveIntensity: 2.0 });
 
   for (const i of w.signalTiles) {
     const x = i % N;
@@ -500,29 +477,58 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const head = new THREE.Mesh(headGeo, headMat);
         head.position.set(0, 0.46, 0);
         head.castShadow = true;
-        const redM = new THREE.Mesh(lampGeo, redOnMat);
-        redM.position.set(-0.048, 0.5, 0);
-        const greenM = new THREE.Mesh(lampGeo, greenOnMat);
-        greenM.position.set(-0.048, 0.41, 0);
-
-        sg.add(pole, head, redM, greenM);
+        sg.add(pole, head);
+        sg.updateMatrix();
+        for (const ly of [0.5, 0.41]) lenses.push(new THREE.Matrix4().makeTranslation(-0.048, ly, 0).premultiply(sg.matrix));
         group.add(sg);
-        signals.push({ key: `${i}_${p}_${from}`, x, y, piece: p, from, to, redMesh: redM, greenMesh: greenM });
+        signals.push({ x, y, piece: p, from, to, red: null });
       }
     }
   }
 
+  bakeMeshes(group, live);
+
+  if (!roads.empty) group.add(roads.build(mats.road));
+  if (!rails.bed.empty) group.add(rails.bed.build(mats.bed));
+  if (!rails.web.empty) group.add(rails.web.build(mats.web));
+  if (!rails.steel.empty) group.add(rails.steel.build(mats.rail, true));
+  let ties: THREE.InstancedMesh | null = null;
+  if (rails.ties.length) {
+    ties = new THREE.InstancedMesh(BOX, mats.ties, rails.ties.length);
+    ties.receiveShadow = true;
+    for (let k = 0; k < rails.ties.length; k++) {
+      ties.setMatrixAt(k, rails.ties[k]);
+      ties.setColorAt(k, TIE_TONES[rails.tieTones[k] % TIE_TONES.length]);
+    }
+    ties.boundingSphere = instanceSphere([ties]);
+    group.add(ties);
+  }
+  let lights: THREE.InstancedMesh | null = null;
+  if (lenses.length) {
+    lights = new THREE.InstancedMesh(SIGNAL_GEO, mats.signal, lenses.length);
+    lenses.forEach((m, k) => {
+      lights!.setMatrixAt(k, m);
+      lights!.setColorAt(k, k % 2 ? SIGNAL_OFF.green : SIGNAL_OFF.red);
+    });
+    lights.boundingSphere = instanceSphere([lights]);
+    group.add(lights);
+  }
+
   return {
     group,
-    signals,
-    emissiveMaterials,
-    lampGlowMaterial,
+    props,
+    setDetail: (level) => {
+      if (ties) ties.visible = level < 2;
+    },
     updateSignals: (redFn) => {
-      for (const s of signals) {
+      signals.forEach((s, k) => {
         const red = redFn(s);
-        s.redMesh.visible = red;
-        s.greenMesh.visible = !red;
-      }
+        if (red === s.red) return;
+        s.red = red;
+        lights!.setColorAt(k * 2, red ? SIGNAL_ON.red : SIGNAL_OFF.red);
+        lights!.setColorAt(k * 2 + 1, red ? SIGNAL_OFF.green : SIGNAL_ON.green);
+        lights!.instanceColor!.needsUpdate = true;
+      });
     },
     updateCrossings: (closed, time) => {
       const blink = Math.floor(time * 3.5) % 2 === 0;
@@ -637,6 +643,8 @@ function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y:
   // cada poste fica à direita de quem chega
   const a = makeSide(-0.28, -0.35, -1);
   const b = makeSide(0.28, 0.35, 1);
+  bakeMeshes(a.pivot);
+  bakeMeshes(b.pivot);
   parent.add(g);
   return { tileIdx, barA: a.pivot, barB: b.pivot, lampA: a.lamp, lampB: b.lamp };
 }
@@ -773,7 +781,7 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
     return;
   }
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  const glassMat = new THREE.MeshStandardMaterial({
     color: 0xa6dced,
     transparent: true,
     opacity: 0.46,
@@ -985,17 +993,7 @@ function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: num
   parent.add(g);
 }
 
-interface BridgeMaterials {
-  stone: THREE.Material;
-  concrete: THREE.Material;
-  steel: THREE.Material;
-  steelDark: THREE.Material;
-  roadGuard: THREE.Material;
-  asphalt: THREE.Material;
-  ballast: THREE.Material;
-  tie: THREE.Material;
-  rail: THREE.Material;
-}
+type BridgeMaterials = NetworkMaterials;
 
 /** Cunha triangular exata para o aterro da cabeceira (sem atravessar a rampa!). */
 function makeBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
@@ -1025,7 +1023,7 @@ function getBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
 /** Adiciona superfície ferroviária (lastro, dormentes e trilhos) ou rodoviária (asfalto, calçadas e faixas). */
 function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: BridgeMaterials) {
   if (isRoad) {
-    parent.add(makeBridgeRoad(len, m.asphalt));
+    parent.add(makeBridgeRoad(len, m.road));
     return;
   }
 

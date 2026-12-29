@@ -38,15 +38,25 @@ function stopKindAt(w: World, i: number): 'bus' | 'truck' | null {
   return w.objData[i] & 1 ? 'truck' : 'bus';
 }
 
+/** Rascunho da busca, reaproveitado: um mapa grande tem 170 mil tiles e cada veículo procura caminho em cada esquina. */
+let visited = new Uint32Array(0);
+let firstEdge = new Uint8Array(0);
+let steps = new Uint32Array(0);
+let search = 0;
+
 /**
- * Busca em largura pela malha de ruas (atravessa pontes rodoviárias): retorna a primeira borda a tomar
- * a partir de (sx, sy) para chegar a um tile onde `isTarget` é verdadeiro. Evita voltar por `from`, a não
- * ser que seja o único jeito (retorno). `depot` = índice do tile da garagem que pode ser usado como destino.
- * -1 se não houver caminho.
+ * Busca em largura pela malha de ruas (atravessa pontes rodoviárias): a primeira borda a tomar a partir de (sx, sy) para chegar
+ * a um tile onde `isTarget` é verdadeiro, e a distância até ele. Evita voltar por `from`, a não ser que seja o único jeito
+ * (retorno). `depot` = índice do tile da garagem que pode ser usado como destino. null se não houver caminho.
  */
-export function roadRoute(w: World, sx: number, sy: number, from: number, isTarget: (i: number) => boolean, depot = -1): number {
+export function roadSearch(w: World, sx: number, sy: number, from: number, isTarget: (i: number) => boolean, depot = -1): { edge: number; dist: number } | null {
   const N = w.size;
-  const first = new Int8Array(N * N);
+  if (visited.length !== N * N) {
+    visited = new Uint32Array(N * N);
+    firstEdge = new Uint8Array(N * N);
+    steps = new Uint32Array(N * N);
+    search = 0;
+  }
   const s = w.idx(sx, sy);
   const step = (x: number, y: number, e: number) => {
     const n = roadNeighbor(w, x, y, e);
@@ -55,31 +65,32 @@ export function roadRoute(w: World, sx: number, sy: number, from: number, isTarg
     return -1;
   };
   for (const allowBack of [false, true]) {
-    first.fill(-1);
+    search++;
+    visited[s] = search;
     const q: number[] = [];
-    for (let e = 0; e < 4; e++) {
-      if ((e === from) !== allowBack) continue;
-      const n = step(sx, sy, e);
-      if (n < 0 || n === s || first[n] >= 0) continue;
-      first[n] = e;
+    const reach = (n: number, x: number, y: number, edge: number, before: number) => {
+      if (n < 0 || visited[n] === search) return;
+      visited[n] = search;
+      firstEdge[n] = edge;
+      // uma ponte é um passo só da busca, mas tem vários tiles
+      steps[n] = before + Math.abs((n % N) - x) + Math.abs(((n / N) | 0) - y);
       q.push(n);
-    }
+    };
+    for (let e = 0; e < 4; e++) if ((e !== from) !== allowBack) reach(step(sx, sy, e), sx, sy, e, 0);
     for (let k = 0; k < q.length; k++) {
       const i = q[k];
-      if (isTarget(i)) return first[i];
+      if (isTarget(i)) return { edge: firstEdge[i], dist: steps[i] };
       if (i === depot) continue;
       const x = i % N;
       const y = (i / N) | 0;
-      for (let e = 0; e < 4; e++) {
-        const n = step(x, y, e);
-        if (n < 0 || n === s || first[n] >= 0) continue;
-        first[n] = first[i];
-        q.push(n);
-      }
+      for (let e = 0; e < 4; e++) reach(step(x, y, e), x, y, firstEdge[i], steps[i]);
     }
   }
-  return -1;
+  return null;
 }
+
+/** Só a borda a tomar (-1 = sem caminho). */
+const roadRoute = (...args: Parameters<typeof roadSearch>) => roadSearch(...args)?.edge ?? -1;
 
 /** Percorre a malha de ruas a partir de um tile (atravessando pontes). */
 function roadFlood(w: World, sx: number, sy: number, visit: (i: number) => boolean | void) {

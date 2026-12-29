@@ -24,19 +24,26 @@ engine/       módulos puros de simulação (alias @engine/* -> ./src/engine):
   sim/        Train (física, curvas, colisões), catalog (locomotivas/vagões/composições prontas), orders (ordens,
               condicionais, horário), orderEdit (editar/compartilhar ordens de qualquer veículo), accidents (colisões e
               passagens de nível), signals (bloco + pré-sinais), pbs (sinais de caminho), RoadVehicle (base: fila,
-              ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção), vehicleKinds
+              ultrapassagem, cancela, pontes), CompanyVehicle (ônibus/caminhões: ordens, manutenção), vehicleKinds,
+              eta (distância até a parada e `ArrivalClock`, o "chega em N dias")
   economy/    cargo.ts (tipos de carga, pagamento, Hold), Economy.ts (produção, captação, avaliação, carga/descarga)
 scene/        renderização 3D em Three.js:
   dispose.ts  CHUNK_SIZE=32, TileBounds, markShared, disposeObject3D
+  bake.ts     `bakeMeshes`: funde as malhas soltas de um chunk em uma por material (o que se mexe vai em `live`)
+  instances.ts `InstancePool` (peça repetida no mapa inteiro num desenho só) e `FarScenery` (junta o cenário de chunks vizinhos distantes)
+  graphics.ts níveis de gráfico (`GRAPHICS`) e `AutoGraphics` (baixa um nível se ficar abaixo de 40 fps)
+  sky.ts      céu e a mesma cor de céu para reflexo e horizonte (`SKY_UNIFORMS`/`SKY_GLSL`)
+  water.ts    rios, lagos e mar: uma malha, ondas por textura, espuma, brilho do sol
+  smoke.ts    `SmokeSystem`: toda a fumaça num desenho instanciado
   textures.ts texturas procedurais PBR (terreno, pedra, brita, fachadas, telhas, halo de luz) e o atlas das ruas (`ROAD_COLS`: colunas de pista, calçada, faixa de pedestres, acostamento)
-  terrain.ts  terreno contínuo em chunks 32x32, água GLSL, saia geológica, fundações, picking O(1) via raymarch (pickRay)
+  terrain.ts  terreno contínuo em chunks 32x32, saia geológica, fundações, picking O(1) via raymarch (pickRay)
   clouds.ts   nuvens (flocos macios num desenho só) e a sombra delas em todo material iluminado (`enableCloudShadows`)
   strips.ts   StripBuilder: malha única feita de faixas ao longo de um caminho (base das ruas e dos trilhos)
   roads.ts    ruas: pista com faixas pintadas, esquinas arredondadas, calçada (cidade/parada) ou acostamento (campo)
   rails.ts    trilhos: lastro contínuo, boleto de aço + patim escuro, dormentes instanciados
   network.ts  monta ruas e trilhos de cada chunk e desenha passagens de nível, pontes multinível, túneis, estações, sinais, para-choques/postes instanciados
-  scenery.ts  árvores, cercas vivas, casas, prédios e indústrias em chunks 32x32 com InstancedMesh, geometrias e materiais compartilhados, 3 níveis de detalhe da vegetação (`setDetail`)
-  vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros (um modelo por tipo, peças fundidas por material) + SmokeSystem
+  scenery.ts  árvores, plantações em fileiras, cercas vivas, casas com quintal, prédios e indústrias em chunks 32x32 com InstancedMesh, geometrias e materiais compartilhados, 3 níveis de detalhe da vegetação (`setDetail`)
+  vehicles.ts modelos 3D de trens/vagões/ônibus/caminhões/carros (um modelo por tipo, peças fundidas por material) e a luz dos faróis
   buildOverlay.ts ghost preview 3D sobre o relevo
   routeOverlay.ts faixa animada com a rota do trem selecionado
   minimap.ts  pinta o mapa inteiro num canvas 2D (`paintMinimap`, aceita só a área alterada)
@@ -44,10 +51,10 @@ scene/        renderização 3D em Three.js:
 components/   Window (moldura das janelas: `Window`, `Section`, `Modal`), Directory (listas à direita: frota — com abas de trens e de rodoviários —, estações,
               cidades, indústrias), SidePanels (janelas de estação, cidade, indústria, depósito, garagem), VehiclePanel
               (comandos, ordens, horário), ConsistStrip (desenho lateral da composição), BuildDock (ferramentas + faixa de
-              opções), Minimap (gira com a câmera; botões de câmera, nomes e luz), Dialogs (menu, controles, novo mapa,
-              carregamento), icons (ícones próprios das ferramentas e a marca)
+              opções), Minimap (gira com a câmera; botões de câmera, nomes e luz), FirstSteps (roteiro "Primeiros passos"),
+              Dialogs (menu, controles, novo mapa, carregamento), icons (ícones próprios das ferramentas e a marca)
 assets/fonts  Barlow 500/600/700 (licença OFL ao lado), servida junto com o jogo
-prefs.ts      tamanho da interface e contador de FPS, guardados no localStorage
+prefs.ts      tamanho da interface, gráficos, primeiros passos e contador de FPS, guardados no localStorage
 format.ts     dinheiro, datas e números em pt-BR
 types.ts      tipos de estado entre Scene3D e React
 App.tsx       monta a interface (empresa, relógio, listas, janelas, dock, avisos, diálogos)
@@ -57,6 +64,15 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 
 ## Cena 3D: o que saber antes de mexer
 - **O gargalo é número de desenhos/CPU, não triângulos.** Não crie `Mesh` solto por casa/árvore/peça de vagão: use InstancedMesh por chunk (cenário) ou `mergeParts` (veículos). Vegetação troca de geometria por distância (`LOD_DIST`, `updateDetail`); carros da cidade somem além de `CAR_VIEW_DIST`. Materiais do cenário são os mesmos em todos os chunks — não altere um pensando que é só daquele.
+- **Peça nova de rede ou cenário**: solta no `props` do chunk ela é fundida por `bakeMeshes`; só o que muda durante o jogo (cancela, lente de sinal) fica de fora, em `live` ou instanciado. Peça igual espalhada pelo mapa (poste, para-choque) vai para um `InstancePool`.
+- **Cenário distante**: no nível de detalhe 2, grupos de chunks vizinhos viram uma malha só (`FarScenery`). Mudou o cenário de um chunk por caminho novo? Chame `invalidate` dele, senão a versão distante fica velha.
+- **Reconstrução em fila**: o que o jogador constrói refaz na hora (`flushDirtyChunks()`); o que muda sozinho (cidade crescendo) usa `lazy` e refaz uma parte por quadro (`drainRebuildQueue`), senão trava.
+- **Carregamento**: `scene.ready` resolve depois de compilar os shaders em paralelo (`warmUp`); a tela de carregamento espera por ele. Material criado depois disso compila no meio do jogo.
+- **Materiais por `tex`**: `networkMaterials(tex)` e `windowMaterials(tex)` são únicos no mapa; a luz (dia/noite) muda por eles.
+- **Texturas em canvas 2D** precisam de `getContext('2d', { willReadFrequently: true })`: sem isso o Chrome às vezes perde o desenho antes de enviar à GPU e a parede sai preta.
+- **Sombra**: `aimShadow` anda em passos de um texel (sem tremer) e some entre 120 e 185 de distância; daí para longe o passe não roda. As árvores projetam sombra com a geometria leve.
+- **Farol**: `HEADLIGHT_BEAM_MAT` soma luz e a força de cada ponto está na cor do vértice (mancha no chão + facho). Lentes de sinal e faróis passam de 1 de propósito, para o bloom.
+- **Gráficos**: `setGraphics` ('auto' | 'high' | 'medium' | 'low') muda resolução, suavização, sombra, bloom e distância de detalhe. Efeito novo e caro entra em `GRAPHICS`.
 - **Simulação em passos fixos**: `stepSim(dt)` com `SIM_STEP` 0,05 s (4× = vários passos por quadro). Tudo que altera o jogo entra ali; o desenho fica em `loop`.
 - **Seleção**: `selectedKey` (`"t<id>"` trem, `"r<id>"` rodoviário). Ao remover um veículo chame `forget(key)`. Ordens sempre por `editOrders(ação)` (`OrderAction`), que já ajusta quem compartilha a lista.
 - **Modelo de vagão** é ligado ao objeto `Car` (`carId`), não à posição na composição — inverter o trem não troca os modelos de lugar. Mudou `carSprite` (vazio/cheio): `syncVehicle` troca o modelo.
@@ -64,7 +80,7 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 - **Letreiros**: a ordem em `buildLabels` é a prioridade quando dois se sobrepõem; o tamanho é estimado pelo texto (não medir no DOM a cada quadro). A etiqueta do cursor é movida direto no DOM (`placeCursorTag`), fora do estado React.
 - **Letreiros são clicáveis** (`labelAt`): abrem a janela do lugar ou, ao escolher destino, viram ordem.
 - **Desenho e movimento usam a mesma medida.** Trilho, trem e faixa da rota: tudo por `rail/curve.ts` (o trem se apoia em dois truques sobre a curva). Rua e veículos: `ROAD_HALF` e `TURN_INSET`, exportados por `RoadVehicle.ts`; não escreva larguras à mão em `scene/`. O rumo do veículo é o `yaw` exato de `pose()`/`poses()`, sem suavizar no desenho.
-- **Nuvens**: a camada inteira anda com o vento e se repete a cada `PERIOD`; a sombra é uma textura gerada da mesma disposição dos flocos, então mexer em `layoutPuffs` muda as duas. A sombra entra pelo `onBeforeCompile` do protótipo de `MeshStandardMaterial`: um material que defina o próprio `onBeforeCompile` deixa de recebê-la; shader próprio usa `CLOUD_UNIFORMS` + `CLOUD_GLSL` (como a água). Aparência por luz em `PRESETS[..].cloud`. As nuvens somem perto da câmera e afinam com ferramenta na mão.
+- **Nuvens**: a camada inteira anda com o vento e se repete a cada `PERIOD`; a sombra é uma textura gerada da mesma disposição dos flocos, então mexer em `layoutPuffs` muda as duas. A sombra entra pelo `onBeforeCompile` do protótipo de `MeshStandardMaterial`: um material que defina o próprio `onBeforeCompile` deixa de recebê-la; shader próprio usa `CLOUD_UNIFORMS` + `CLOUD_GLSL` (como a água, em `water.ts`). Aparência por luz em `PRESETS[..].cloud`. As nuvens somem perto da câmera e afinam com ferramenta na mão.
 - **Tile com rua ou trilho**: o terreno visível segue as duas faces planas de `surfaceZ` (`hasWay` em `terrain.ts`); com a altura média no meio, a grama furava a pista. Peças vizinhas da pista precisam ter **os mesmos vértices** na emenda, senão abre fresta em tile dobrado.
 - Quantidade de cidades/indústrias cresce com o tamanho do mapa (`contentScale` em `generate.ts`).
 
@@ -74,6 +90,10 @@ A simulação (`engine/`) nunca sabe de Three.js ou React: expõe posição em c
 - **Painéis opacos**, sem `backdrop-filter`. Cor da placa da janela = assunto (`--rail`, `--train`, `--road`, `--town`, `--industry`); amarelo (`--accent`) só para ação e seleção; vermelho só para problema.
 - **Janela à esquerda, lista à direita**: `visit(kind, id)` abre a janela **e** leva a câmera; `openPanel` só abre. `setList` troca a aba.
 - **Diálogos** (`setDialog('menu' | 'help' | 'newmap' | null)`) pausam o jogo e devolvem a velocidade ao fechar. `Esc` desfaz uma coisa por vez (escolha de destino, ferramenta, janela); sem nada aberto, abre o menu.
+- **Primeiros passos**: cada passo se marca sozinho pelo estado do jogo (`ui.steps`); o botão chama `startStep(k)`. Fica no lugar das janelas, então some enquanto uma estiver aberta. Liga/desliga no menu.
+- **Etiqueta do cursor** (`CursorTagData`): `lines` são linhas "rótulo + cargas" (embarca/recebe). Sem ferramenta, `inspectTag` mostra o que está sob o cursor.
+- **Captação**: `showArea` pinta no chão a área atendida ao posicionar estação/parada e com a janela da estação aberta.
+- **Chegada** ("Chega em N dias", na frota e na janela): vem do `ArrivalClock`, que mede a distância de poucos veículos por vez e estima pelo ritmo real; `null` = ainda não dá para dizer.
 - **Avisos** com lugar (`toast(..., at)`) ganham o botão "Ver".
 - Ação que apaga algo (novo mapa) fica no menu, com aviso, nunca ao lado dos botões de câmera.
 - Nas telas: "Parada" = ponto de ônibus/carga, "Relevo" = terraplanagem.

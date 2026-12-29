@@ -1,6 +1,6 @@
 import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { fmtInt, fmtMoney, ratingColor } from '../format';
+import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { StationIcon } from './icons';
@@ -100,6 +100,12 @@ const FLEET_TABS: { id: FleetKind; label: string; icon: ReactNode; empty: string
   { id: 'road', label: 'Ônibus e caminhões', icon: <BusFront size={16} />, empty: 'Nenhum ainda. Construa uma garagem (9) para comprar ônibus e caminhões.' },
 ];
 
+/** Quanto falta para chegar; sem previsão, a velocidade. */
+function Pace({ v }: { v: VehicleRowData }) {
+  if (v.eta !== null) return <em title={`Previsão de chegada. Agora a ${v.speedKmh} km/h`}>{fmtEta(v.eta)}</em>;
+  return v.speedKmh > 0 ? <em>{v.speedKmh} km/h</em> : null;
+}
+
 function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void }) {
   const load = `${fmtInt(v.load)}/${fmtInt(v.capacity)}`;
   if (fleetKind(v) === 'road')
@@ -115,7 +121,7 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
           <i className="tone-dot" />
           {/* a seta deixa espaço para o nome da parada aparecer inteiro */}
           <span title={v.status}>{v.status.replace(/^Indo para /, '→ ')}</span>
-          {v.speedKmh > 0 && <em>{v.speedKmh} km/h</em>}
+          <Pace v={v} />
           <em className="fleet-load" title={v.cargoName}>{load}</em>
         </span>
       </button>
@@ -129,7 +135,7 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
       <span className={`fleet-status tone-${v.tone}`}>
         <i className="tone-dot" />
         <span>{v.status}</span>
-        {v.speedKmh > 0 && <em>{v.speedKmh} km/h</em>}
+        <Pace v={v} />
       </span>
       <span className="fleet-cars">
         <ConsistStrip cars={v.cars} />

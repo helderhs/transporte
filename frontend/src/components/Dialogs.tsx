@@ -1,6 +1,6 @@
 import { CircleHelp, Dices, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { SCALES, type Prefs } from '../prefs';
+import { GRAPHICS_OPTS, SCALES, type Prefs } from '../prefs';
 import type { CarView } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { Logo } from './icons';
@@ -114,6 +114,17 @@ export function MenuDialog(p: MenuDialogProps) {
           ))}
         </div>
       </div>
+      <div className="opt">
+        <span title="No automático, a qualidade baixa sozinha se o jogo ficar lento">Gráficos</span>
+        <div className="seg">
+          {GRAPHICS_OPTS.map(([k, label]) => (
+            <button key={k} className={p.prefs.graphics === k ? 'active' : ''} aria-pressed={p.prefs.graphics === k} onClick={() => p.onPrefs({ graphics: k })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Toggle label="Primeiros passos" on={p.prefs.steps} onChange={(steps) => p.onPrefs({ steps })} />
       <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
       <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />
       <p className="muted menu-seed">Mapa nº {p.seed}</p>

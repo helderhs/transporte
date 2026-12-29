@@ -1,30 +1,41 @@
 import * as THREE from 'three';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
 import { HOUSES } from '@engine/world/houses';
 import { EDGE_DX, EDGE_DY, INDUSTRY_TILE_KEYS, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
+import { instanceSphere } from './instances';
 import { ELEV } from './terrain';
 import type { ProceduralTextures } from './textures';
 
 export interface SceneryResult {
   group: THREE.Group;
-  emissiveMaterials: THREE.MeshStandardMaterial[];
   chimneys: { x: number; y: number; z: number; size: number; color: number }[];
   /** 0 = completo (perto), 1 = simplificado, 2 = silhueta (longe) */
   setDetail: (level: DetailLevel) => void;
+  /** o que se vê no nível 2 (o `FarScenery` junta isso de vários blocos) */
+  farParts: { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry }[];
+  /** troca a vegetação por versões leves só enquanto o mapa de sombras é desenhado */
+  shadowGeos: (on: boolean) => void;
   dispose: () => void;
 }
 
 export type DetailLevel = 0 | 1 | 2;
 /** Geometria por nível de detalhe; `null` = não desenha naquele nível. */
-type LodGeos = readonly [THREE.BufferGeometry, THREE.BufferGeometry | null, THREE.BufferGeometry | null];
+type LodGeos = readonly [THREE.BufferGeometry | null, THREE.BufferGeometry | null, THREE.BufferGeometry | null];
+
+/** Uma cópia: posição/tamanho e, se variar, a cor. */
+interface Item {
+  matrix: THREE.Matrix4;
+  color?: THREE.Color;
+}
 
 function makeInstanced(
   parent: THREE.Group,
   geo: THREE.BufferGeometry,
   mat: THREE.Material,
-  items: { matrix: THREE.Matrix4; color?: THREE.Color }[],
+  items: Item[],
   castShadow = true,
   receiveShadow = true,
 ) {
@@ -38,6 +49,7 @@ function makeInstanced(
   }
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.boundingSphere = instanceSphere([mesh]);
   parent.add(mesh);
   return mesh;
 }
@@ -139,11 +151,94 @@ function makeSawtoothGeo(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Fileira de plantação: uma leira de 1 tile (x), 1 de altura e 1 de largura. `lumpy` = pés separados em vez de massa contínua;
+ * `round` = topo arredondado e sombreamento macio (o perfil em V de perto parecia papel dobrado).
+ */
+function makeCropRowGeo(segs: number, lumpy: boolean, round = false): THREE.BufferGeometry {
+  // perfil da leira, do pé ao topo: [fração da largura, fração da altura]
+  const profile = round ? [[1, 0], [0.86, 0.6], [0.5, 0.92], [0, 1]] : [[1, 0], [0, 1]];
+  const pos: number[] = [];
+  const col: number[] = [];
+  const at = (k: number) => {
+    const end = k === 0 || k === segs;
+    const gap = lumpy && k % 2 === 0;
+    const wob = hash2(k, segs, lumpy ? 7 : 3);
+    return {
+      x: -0.5 + k / segs,
+      y: gap ? 0.35 : end ? 0.88 : 0.8 + wob * 0.24,
+      w: gap ? 0.26 : end ? 0.46 : 0.42 + wob * 0.1,
+      z: end ? 0 : (wob - 0.5) * 0.16,
+    };
+  };
+  const push = (x: number, y: number, z: number) => {
+    pos.push(x, y, z);
+    // pé escuro, ponta clara
+    const s = 0.5 + y * 0.6;
+    col.push(s, s, s * 0.95);
+  };
+  for (let k = 0; k < segs; k++) {
+    const a = at(k);
+    const b = at(k + 1);
+    for (const s of [1, -1]) {
+      for (let q = 0; q + 1 < profile.length; q++) {
+        const [w0, h0] = profile[q];
+        const [w1, h1] = profile[q + 1];
+        const A = [a.x, a.y * h0, a.z + s * a.w * w0];
+        const B = [b.x, b.y * h0, b.z + s * b.w * w0];
+        const T = [a.x, a.y * h1, a.z + s * a.w * w1];
+        const U = [b.x, b.y * h1, b.z + s * b.w * w1];
+        for (const [x, y, z] of s > 0 ? [A, B, U, A, U, T] : [B, A, T, B, T, U]) push(x, y, z);
+      }
+    }
+  }
+  let geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  // com os vértices juntos a luz passa macia de uma face para a outra
+  if (round) geo = mergeVertices(geo);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Monte de carvão: baixo, largo e irregular, com a base no chão (raio 0,65, altura 1). */
+function makeHeapGeo(): THREE.BufferGeometry {
+  const ico = new THREE.IcosahedronGeometry(1, 3);
+  ico.deleteAttribute('normal');
+  ico.deleteAttribute('uv');
+  const geo = mergeVertices(ico);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = Math.max(0, pos.getY(i));
+    const z = pos.getZ(i);
+    const n = 0.9 + 0.09 * Math.sin(x * 5 + z * 3) * Math.cos(z * 6 - x * 2);
+    // lados retos como os de um monte despejado, não de uma bola
+    pos.setXYZ(i, x * 0.65 * n, y ** 1.35 * n, z * 0.65 * n);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Um lado de cerca de ripas (0,92 de comprimento, ao longo de x). */
+function makeFenceGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const box = (w: number, h: number, d: number, x: number, y: number) => parts.push(new THREE.BoxGeometry(w, h, d).translate(x, y, 0));
+  for (const y of [0.032, 0.066]) box(0.92, 0.011, 0.01, 0, y);
+  for (let k = 0; k < 9; k++) box(0.022, 0.092, 0.014, -0.44 + k * 0.11, 0.046);
+  return mergeGeometries(parts);
+}
+
 const TREE_GREENS = [0x4c9154, 0x3b784c, 0x72ad58, 0x589856, 0x629e52];
 const TREE_CONIFERS = [0x2b6254, 0x244f4d, 0x397360];
 const TREE_AUTUMN = [0xd47d42, 0xe0b54e, 0xb85240, 0x709e52];
-const CROP_TINTS = [0x8b6a42, 0xd8b85c, 0x6ba64e, 0xa8be5e];
-const FLOWER_COLORS = [0xf7f2e4, 0xf5dc78, 0xdcccf5, 0xf2b8a8];
+/** Terra arada, trigo, hortaliças e milho: fileiras por tile, altura e largura de cada uma e dois tons. */
+const CROPS = [
+  { rows: 5, h: 0.04, w: 0.19, lumpy: false, tones: [0x7b5b39, 0x89653f] },
+  { rows: 7, h: 0.11, w: 0.135, lumpy: false, tones: [0xe6c25c, 0xd6ae49] },
+  { rows: 5, h: 0.075, w: 0.15, lumpy: true, tones: [0x5d9c48, 0x74b055] },
+  { rows: 5, h: 0.16, w: 0.15, lumpy: true, tones: [0x7ea340, 0xa7a648] },
+];
 
 // geometrias compartilhadas entre todos os chunks de cenário (evita duplicação em GPU)
 const SHARED_BOX_GEO = markShared(new THREE.BoxGeometry(1, 1, 1));
@@ -158,13 +253,18 @@ const TRUNK_LOD: LodGeos = [
   markShared(new THREE.CylinderGeometry(0.03, 0.048, 0.29, 4, 1, true)),
   null,
 ];
-const SHARED_ROCK_GEO = markShared(new THREE.DodecahedronGeometry(0.35, 0));
+const ROCK_GEO = markShared(new THREE.DodecahedronGeometry(0.35, 0));
+const ROCK_LOD: LodGeos = [ROCK_GEO, ROCK_GEO, null];
+const RIDGE_LOD: LodGeos = [markShared(makeCropRowGeo(8, false, true)), markShared(makeCropRowGeo(2, false)), null];
+const LUMPS_LOD: LodGeos = [markShared(makeCropRowGeo(8, true)), markShared(makeCropRowGeo(4, true)), null];
+const FENCE_GEO = markShared(makeFenceGeo());
+const FENCE_LOD: LodGeos = [FENCE_GEO, FENCE_GEO, null];
 const SHARED_GABLE_GEO = markShared(makeGableGeometry());
 const SHARED_SAW_GEO = markShared(makeSawtoothGeo());
 const SHARED_CYL_GEO = markShared(new THREE.CylinderGeometry(0.46, 0.52, 1, 12));
 const SHARED_DOME_GEO = markShared(new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2));
 const SHARED_COOLING_GEO = markShared(makeCoolingTowerGeo());
-const SHARED_HEAP_GEO = markShared(new THREE.ConeGeometry(0.65, 1, 7));
+const SHARED_HEAP_GEO = markShared(makeHeapGeo());
 
 type SceneryMaterials = ReturnType<typeof makeMaterials>;
 const materialCache = new WeakMap<ProceduralTextures, SceneryMaterials>();
@@ -178,6 +278,12 @@ function sceneryMaterials(tex: ProceduralTextures): SceneryMaterials {
     materialCache.set(tex, m);
   }
   return m;
+}
+
+/** Fachadas com janelas que acendem. */
+export function windowMaterials(tex: ProceduralTextures) {
+  const m = sceneryMaterials(tex);
+  return [m.houseA, m.houseB, m.aptA, m.aptB, m.office, m.factory];
 }
 
 function makeMaterials(tex: ProceduralTextures) {
@@ -208,7 +314,7 @@ function makeMaterials(tex: ProceduralTextures) {
     cylinder: new THREE.MeshStandardMaterial({ roughness: 0.8 }),
     dome: new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.68 }),
     cooling: new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }),
-    heap: new THREE.MeshStandardMaterial({ roughness: 0.98, flatShading: true }),
+    heap: new THREE.MeshStandardMaterial({ roughness: 0.98 }),
   };
 }
 
@@ -226,31 +332,47 @@ export function buildScenery(
   const group = new THREE.Group();
   const chimneys: SceneryResult['chimneys'] = [];
 
-  const trunks: { matrix: THREE.Matrix4 }[] = [];
-  const roundCrowns: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const coneCrowns: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const bushes: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const hedges: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const flowers: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const rocks: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const fields: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
+  const trunks: Item[] = [];
+  const roundCrowns: Item[] = [];
+  const coneCrowns: Item[] = [];
+  const hedges: Item[] = [];
+  const rocks: Item[] = [];
+  const ridges: Item[] = [];
+  const lumps: Item[] = [];
+  const fences: Item[] = [];
 
-  const housesBodyA: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const housesBodyB: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const aptsBodyA: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const aptsBodyB: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const officesBody: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const factoryBody: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const plainWalls: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const roofsFlat: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const roofsGable: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const roofsSaw: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const cyls: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const domes: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const coolingTowers: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
-  const coalHeaps: { matrix: THREE.Matrix4; color: THREE.Color }[] = [];
+  const housesBodyA: Item[] = [];
+  const housesBodyB: Item[] = [];
+  const aptsBodyA: Item[] = [];
+  const aptsBodyB: Item[] = [];
+  const officesBody: Item[] = [];
+  const factoryBody: Item[] = [];
+  const plainWalls: Item[] = [];
+  const roofsFlat: Item[] = [];
+  const roofsGable: Item[] = [];
+  const roofsSaw: Item[] = [];
+  const cyls: Item[] = [];
+  const domes: Item[] = [];
+  const coolingTowers: Item[] = [];
+  const coalHeaps: Item[] = [];
 
   const dummy = new THREE.Object3D();
+  /** Uma peça: centro, tamanho, cor e giro (x, y, z). */
+  const put = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx = 0, ry = 0, rz = 0) => {
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(rx, ry, rz);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    list.push({ matrix: dummy.matrix.clone(), color: typeof color === 'number' ? new THREE.Color(color) : color });
+  };
+  /** Viga fina de um ponto a outro (perna de torre, esteira, escora). */
+  const beam = (list: Item[], a: readonly [number, number, number], b: readonly [number, number, number], w: number, h: number, color: number) => {
+    const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const len = d.length();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), d.normalize());
+    const m = new THREE.Matrix4().compose(new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2), q, new THREE.Vector3(len, h, w));
+    list.push({ matrix: m, color: new THREE.Color(color) });
+  };
 
   // evita árvores atravessando estações, depósitos, garagens e trilhos
   const isBlockedForTree = (fx: number, fy: number) => {
@@ -318,27 +440,43 @@ export function buildScenery(
       const o = w.obj[i];
       const d = w.objData[i];
 
-      // plantações: mantém o relevo contínuo (ZERO z-fighting!) e adiciona cerca viva CHEIA e contínua nas bordas
+      // plantações: fileiras de cultivo acompanhando o relevo, com cerca viva nas bordas
       if (w.terrain[i] === Terrain.Field && !w.road[i] && !w.track[i]) {
         const cx = x + 0.5;
         const cz = y + 0.5;
         const fid = w.fieldId[i];
+        const crop = CROPS[w.crop[i] & 3];
+        const alongX = !((w.crop[i] >> 3) & 1);
+        for (let k = 0; k < crop.rows; k++) {
+          const off = (k + 0.5) / crop.rows;
+          const row = (alongX ? y : x) * crop.rows + k;
+          const ax = alongX ? x : x + off;
+          const az = alongX ? y + off : y;
+          const y0 = sampleVisualY(ax, az);
+          const y1 = sampleVisualY(alongX ? ax + 1 : ax, alongX ? az : az + 1);
+          const side = (sampleVisualY(alongX ? ax + 0.5 : ax + 0.1, alongX ? az + 0.1 : az + 0.5) - sampleVisualY(alongX ? ax + 0.5 : ax - 0.1, alongX ? az - 0.1 : az + 0.5)) * 5;
+          const hgt = crop.h * (0.88 + hash2(row, 0, 521 + fid) * 0.24);
+          const m = new THREE.Matrix4();
+          // eixo da fileira inclinado com o terreno; a altura continua na vertical
+          if (alongX) m.set(1, 0, 0, cx, y1 - y0, hgt, side * crop.w, (y0 + y1) / 2, 0, 0, crop.w, az, 0, 0, 0, 1);
+          else m.set(0, 0, -crop.w, ax, y1 - y0, hgt, -side * crop.w, (y0 + y1) / 2, 1, 0, 0, cz, 0, 0, 0, 1);
+          const tone = hash2(row, fid, 523);
+          (crop.lumpy ? lumps : ridges).push({ matrix: m, color: new THREE.Color(crop.tones[0]).lerp(new THREE.Color(crop.tones[1]), tone) });
+        }
         for (let e = 0; e < 4; e++) {
           const nx = x + EDGE_DX[e];
           const ny = y + EDGE_DY[e];
           if (w.inside(nx, ny) && w.fieldId[w.idx(nx, ny)] === fid) continue;
           const isHoriz = EDGE_DY[e] !== 0;
-          // 5 arbustos sobrepostos formando sebe contínua e orgânica (sem efeito "bolinhas soltas")
+          // arbustos bem sobrepostos: de perto se vê uma sebe contínua, não uma fila de pedras
           for (let k = -2; k <= 2; k++) {
-            const t = k * 0.21;
+            const t = k * 0.2;
             const hx = cx + EDGE_DX[e] * 0.48 + (isHoriz ? t : 0);
             const hz = cz + EDGE_DY[e] * 0.48 + (!isHoriz ? t : 0);
-            dummy.position.set(hx, sampleVisualY(hx, hz) + 0.055, hz);
-            dummy.rotation.set(0, hash2(x + k, y, 277) * 6, 0);
-            const sc = 0.42 + hash2(x, y + k, 281) * 0.1;
-            dummy.scale.set(isHoriz ? sc * 1.15 : sc * 0.62, sc * 0.68, isHoriz ? sc * 0.62 : sc * 1.15);
-            dummy.updateMatrix();
-            hedges.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(k % 2 === 0 ? 0x417440 : 0x52884b) });
+            const big = 0.9 + hash2(x * 3 + k, y * 7 + e, 281) * 0.3;
+            const long = 0.78 * big;
+            const thin = 0.4 * big;
+            put(hedges, hx, sampleVisualY(hx, hz) + 0.05, hz, isHoriz ? long : thin, 0.5 * big, isHoriz ? thin : long, new THREE.Color(0x477c43).lerp(new THREE.Color(0x5a9150), hash2(x + k, y * 3 + e, 277)));
           }
         }
         continue;
@@ -362,11 +500,7 @@ export function buildScenery(
             const bx = x + 0.22 + hash2(x, y, 409) * 0.56;
             const bz = y + 0.22 + hash2(x, y, 419) * 0.56;
             const by = sampleVisualY(bx, bz);
-            dummy.position.set(bx, by + 0.08, bz);
-            dummy.rotation.set(0, hash2(x, y, 421) * 6, 0);
-            dummy.scale.set(0.32, 0.26, 0.32);
-            dummy.updateMatrix();
-            bushes.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x528a4e) });
+            put(hedges, bx, by + 0.06, bz, 0.52, 0.42, 0.52, 0x528a4e, 0, hash2(x, y, 421) * 6);
           }
         }
       }
@@ -393,25 +527,13 @@ export function buildScenery(
 
         if (def.kind === 'park') {
           const plH = ELEV * 1.45;
-          dummy.position.set(cx, by + 0.03 - plH * 0.5, cz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0.96, plH, 0.96);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x6da85a) });
-
-          dummy.position.set(cx, by + 0.07, cz);
-          dummy.scale.set(0.4, 0.1, 0.4);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xc9c3b6) });
-          dummy.position.set(cx, by + 0.11, cz);
-          dummy.scale.set(0.3, 0.06, 0.3);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x5bbad6) });
-          dummy.position.set(cx, by + 0.19, cz);
-          dummy.scale.set(0.08, 0.22, 0.08);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xe0dacb) });
-
+          put(plainWalls, cx, by + 0.03 - plH * 0.5, cz, 0.96, plH, 0.96, 0x6da85a);
+          put(cyls, cx, by + 0.07, cz, 0.4, 0.1, 0.4, 0xc9c3b6);
+          put(cyls, cx, by + 0.11, cz, 0.3, 0.06, 0.3, 0x5bbad6);
+          put(cyls, cx, by + 0.19, cz, 0.08, 0.22, 0.08, 0xe0dacb);
+          // alamedas em cruz até a fonte
+          put(plainWalls, cx, by + 0.034, cz, 0.96, 0.012, 0.12, 0xd6cbb2);
+          put(plainWalls, cx, by + 0.034, cz, 0.12, 0.013, 0.96, 0xd6cbb2);
           for (const [ox, oz] of [[-0.29, -0.29], [0.29, -0.29], [-0.29, 0.29], [0.29, 0.29]]) {
             addTree(cx + ox, cz + oz, 0, x * 19 + y * 23 + ox * 10 + oz * 30);
           }
@@ -420,129 +542,84 @@ export function buildScenery(
 
         if (def.kind === 'church') {
           const plH = ELEV * 1.45;
-          dummy.position.set(cx, by + 0.03 - plH * 0.5, cz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0.94, plH, 0.94);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xc9c3b6) });
-
-          dummy.position.set(cx + 0.06, by + 0.28, cz);
-          dummy.scale.set(0.68, 0.56, 0.5);
-          dummy.updateMatrix();
-          housesBodyA.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(def.wall) });
-
-          dummy.position.set(cx + 0.06, by + 0.56, cz);
-          dummy.scale.set(0.74, 0.28, 0.58);
-          dummy.updateMatrix();
-          roofsGable.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(def.roof) });
-
-          dummy.position.set(cx - 0.25, by + 0.62, cz + 0.14);
-          dummy.scale.set(0.24, 1.24, 0.24);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(def.wall) });
-
-          dummy.position.set(cx - 0.25, by + 1.56, cz + 0.14);
-          dummy.scale.set(0.22, 0.72, 0.22);
-          dummy.updateMatrix();
-          coneCrowns.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x46586a) });
-
+          put(plainWalls, cx, by + 0.03 - plH * 0.5, cz, 0.94, plH, 0.94, 0xc9c3b6);
+          put(housesBodyA, cx + 0.06, by + 0.28, cz, 0.68, 0.56, 0.5, def.wall);
+          put(roofsGable, cx + 0.06, by + 0.56, cz, 0.74, 0.28, 0.58, def.roof);
+          put(plainWalls, cx - 0.25, by + 0.62, cz + 0.14, 0.24, 1.24, 0.24, def.wall);
+          put(coneCrowns, cx - 0.25, by + 1.56, cz + 0.14, 0.22, 0.72, 0.22, 0x46586a);
           // cruz dourada
-          dummy.position.set(cx - 0.25, by + 1.98, cz + 0.14);
-          dummy.scale.set(0.03, 0.16, 0.03);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xe5c058) });
+          put(plainWalls, cx - 0.25, by + 1.98, cz + 0.14, 0.03, 0.16, 0.03, 0xe5c058);
+          put(plainWalls, cx - 0.25, by + 2.0, cz + 0.14, 0.1, 0.03, 0.03, 0xe5c058);
           continue;
         }
 
-        // lote urbano / fundação sólida descendo dentro do morro (NUNCA flutua na encosta!)
         const drop = (Math.max(...tc) - Math.min(...tc)) * ELEV;
-        const padH = Math.max(0.05, drop + ELEV * 0.45);
-        dummy.position.set(cx, by + 0.02 - padH * 0.5, cz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(0.95, padH, 0.95);
-        dummy.updateMatrix();
-        plainWalls.push({
-          matrix: dummy.matrix.clone(),
-          color: new THREE.Color(def.kind === 'house' ? 0x6ba057 : 0xc6c0b4),
-        });
-        // muro de pedra abaixo do gramado do quintal se houver desnível
-        if (drop > 0.01 && !w.foundation[i]) {
-          const fH = drop + ELEV * 0.65;
-          dummy.position.set(cx, by - 0.02 - fH * 0.5, cz);
-          dummy.scale.set(0.96, fH, 0.96);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xb4aa9a) });
+        const isHome = def.kind === 'house';
+        // casa em terreno plano fica direto no gramado do mapa; nos demais, um lote sólido que desce para dentro do morro
+        if (!isHome || drop > 0.01 || w.foundation[i]) {
+          const padH = Math.max(0.05, drop + ELEV * 0.45);
+          put(plainWalls, cx, by + 0.02 - padH * 0.5, cz, 0.95, padH, 0.95, isHome ? 0x74a65b : 0xc6c0b4);
+          // muro de pedra abaixo do gramado do quintal se houver desnível
+          if (drop > 0.01 && !w.foundation[i]) {
+            const fH = drop + ELEV * 0.65;
+            put(plainWalls, cx, by - 0.02 - fH * 0.5, cz, 0.96, fH, 0.96, 0xb4aa9a);
+          }
         }
 
         const rotY = Math.floor(hash2(x, y, 173) * 4) * (Math.PI / 2);
         const size = 1 - def.inset * 2;
-        const fh = def.kind === 'office' ? 0.23 : def.kind === 'apartment' ? 0.22 : 0.23;
+        const fh = def.kind === 'apartment' ? 0.22 : 0.23;
         // coerência histórica 1950: limita altura de prédios comerciais em cidades pequenas
         const town = w.towns[w.townAt[i]];
         const capFloors = def.kind === 'office' && (!town || town.population < 1800) ? Math.min(def.floors, 5) : def.floors;
         const h = Math.max(0.25, capFloors * fh + 0.09);
         // suaviza tom de prédios comerciais escuros para harmonizar com a cidade de 1950
         const officeWarm = [0xd6cfc2, 0xc4ccd4, 0xd8c8b4, 0xbec9d2];
-        const wallColor = def.kind === 'office' ? new THREE.Color(officeWarm[d % officeWarm.length]) : new THREE.Color(def.wall);
-        const roofColor = new THREE.Color(def.roof);
         const useB = hash2(x, y, 181) > 0.5;
+        const body = def.kind === 'office' ? officesBody : def.kind === 'apartment' ? (useB ? aptsBodyB : aptsBodyA) : useB ? housesBodyB : housesBodyA;
+        put(body, cx, by + h * 0.5, cz, size, h, size, def.kind === 'office' ? officeWarm[d % officeWarm.length] : def.wall, 0, rotY);
 
-        dummy.position.set(cx, by + h * 0.5, cz);
-        dummy.rotation.set(0, rotY, 0);
-        dummy.scale.set(size, h, size);
-        dummy.updateMatrix();
-
-        if (def.kind === 'office') officesBody.push({ matrix: dummy.matrix.clone(), color: wallColor });
-        else if (def.kind === 'apartment') (useB ? aptsBodyB : aptsBodyA).push({ matrix: dummy.matrix.clone(), color: wallColor });
-        else (useB ? housesBodyB : housesBodyA).push({ matrix: dummy.matrix.clone(), color: wallColor });
-
-        // arbusto fofo no quintal das casas
-        if (def.kind === 'house' && hash2(x, y, 193) < 0.7) {
-          const sx = cx + (hash2(x, y, 197) < 0.5 ? -0.34 : 0.34);
-          const sz = cz + (hash2(x, y, 199) < 0.5 ? -0.34 : 0.34);
-          dummy.position.set(sx, by + 0.08, sz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0.26, 0.22, 0.26);
-          dummy.updateMatrix();
-          bushes.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x4a874f) });
+        if (isHome) {
+          // quintal: caminho até a rua, cerca ou sebe nos outros lados, arbusto e às vezes uma árvore
+          const streets = [0, 1, 2, 3].filter((e) => w.inside(x + EDGE_DX[e], y + EDGE_DY[e]) && w.road[w.idx(x + EDGE_DX[e], y + EDGE_DY[e])]);
+          const street = streets.length ? streets[Math.floor(hash2(x, y, 211) * streets.length)] : -1;
+          if (street >= 0) {
+            const mid = (size / 2 + 0.5) / 2;
+            const len = 0.5 - size / 2;
+            const px = EDGE_DX[street];
+            const pz = EDGE_DY[street];
+            put(plainWalls, cx + px * mid, by + 0.016, cz + pz * mid, px ? len : 0.13, 0.03, px ? 0.13 : len, 0xcfc6b3);
+          }
+          const style = hash2(x, y, 223);
+          for (let e = 0; e < 4 && style < 0.72; e++) {
+            if (streets.includes(e)) continue;
+            const fx = cx + EDGE_DX[e] * 0.455;
+            const fz = cz + EDGE_DY[e] * 0.455;
+            const alongX = EDGE_DY[e] !== 0;
+            if (style < 0.42) put(fences, fx, by + 0.015, fz, 1, 1, 1, 0xf3efe5, 0, alongX ? 0 : Math.PI / 2);
+            else for (let k = -2; k <= 2; k++) put(hedges, fx + (alongX ? k * 0.19 : 0), by + 0.05, fz + (alongX ? 0 : k * 0.19), alongX ? 0.66 : 0.32, 0.42, alongX ? 0.32 : 0.66, 0x4c8547);
+          }
+          // canto do fundo, longe da rua
+          const bx = street >= 0 && EDGE_DX[street] ? -EDGE_DX[street] : hash2(x, y, 197) < 0.5 ? -1 : 1;
+          const bz = street >= 0 && EDGE_DY[street] ? -EDGE_DY[street] : hash2(x, y, 199) < 0.5 ? -1 : 1;
+          const garden = hash2(x, y, 193);
+          if (garden < 0.24) addTree(cx + bx * 0.34, cz + bz * 0.34, garden < 0.05 ? 2 : 0, x * 41 + y * 43);
+          else if (garden < 0.7) put(hedges, cx + bx * 0.33, by + 0.06, cz + bz * 0.33, 0.44, 0.36, 0.44, 0x4a874f);
         }
 
+        const roofColor = new THREE.Color(def.roof);
         if (def.roofType === 'flat') {
-          dummy.position.set(cx, by + h + 0.03, cz);
-          dummy.rotation.set(0, rotY, 0);
-          dummy.scale.set(size + 0.05, 0.06, size + 0.05);
-          dummy.updateMatrix();
-          roofsFlat.push({ matrix: dummy.matrix.clone(), color: roofColor });
+          put(roofsFlat, cx, by + h + 0.03, cz, size + 0.05, 0.06, size + 0.05, roofColor, 0, rotY);
           if (def.kind === 'office' && h > 1.0) {
-            dummy.position.set(cx + 0.1, by + h + 0.12, cz - 0.08);
-            dummy.scale.set(0.22, 0.16, 0.22);
-            dummy.updateMatrix();
-            roofsFlat.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x9ca4ad) });
-            dummy.position.set(cx - 0.16, by + h + 0.22, cz + 0.14);
-            dummy.scale.set(0.024, 0.38, 0.024);
-            dummy.updateMatrix();
-            cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x525c68) });
+            put(roofsFlat, cx + 0.1, by + h + 0.12, cz - 0.08, 0.22, 0.16, 0.22, 0x9ca4ad);
+            put(cyls, cx - 0.16, by + h + 0.22, cz + 0.14, 0.024, 0.38, 0.024, 0x525c68);
           } else if (def.kind === 'apartment') {
-            dummy.position.set(cx - 0.12, by + h + 0.1, cz - 0.1);
-            dummy.scale.set(0.18, 0.11, 0.15);
-            dummy.updateMatrix();
-            roofsFlat.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x8e959c) });
+            put(roofsFlat, cx - 0.12, by + h + 0.1, cz - 0.1, 0.18, 0.11, 0.15, 0x8e959c);
           }
         } else {
-          const rh = def.kind === 'house' ? 0.24 : 0.27;
-          dummy.position.set(cx, by + h, cz);
-          dummy.rotation.set(0, rotY + (def.roofType === 'gable-v' ? Math.PI / 2 : 0), 0);
-          dummy.scale.set(size + 0.1, rh, size + 0.1);
-          dummy.updateMatrix();
-          roofsGable.push({ matrix: dummy.matrix.clone(), color: roofColor });
-
-          if (def.kind === 'house' && hash2(x, y, 229) < 0.72) {
-            dummy.position.set(cx - size * 0.2, by + h + rh * 0.72, cz - size * 0.15);
-            dummy.rotation.set(0, 0, 0);
-            dummy.scale.set(0.07, 0.18, 0.07);
-            dummy.updateMatrix();
-            plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x8c5244) });
-          }
+          const rh = isHome ? 0.24 : 0.27;
+          put(roofsGable, cx, by + h, cz, size + 0.1, rh, size + 0.1, roofColor, 0, rotY + (def.roofType === 'gable-v' ? Math.PI / 2 : 0));
+          if (isHome && hash2(x, y, 229) < 0.72) put(plainWalls, cx - size * 0.2, by + h + rh * 0.72, cz - size * 0.15, 0.07, 0.18, 0.07, 0x8c5244);
         }
         continue;
       }
@@ -554,206 +631,182 @@ export function buildScenery(
         const by = (isSlope ? Math.max(...tc) : w.tileBase(x, y)) * ELEV;
         const cx = x + 0.5;
         const cz = y + 0.5;
-        dummy.rotation.set(0, 0, 0);
+        const heap = (ox: number, oz: number, s: number, tall = 0.52) => put(coalHeaps, cx + ox, by + 0.01, cz + oz, s, s * tall, s, 0x2b2928, 0, ox * 9 + oz * 5);
 
-        // pátio de terra batida / cascalho industrial sob cada tile de indústria
+        // pátio contínuo sob a indústria toda (os tiles se encostam, sem fresta entre as placas)
         const padColor = key.startsWith('coal') ? 0x5e564e : key.startsWith('farm') ? 0x9c8b68 : 0x8a847b;
         const indPadH = Math.max(0.06, (Math.max(...tc) - Math.min(...tc)) * ELEV + ELEV * 0.4);
-        dummy.position.set(cx, by + 0.015 - indPadH * 0.5, cz);
-        dummy.scale.set(0.98, indPadH, 0.98);
-        dummy.updateMatrix();
-        plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(padColor) });
+        put(plainWalls, cx, by + 0.015 - indPadH * 0.5, cz, 1, indPadH, 1, padColor);
 
         if (key === 'coal_heap') {
-          for (const [ox, oz, s] of [[-0.18, -0.1, 0.4], [0.2, 0.16, 0.3], [0.16, -0.2, 0.22]]) {
-            dummy.position.set(cx + ox, by + s * 0.42, cz + oz);
-            dummy.scale.set(s, s * 0.78, s);
-            dummy.updateMatrix();
-            coalHeaps.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x282625) });
-          }
+          heap(-0.16, -0.1, 0.56);
+          heap(0.2, 0.18, 0.42);
+          heap(0.2, -0.24, 0.3);
         } else if (key === 'coal_building') {
-          // prédio de tijolo com telhado duas águas real (sem caixa marrom chapada!)
-          dummy.position.set(cx, by + 0.24, cz);
-          dummy.scale.set(0.78, 0.48, 0.68);
-          dummy.updateMatrix();
-          factoryBody.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xa65c44) });
-          dummy.position.set(cx, by + 0.48, cz);
-          dummy.scale.set(0.84, 0.26, 0.74);
-          dummy.updateMatrix();
-          roofsGable.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x4d545d) });
+          put(factoryBody, cx, by + 0.24, cz, 0.78, 0.48, 0.68, 0xa65c44);
+          put(roofsGable, cx, by + 0.48, cz, 0.84, 0.26, 0.74, 0x4d545d);
         } else if (key === 'coal_shed') {
-          // galpão metálico com moega/silo e pilha pequena
-          dummy.position.set(cx - 0.06, by + 0.2, cz);
-          dummy.scale.set(0.7, 0.4, 0.62);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x7c7972) });
-          dummy.position.set(cx - 0.06, by + 0.4, cz);
-          dummy.scale.set(0.76, 0.18, 0.68);
-          dummy.updateMatrix();
-          roofsSaw.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x525a64) });
-          dummy.position.set(cx + 0.3, by + 0.14, cz + 0.18);
-          dummy.scale.set(0.24, 0.28, 0.24);
-          dummy.updateMatrix();
-          coalHeaps.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x242220) });
+          // galpão de triagem com a esteira que traz o carvão do pátio
+          put(plainWalls, cx - 0.14, by + 0.22, cz - 0.06, 0.58, 0.44, 0.6, 0x7c7972);
+          put(roofsSaw, cx - 0.14, by + 0.44, cz - 0.06, 0.64, 0.18, 0.66, 0x525a64);
+          beam(plainWalls, [cx + 0.47, by + 0.07, cz + 0.1], [cx + 0.02, by + 0.5, cz + 0.1], 0.11, 0.05, 0x565049);
+          put(plainWalls, cx + 0.24, by + 0.13, cz + 0.1, 0.03, 0.26, 0.09, 0x3d4148);
+          heap(0.36, 0.14, 0.26);
         } else if (key === 'coal_yard') {
-          // pátio aberto com contêiner/equipamento e montinho de carvão (evita fileira de caixas iguais!)
-          dummy.position.set(cx - 0.16, by + 0.1, cz - 0.14);
-          dummy.scale.set(0.32, 0.2, 0.2);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x8c5c3e) });
-          dummy.position.set(cx + 0.18, by + 0.12, cz + 0.16);
-          dummy.scale.set(0.28, 0.24, 0.28);
-          dummy.updateMatrix();
-          coalHeaps.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x2a2826) });
-          dummy.position.set(cx + 0.2, by + 0.11, cz - 0.18);
-          dummy.scale.set(0.2, 0.22, 0.2);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xb8a378) });
+          // vagonetes numa linha estreita, um montinho e toras de escora
+          for (const s of [-0.035, 0.035]) put(plainWalls, cx, by + 0.022, cz - 0.2 + s, 0.98, 0.012, 0.012, 0x4a4a4c);
+          for (const ox of [-0.26, -0.06, 0.24]) {
+            put(plainWalls, cx + ox, by + 0.075, cz - 0.2, 0.15, 0.09, 0.11, 0x5b6068);
+            put(coalHeaps, cx + ox, by + 0.11, cz - 0.2, 0.1, 0.05, 0.075, 0x242220);
+          }
+          heap(-0.2, 0.2, 0.4);
+          for (const [oy, oz] of [[0.045, 0.16], [0.045, 0.23], [0.045, 0.3], [0.1, 0.195], [0.1, 0.265]]) put(cyls, cx + 0.22, by + oy, cz + oz, 0.066, 0.36, 0.066, 0x9a7650, 0, 0, Math.PI / 2);
         } else if (key === 'power_cooling') {
-          dummy.position.set(cx, by, cz);
-          dummy.scale.set(0.95, 1.38, 0.95);
-          dummy.updateMatrix();
-          coolingTowers.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xd9d2c6) });
-          chimneys.push({ x: cx, y: by + 1.44, z: cz, size: 0.48, color: 0xf8fbff });
+          put(coolingTowers, cx, by, cz, 0.95, 1.38, 0.95, 0xd9d2c6);
+          chimneys.push({ x: cx, y: by + 1.44, z: cz, size: 0.62, color: 0xf8fbff });
         } else if (key === 'power_chimney' || key === 'factory_chimney') {
           const isPower = key === 'power_chimney';
           const h = isPower ? 1.85 : 1.55;
-          dummy.position.set(cx, by + h * 0.5, cz);
-          dummy.scale.set(0.18, h, 0.18);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(isPower ? 0xe5e0d6 : 0xa65442) });
-          if (isPower) {
-            dummy.position.set(cx, by + h - 0.16, cz);
-            dummy.scale.set(0.195, 0.14, 0.195);
-            dummy.updateMatrix();
-            cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xc84336) });
+          put(cyls, cx, by + h * 0.5, cz, 0.18, h, 0.18, isPower ? 0xe5e0d6 : 0xa65442);
+          put(plainWalls, cx, by + 0.08, cz, 0.34, 0.16, 0.34, isPower ? 0xb7b1a5 : 0x8c4a3b);
+          for (const top of isPower ? [0.16, 0.44] : [0.05]) put(cyls, cx, by + h - top, cz, 0.196, isPower ? 0.14 : 0.07, 0.196, isPower ? 0xc84336 : 0x7d4034);
+          chimneys.push({ x: cx, y: by + h + 0.08, z: cz, size: 0.36, color: isPower ? 0xc8ccd2 : 0x9fa3aa });
+        } else if (key === 'power_transformer') {
+          // subestação: três transformadores e a torre da linha de transmissão
+          for (const ox of [-0.3, 0, 0.3]) {
+            put(plainWalls, cx + ox, by + 0.12, cz + 0.2, 0.19, 0.2, 0.24, 0x7d8a92);
+            for (const oz of [0.13, 0.27]) put(cyls, cx + ox, by + 0.27, cz + oz, 0.035, 0.11, 0.035, 0xb9704e);
           }
-          chimneys.push({ x: cx, y: by + h + 0.08, z: cz, size: 0.28, color: isPower ? 0xc8ccd2 : 0x9fa3aa });
+          for (const [ox, oz] of [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.1], [0.1, 0.1]]) beam(plainWalls, [cx + ox, by, cz - 0.22 + oz], [cx + ox * 0.18, by + 1.12, cz - 0.22 + oz * 0.18], 0.02, 0.02, 0x8b959e);
+          for (const [oy, len] of [[0.74, 0.5], [0.94, 0.36]]) {
+            put(plainWalls, cx, by + oy, cz - 0.22, len, 0.022, 0.03, 0x8b959e);
+            for (const s of [-1, 1]) put(cyls, cx + (s * len) / 2, by + oy - 0.05, cz - 0.22, 0.024, 0.08, 0.024, 0xb9704e);
+          }
+        } else if (key === 'power_yard') {
+          // depósito de carvão da usina, com a esteira que sobe para a caldeira (no tile à esquerda)
+          heap(0.06, 0.12, 0.66);
+          heap(0.3, -0.26, 0.34);
+          beam(plainWalls, [cx + 0.02, by + 0.16, cz - 0.16], [cx - 0.62, by + 0.6, cz - 0.16], 0.12, 0.06, 0x6a7178);
+          put(plainWalls, cx - 0.26, by + 0.17, cz - 0.16, 0.035, 0.34, 0.1, 0x4b525a);
         } else if (key === 'farm_silo') {
           for (const [ox, oz] of [[-0.16, -0.12], [0.16, 0.12]]) {
-            dummy.position.set(cx + ox, by + 0.44, cz + oz);
-            dummy.scale.set(0.24, 0.88, 0.24);
-            dummy.updateMatrix();
-            cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xc2c6cc) });
-            dummy.position.set(cx + ox, by + 0.88, cz + oz);
-            dummy.scale.set(0.115, 0.115, 0.115);
-            dummy.updateMatrix();
-            domes.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xdce0e6) });
+            put(cyls, cx + ox, by + 0.44, cz + oz, 0.24, 0.88, 0.24, 0xc2c6cc);
+            put(domes, cx + ox, by + 0.88, cz + oz, 0.115, 0.115, 0.115, 0xdce0e6);
           }
+        } else if (key === 'farm_house') {
+          // casa da fazenda, com varanda e chaminé
+          put(housesBodyA, cx, by + 0.2, cz - 0.04, 0.58, 0.4, 0.5, 0xf3ece0);
+          put(roofsGable, cx, by + 0.4, cz - 0.04, 0.68, 0.26, 0.62, 0x8a4a3b);
+          put(plainWalls, cx - 0.18, by + 0.6, cz + 0.06, 0.08, 0.22, 0.08, 0x8c5244);
+          put(plainWalls, cx, by + 0.215, cz + 0.32, 0.56, 0.022, 0.24, 0x8a4a3b, 0.16);
+          for (const ox of [-0.25, 0, 0.25]) put(plainWalls, cx + ox, by + 0.1, cz + 0.4, 0.022, 0.2, 0.022, 0xf3ece0);
+          addTree(cx - 0.4, cz - 0.4, 0, x * 7 + y * 3);
+        } else if (key === 'farm_yard') {
+          // fardos de feno e o cata-vento do poço
+          for (const [ox, oy, oz] of [[0.12, 0.09, 0.26], [0.3, 0.09, 0.26], [0.21, 0.235, 0.26], [0.32, 0.09, 0.02]]) put(cyls, cx + ox, by + oy, cz + oz, 0.17, 0.18, 0.17, 0xdcb95a, Math.PI / 2);
+          for (const [ox, oz] of [[-0.09, -0.09], [0.09, -0.09], [-0.09, 0.09], [0.09, 0.09]]) beam(plainWalls, [cx - 0.24 + ox, by, cz - 0.2 + oz], [cx - 0.24 + ox * 0.2, by + 0.78, cz - 0.2 + oz * 0.2], 0.016, 0.016, 0x8d8f90);
+          for (let k = 0; k < 4; k++) put(plainWalls, cx - 0.24, by + 0.82, cz - 0.15, 0.34, 0.05, 0.012, 0xe9ebec, 0, 0, (k * Math.PI) / 4);
+          put(plainWalls, cx - 0.24, by + 0.82, cz - 0.33, 0.012, 0.1, 0.15, 0xc24a3a);
         } else if (key === 'coal_tower') {
-          // torre de içamento com base sólida + polia circular no topo
-          dummy.position.set(cx, by + 0.24, cz + 0.1);
-          dummy.scale.set(0.58, 0.48, 0.46);
-          dummy.updateMatrix();
-          factoryBody.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x9a5642) });
-          dummy.position.set(cx, by + 0.48, cz + 0.1);
-          dummy.scale.set(0.64, 0.16, 0.52);
-          dummy.updateMatrix();
-          roofsGable.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x495059) });
-          dummy.position.set(cx, by + 0.64, cz - 0.16);
-          dummy.scale.set(0.24, 1.02, 0.2);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x4c4038) });
-          dummy.position.set(cx, by + 1.18, cz - 0.16);
-          dummy.rotation.set(Math.PI / 2, 0, 0);
-          dummy.scale.set(0.22, 0.06, 0.22);
-          dummy.updateMatrix();
-          cyls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x2b3038) });
-          dummy.rotation.set(0, 0, 0);
-        } else if (key === 'factory_hall') {
-          dummy.position.set(cx, by + 0.28, cz);
-          dummy.scale.set(0.86, 0.56, 0.78);
-          dummy.updateMatrix();
-          factoryBody.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xb86d52) });
-          dummy.position.set(cx, by + 0.56, cz);
-          dummy.scale.set(0.88, 0.22, 0.8);
-          dummy.updateMatrix();
-          roofsSaw.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x707882) });
-        } else if (key === 'farm_barn') {
-          dummy.position.set(cx, by + 0.24, cz);
-          dummy.scale.set(0.82, 0.48, 0.66);
-          dummy.updateMatrix();
-          plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0xb23e30) });
-          dummy.position.set(cx, by + 0.48, cz);
-          dummy.scale.set(0.88, 0.28, 0.74);
-          dummy.updateMatrix();
-          roofsGable.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x524640) });
-        } else if (key === 'factory_yard') {
-          for (const [ox, oz, c] of [[-0.2, -0.16, 0x3b6ea8], [0.16, -0.12, 0xb86a3a], [-0.08, 0.18, 0x4c8a56]]) {
-            dummy.position.set(cx + ox, by + 0.14, cz + oz);
-            dummy.scale.set(0.32, 0.26, 0.16);
-            dummy.updateMatrix();
-            plainWalls.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(c) });
+          // torre do poço: cavalete de aço com as duas polias no alto e as escoras até a casa do guincho
+          const top = by + 1.16;
+          const tz = cz - 0.2;
+          put(factoryBody, cx, by + 0.19, cz + 0.3, 0.56, 0.38, 0.36, 0x9a5642);
+          put(roofsGable, cx, by + 0.38, cz + 0.3, 0.62, 0.15, 0.42, 0x495059);
+          for (const [ox, oz] of [[-0.19, -0.17], [0.19, -0.17], [-0.19, 0.15], [0.19, 0.15]]) beam(plainWalls, [cx + ox, by, tz + oz], [cx + ox * 0.42, top, tz + oz * 0.42], 0.035, 0.035, 0x39424d);
+          for (const s of [-1, 1]) beam(plainWalls, [cx + s * 0.24, by + 0.42, cz + 0.22], [cx + s * 0.08, top, tz + 0.05], 0.035, 0.035, 0x39424d);
+          for (const oy of [0.36, 0.72]) {
+            const k = 1 - (oy / 1.16) * 0.58;
+            for (const oz of [-0.17, 0.15]) put(plainWalls, cx, by + oy, tz + oz * k, 0.38 * k, 0.022, 0.022, 0x4b5662);
+            for (const ox of [-0.19, 0.19]) put(plainWalls, cx + ox * k, by + oy, tz, 0.022, 0.022, 0.32 * k, 0x4b5662);
           }
+          put(plainWalls, cx, top + 0.01, tz, 0.26, 0.03, 0.24, 0x39424d);
+          for (const s of [-1, 1]) {
+            put(cyls, cx + s * 0.055, top + 0.13, tz, 0.25, 0.03, 0.25, 0xb7402f, 0, 0, Math.PI / 2);
+            put(cyls, cx + s * 0.055, top + 0.13, tz, 0.09, 0.045, 0.09, 0x2b3038, 0, 0, Math.PI / 2);
+          }
+        } else if (key === 'factory_hall') {
+          put(factoryBody, cx, by + 0.28, cz, 0.86, 0.56, 0.78, 0xb86d52);
+          put(roofsSaw, cx, by + 0.56, cz, 0.88, 0.22, 0.8, 0x707882);
+        } else if (key === 'factory_store') {
+          // armazém com docas
+          put(plainWalls, cx, by + 0.2, cz, 0.84, 0.4, 0.72, 0xc9bfae);
+          put(plainWalls, cx, by + 0.06, cz, 0.86, 0.1, 0.74, 0x8f867a);
+          put(roofsGable, cx, by + 0.4, cz, 0.9, 0.16, 0.8, 0x59656f);
+          for (const ox of [-0.26, 0, 0.26]) for (const s of [-1, 1]) put(plainWalls, cx + ox, by + 0.15, cz + s * 0.365, 0.17, 0.24, 0.012, 0x3f6d8f);
+        } else if (key === 'farm_barn') {
+          put(plainWalls, cx, by + 0.24, cz, 0.82, 0.48, 0.66, 0xb23e30);
+          put(roofsGable, cx, by + 0.48, cz, 0.88, 0.28, 0.74, 0x524640);
+          // porteiras com moldura branca nos dois lados
+          for (const s of [-1, 1]) {
+            put(plainWalls, cx, by + 0.17, cz + s * 0.332, 0.3, 0.31, 0.012, 0xf1ece0);
+            put(plainWalls, cx, by + 0.16, cz + s * 0.336, 0.25, 0.27, 0.012, 0x7d2a21);
+            put(plainWalls, cx, by + 0.16, cz + s * 0.341, 0.35, 0.02, 0.01, 0xf1ece0, 0, 0, 0.82);
+          }
+        } else if (key === 'factory_yard') {
+          for (const [ox, oz, c] of [[-0.2, -0.16, 0x3b6ea8], [0.16, -0.12, 0xb86a3a], [-0.08, 0.18, 0x4c8a56]]) put(plainWalls, cx + ox, by + 0.14, cz + oz, 0.32, 0.26, 0.16, c);
         } else {
           const isHall = key === 'power_hall';
-          const col = isHall ? 0xc8baa2 : 0xcfc6b5;
           const h = isHall ? 0.66 : 0.4;
-          dummy.position.set(cx, by + h * 0.5, cz);
-          dummy.scale.set(0.82, h, 0.74);
-          dummy.updateMatrix();
-          factoryBody.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(col) });
-          dummy.position.set(cx, by + h + 0.04, cz);
-          dummy.scale.set(0.86, 0.08, 0.78);
-          dummy.updateMatrix();
-          roofsFlat.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(isHall ? 0x677078 : 0x5c4842) });
+          put(factoryBody, cx, by + h * 0.5, cz, 0.82, h, 0.74, isHall ? 0xc8baa2 : 0xcfc6b5);
+          put(roofsFlat, cx, by + h + 0.04, cz, 0.86, 0.08, 0.78, isHall ? 0x677078 : 0x5c4842);
         }
       }
     }
   }
 
-  const boxGeo = SHARED_BOX_GEO;
-
-  const rockGeo = SHARED_ROCK_GEO;
-  const gableGeo = SHARED_GABLE_GEO;
-  const sawGeo = SHARED_SAW_GEO;
-  const cylGeo = SHARED_CYL_GEO;
-  const domeGeo = SHARED_DOME_GEO;
-  const coolingGeo = SHARED_COOLING_GEO;
-  const heapGeo = SHARED_HEAP_GEO;
-
   const mats = sceneryMaterials(tex);
   const lods: { mesh: THREE.InstancedMesh; geos: LodGeos }[] = [];
-  const addLod = (geos: LodGeos, mat: THREE.Material, items: { matrix: THREE.Matrix4; color?: THREE.Color }[]) => {
-    const mesh = makeInstanced(group, geos[0], mat, items);
+  const addLod = (geos: LodGeos, mat: THREE.Material, items: Item[], castShadow = true) => {
+    const mesh = makeInstanced(group, geos[0]!, mat, items, castShadow);
     if (mesh) lods.push({ mesh, geos });
   };
   addLod(TRUNK_LOD, mats.trunk, trunks);
   addLod(FOLIAGE_LOD, mats.foliage, roundCrowns);
   addLod(PINE_LOD, mats.foliage, coneCrowns);
-  addLod(HEDGE_LOD, mats.foliage, [...bushes, ...hedges]);
-  makeInstanced(group, rockGeo, mats.rock, rocks);
+  addLod(HEDGE_LOD, mats.foliage, hedges);
+  addLod(ROCK_LOD, mats.rock, rocks);
+  addLod(RIDGE_LOD, mats.foliage, ridges, false);
+  addLod(LUMPS_LOD, mats.foliage, lumps, false);
+  addLod(FENCE_LOD, mats.wall, fences);
 
-  // evita avisos de variáveis não usadas
-  void CROP_TINTS;
-  void FLOWER_COLORS;
-  void flowers;
-  void fields;
-
-  makeInstanced(group, boxGeo, mats.houseA, housesBodyA);
-  makeInstanced(group, boxGeo, mats.houseB, housesBodyB);
-  makeInstanced(group, boxGeo, mats.aptA, aptsBodyA);
-  makeInstanced(group, boxGeo, mats.aptB, aptsBodyB);
-  makeInstanced(group, boxGeo, mats.office, officesBody);
-  makeInstanced(group, boxGeo, mats.factory, factoryBody);
-  makeInstanced(group, boxGeo, mats.wall, plainWalls);
-  makeInstanced(group, boxGeo, mats.roofFlat, roofsFlat);
-  makeInstanced(group, gableGeo, mats.roofTile, roofsGable);
-  makeInstanced(group, sawGeo, mats.roofSaw, roofsSaw);
-  makeInstanced(group, cylGeo, mats.cylinder, cyls);
-  makeInstanced(group, domeGeo, mats.dome, domes);
-  makeInstanced(group, coolingGeo, mats.cooling, coolingTowers);
-  makeInstanced(group, heapGeo, mats.heap, coalHeaps);
+  let level0 = true;
+  const solids: THREE.InstancedMesh[] = [];
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, items: Item[]) => {
+    const mesh = makeInstanced(group, geo, mat, items);
+    if (mesh) solids.push(mesh);
+  };
+  add(SHARED_BOX_GEO, mats.houseA, housesBodyA);
+  add(SHARED_BOX_GEO, mats.houseB, housesBodyB);
+  add(SHARED_BOX_GEO, mats.aptA, aptsBodyA);
+  add(SHARED_BOX_GEO, mats.aptB, aptsBodyB);
+  add(SHARED_BOX_GEO, mats.office, officesBody);
+  add(SHARED_BOX_GEO, mats.factory, factoryBody);
+  add(SHARED_BOX_GEO, mats.wall, plainWalls);
+  add(SHARED_BOX_GEO, mats.roofFlat, roofsFlat);
+  add(SHARED_GABLE_GEO, mats.roofTile, roofsGable);
+  add(SHARED_SAW_GEO, mats.roofSaw, roofsSaw);
+  add(SHARED_CYL_GEO, mats.cylinder, cyls);
+  add(SHARED_DOME_GEO, mats.dome, domes);
+  add(SHARED_COOLING_GEO, mats.cooling, coolingTowers);
+  add(SHARED_HEAP_GEO, mats.heap, coalHeaps);
 
   return {
     group,
-    emissiveMaterials: [mats.houseA, mats.houseB, mats.aptA, mats.aptB, mats.office, mats.factory],
     chimneys,
     setDetail: (level) => {
+      level0 = level === 0;
       for (const { mesh, geos } of lods) {
         const geo = geos[level];
         mesh.visible = !!geo;
         if (geo) mesh.geometry = geo;
+      }
+    },
+    farParts: [...lods.flatMap(({ mesh, geos }) => (geos[2] ? [{ mesh, geo: geos[2] }] : [])), ...solids.map((mesh) => ({ mesh, geo: mesh.geometry }))],
+    shadowGeos: (on) => {
+      for (const l of lods) {
+        if (on && l.geos[1] && l.mesh.geometry === l.geos[0]) l.mesh.geometry = l.geos[1];
+        else if (!on && l.mesh.geometry === l.geos[1] && level0) l.mesh.geometry = l.geos[0]!;
       }
     },
     dispose: () => disposeObject3D(group),

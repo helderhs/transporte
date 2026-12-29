@@ -14,7 +14,8 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  return [c, c.getContext('2d')!];
+  // na CPU: o Chrome às vezes perde o desenho de um canvas acelerado antes de ele virar textura, e a parede fica preta
+  return [c, c.getContext('2d', { willReadFrequently: true })!];
 }
 
 function wrapTex(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1, srgb = true): THREE.CanvasTexture {
@@ -532,7 +533,7 @@ export function createProceduralTextures(): ProceduralTextures {
   const roadAtlas = buildRoadAtlas();
   const skirtMap = buildSkirtTexture();
   const facadeHouse = buildFacade(3, 2, 501, 'house');
-  const facadeHouseB = buildFacade(2, 2, 512, 'house');
+  const facadeHouseB = buildFacade(2, 2, 524, 'house');
   const facadeApt = buildFacade(4, 5, 602, 'apt');
   const facadeAptB = buildFacade(4, 5, 613, 'apt');
   const facadeOffice = buildFacade(6, 7, 703, 'office');

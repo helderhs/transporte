@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BuildDock } from './components/BuildDock';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
+import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { Minimap } from './components/Minimap';
 import { SidePanels } from './components/SidePanels';
@@ -66,7 +67,25 @@ const INITIAL: GameUIState = {
   cursorTag: null,
   toasts: [],
   dialog: null,
+  steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, earned: false },
 };
+
+/** Caixa da companhia; o que entra aparece por um instante logo abaixo. */
+function Cash({ value }: { value: number }) {
+  const last = useRef(value);
+  const [gain, setGain] = useState({ id: 0, value: 0 });
+  useEffect(() => {
+    const d = value - last.current;
+    last.current = value;
+    if (d > 0) setGain((g) => ({ id: g.id + 1, value: d }));
+  }, [value]);
+  return (
+    <span className={`cash ${value < 0 ? 'neg' : ''}`} title="Caixa da companhia">
+      {fmtMoney(value)}
+      {gain.value > 0 && <i key={gain.id} className="cash-gain" onAnimationEnd={() => setGain({ ...gain, value: 0 })}>+{fmtMoney(gain.value)}</i>}
+    </span>
+  );
+}
 
 export default function App() {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -78,11 +97,11 @@ export default function App() {
   useEffect(() => {
     const cancel = afterPaint(() => {
       if (!hostRef.current) return;
-      const scene = new Scene3D(hostRef.current, setUi);
+      const scene = new Scene3D(hostRef.current, setUi, prefs.graphics);
       sceneRef.current = scene;
       // acesso pelo console e pelos testes automáticos
       if (import.meta.env.DEV) Object.assign(window, { __scene: scene });
-      setLoading(false);
+      scene.ready.then(() => setLoading(false));
     });
     return () => {
       cancel();
@@ -92,6 +111,8 @@ export default function App() {
   }, []);
 
   useEffect(() => sceneRef.current?.setUiScale(prefs.scale), [prefs.scale, loading]);
+
+  useEffect(() => sceneRef.current?.setGraphics(prefs.graphics), [prefs.graphics]);
 
   const s = useCallback(() => sceneRef.current, []);
   const cursorRef = useCallback((el: HTMLDivElement | null) => sceneRef.current?.attachCursorTag(el), []);
@@ -120,7 +141,7 @@ export default function App() {
           <Logo size={32} />
           <span className="company-name">Kargo Lines</span>
         </button>
-        <span className={`cash ${ui.money < 0 ? 'neg' : ''}`} title="Caixa da companhia">{fmtMoney(ui.money)}</span>
+        <Cash key={ui.seed} value={ui.money} />
         {prefs.fps && <span className="fps">{ui.fps} FPS</span>}
       </div>
 
@@ -170,6 +191,11 @@ export default function App() {
         />
       )}
 
+      {/* mesmo lugar das janelas: com uma aberta, o roteiro espera */}
+      {prefs.steps && !loading && !(ui.vehicle || ui.station || ui.industry || ui.town || ui.railDepot || ui.depot) && (
+        <FirstSteps ui={ui} onStart={(k) => s()?.startStep(k)} onClose={() => setPrefs({ steps: false })} />
+      )}
+
       <Minimap getScene={s} ui={ui} scale={prefs.scale} />
 
       {ui.hover && (
@@ -215,6 +241,18 @@ export default function App() {
         <div ref={cursorRef} className={`cursor-tag tag-${ui.cursorTag.kind}`}>
           <div>{ui.cursorTag.text}</div>
           {ui.cursorTag.sub && <div className="cursor-sub">{ui.cursorTag.sub}</div>}
+          {ui.cursorTag.lines?.map((l) => (
+            <div key={l.label} className="cursor-line">
+              <span>{l.label}</span>
+              {l.items.map((c) => (
+                <span key={c.name}>
+                  <i className="cargo-dot" style={{ background: c.color }} />
+                  {c.name}
+                </span>
+              ))}
+              {!l.items.length && <span className="none">nada por perto</span>}
+            </div>
+          ))}
         </div>
       )}
 

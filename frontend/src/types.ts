@@ -53,6 +53,8 @@ export interface CarView {
 export interface CursorTagData {
   text: string;
   sub?: string;
+  /** listas curtas de cargas, com a cor de cada uma */
+  lines?: { label: string; items: { name: string; color: string }[] }[];
   kind: 'cost' | 'error' | 'info';
 }
 
@@ -66,6 +68,8 @@ export interface VehicleRowData {
   /** cor do estado: normal, atenção, problema ou parado pelo jogador */
   tone: 'ok' | 'warn' | 'bad' | 'idle';
   speedKmh: number;
+  /** dias até o destino atual (0 = chegando); null = parado ou sem previsão */
+  eta: number | null;
   cargoName: string;
   cargoColor: string;
   load: number;
@@ -236,6 +240,15 @@ export interface HoverTileData {
   coords: string;
 }
 
+/** Andamento dos primeiros passos (a primeira linha de ônibus do jogador). */
+export interface FirstSteps {
+  openedVehicle: boolean;
+  busStops: number;
+  garages: number;
+  buses: number;
+  earned: boolean;
+}
+
 export interface GameUIState {
   seed: number;
   day: number;
@@ -270,4 +283,5 @@ export interface GameUIState {
   cursorTag: CursorTagData | null;
   toasts: ToastItem[];
   dialog: DialogId | null;
+  steps: FirstSteps;
 }

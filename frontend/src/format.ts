@@ -7,6 +7,9 @@ export const fmtDate = (day: number) => date.format(new Date(1950, 0, 1 + day)).
 export const fmtInt = (v: number) => v.toLocaleString('pt-BR');
 export const fmtDays = (d?: number) => (d === undefined ? '—' : `${d.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} d`);
 
+/** Previsão de chegada: "13 dias", "1 dia" ou "chegando". */
+export const fmtEta = (days: number) => (days < 1 ? 'chegando' : `${days} ${days === 1 ? 'dia' : 'dias'}`);
+
 /** Cor da avaliação da prefeitura (−1000 a 1000). */
 export function ratingColor(r: number) {
   if (r < -200) return '#ff8a75';

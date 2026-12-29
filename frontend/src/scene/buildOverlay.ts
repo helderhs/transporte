@@ -47,6 +47,9 @@ export class BuildOverlay {
   private tilesGroup = new THREE.Group();
   private linesGroup = new THREE.Group();
   private cornersGroup = new THREE.Group();
+  private area: THREE.Mesh | null = null;
+  private areaKey = '';
+  private areaMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
   private matCache = new Map<string, THREE.MeshBasicMaterial>();
 
   constructor() {
@@ -146,7 +149,48 @@ export class BuildOverlay {
     }
   }
 
+  /** Mancha com contorno sobre um conjunto de tiles (a área atendida por uma estação); null apaga. */
+  setArea(w: World, tiles: readonly number[] | null, color = 0x7cc4ff) {
+    const key = tiles?.length ? `${color}|${tiles.length}|${tiles[0]}|${tiles[tiles.length - 1]}|${tiles.reduce((a, i) => (a * 31 + i) | 0, 7)}` : '';
+    if (key === this.areaKey) return;
+    this.areaKey = key;
+    if (this.area) {
+      this.group.remove(this.area);
+      this.area.geometry.dispose();
+      this.area = null;
+    }
+    if (!tiles?.length) return;
+    const N = w.size;
+    const has = new Set(tiles);
+    const pos: number[] = [];
+    const alpha: number[] = [];
+    const quad = (x0: number, z0: number, x1: number, z1: number, a: number, lift: number) => {
+      const at = (x: number, z: number) => pos.push(x, w.surfaceZ(Math.min(N - 0.001, x), Math.min(N - 0.001, z)) * ELEV + lift, z);
+      for (const [x, z] of [[x0, z0], [x0, z1], [x1, z1], [x0, z0], [x1, z1], [x1, z0]]) at(x, z);
+      for (let k = 0; k < 6; k++) alpha.push(a);
+    };
+    const T = 0.05;
+    for (const i of tiles) {
+      const x = i % N;
+      const y = (i / N) | 0;
+      quad(x, y, x + 1, y + 1, 0.15, 0.09);
+      if (!has.has(i - N)) quad(x, y - T, x + 1, y + T, 0.95, 0.1);
+      if (!has.has(i + N)) quad(x, y + 1 - T, x + 1, y + 1 + T, 0.95, 0.1);
+      if (x === 0 || !has.has(i - 1)) quad(x - T, y, x + T, y + 1, 0.95, 0.1);
+      if (x === N - 1 || !has.has(i + 1)) quad(x + 1 - T, y, x + 1 + T, y + 1, 0.95, 0.1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const c = new THREE.Color(color);
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(alpha.flatMap((a) => [c.r, c.g, c.b, a]), 4));
+    this.area = new THREE.Mesh(geo, this.areaMat);
+    this.area.renderOrder = 7;
+    this.group.add(this.area);
+  }
+
   dispose() {
+    this.area?.geometry.dispose();
+    this.areaMat.dispose();
     for (const m of this.matCache.values()) m.dispose();
     this.matCache.clear();
   }

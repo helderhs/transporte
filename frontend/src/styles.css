@@ -187,6 +187,22 @@ kbd {
 
 .cash { font-size: 1.125rem; font-weight: 700; color: var(--good); }
 .cash.neg { color: var(--bad); }
+/* ao lado da placa da companhia: embaixo cairia sobre a janela aberta */
+.cash-gain {
+  position: absolute;
+  z-index: 6;
+  top: 0.75rem;
+  left: calc(100% + 0.5rem);
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.3rem;
+  background: #1f4a30;
+  color: #b9f5c9;
+  font-size: 0.9375rem;
+  font-style: normal;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: gain 1.9s ease-out forwards;
+}
 .fps { color: var(--muted); font-size: 0.75rem; }
 
 .clock { left: 50%; transform: translateX(-50%); padding: 0 0.3rem 0 0.9rem; gap: 0.9rem; }
@@ -376,6 +392,7 @@ kbd {
 .veh-status.tone-bad { background: #59271f; }
 .veh-status.tone-warn { background: #4a3a14; }
 .veh-status b { margin-left: auto; white-space: nowrap; }
+.veh-status small { display: block; color: var(--muted); font-size: 0.875rem; font-weight: var(--regular); }
 
 .veh-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.9rem; margin: 0.8rem 0; }
 .veh-stats span { display: block; font-size: 0.875rem; color: var(--muted); }
@@ -561,6 +578,10 @@ kbd {
 .tag-error { color: #ffb3a4; background: #4a1c15; }
 .tag-info { color: var(--text); }
 .cursor-sub { color: var(--muted); font-size: 0.875rem; font-weight: var(--regular); }
+.cursor-line { display: flex; gap: 0.7rem; margin-top: 0.15rem; color: var(--text); font-size: 0.875rem; font-weight: 600; }
+.cursor-line > span { display: inline-flex; align-items: center; gap: 0.3rem; }
+.cursor-line > span:first-child { min-width: 3.4rem; }
+.cursor-line > span:first-child, .cursor-line .none { color: var(--muted); font-weight: var(--regular); }
 
 .toasts { position: absolute; top: 4.25rem; left: 50%; transform: translateX(-50%); z-index: 20; display: grid; gap: 0.35rem; width: 25rem; pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 0.7rem; padding: 0.55rem 0.8rem; animation: rise 0.18s ease-out; }
@@ -572,6 +593,31 @@ kbd {
 .toast.t-error > svg, .toast.t-error p { color: #ffd2c8; }
 .toast.t-success > svg { color: var(--good); }
 .toast.t-news > svg { color: var(--accent); }
+
+/* ------------------------------------------------------------ primeiros passos */
+
+.steps { position: absolute; top: 4.25rem; left: var(--gap); width: 19rem; }
+.steps header { display: flex; align-items: center; padding-right: 0.35rem; }
+.steps-head { flex: 1; display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.3rem 0 0.8rem; text-align: left; }
+.steps-head b { flex: 1; }
+.steps-head span { color: var(--muted); font-size: 0.875rem; }
+.steps-head svg { color: var(--muted); transition: transform 0.14s; }
+.steps-head svg.open { transform: rotate(180deg); }
+.steps-bar { display: block; height: 3px; background: var(--sunk); }
+.steps-bar em { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
+.steps ol { list-style: none; margin: 0; padding: 0.55rem 0.8rem 0.75rem; display: grid; gap: 0.5rem; }
+.steps li { display: flex; gap: 0.6rem; color: var(--muted); }
+.steps li b { font-weight: 600; }
+.steps li.now { color: var(--text); }
+.steps li.now b { font-weight: 700; }
+.steps li p { color: var(--muted); font-size: 0.875rem; margin-bottom: 0.4rem; }
+.steps-num { flex: none; display: grid; place-items: center; width: 1.35rem; height: 1.35rem; border-radius: 50%; background: var(--raised); font-size: 0.75rem; font-weight: 700; }
+.now .steps-num { background: var(--accent); color: var(--accent-ink); }
+.done .steps-num { background: #2e7a48; color: #fff; }
+.steps li .btn, .steps-end .btn { background: var(--accent); color: var(--accent-ink); }
+.steps li .btn:hover, .steps-end .btn:hover { background: #ffd26a; }
+.steps-end { padding: 0.65rem 0.8rem 0.8rem; }
+.steps-end p { color: var(--muted); font-size: 0.875rem; margin-bottom: 0.55rem; }
 
 /* ------------------------------------------------------------ letreiros no mapa */
 
@@ -604,6 +650,23 @@ kbd {
   font-weight: 700;
   text-align: center;
 }
+
+/* nome sobre o veículo da janela aberta */
+.veh-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.25rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.875rem;
+  font-weight: 700;
+  white-space: nowrap;
+  will-change: transform;
+}
+.veh-mark::after { content: ''; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); border: 0.35rem solid transparent; border-top-color: var(--accent); border-bottom: 0; }
 
 .money-popup { position: absolute; left: 0; top: 0; font-size: 1rem; font-weight: 700; text-shadow: 0 0 3px #0d1419, 0 1px 4px #0d1419; will-change: transform, opacity; }
 
@@ -652,6 +715,7 @@ kbd {
 
 /* só transform: continua andando mesmo com a thread principal ocupada gerando o mapa */
 @keyframes arrive { to { transform: translateX(-100%); } }
+@keyframes gain { 0% { opacity: 0; transform: translateX(-0.5rem); } 12%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-0.4rem); } }
 @keyframes rise { from { opacity: 0; transform: translateY(0.4rem); } }
 
 /* ------------------------------------------------------------ telas menores */
