@@ -153,6 +153,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   const sampleWaterBlend = (fx: number, fy: number): number => {
     let sum = 0;
     let wgt = 0;
+    let dry = true;
     const bx = Math.floor(fx);
     const by = Math.floor(fy);
     for (let dy = -1; dy <= 1; dy++) {
@@ -162,32 +163,41 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         const k = Math.max(0, 1 - Math.hypot(fx - (tx + 0.5), fy - (ty + 0.5)) / 1.48);
         if (k <= 0) continue;
         const kw = k * k;
-        const isW = w.inside(tx, ty) ? (w.isWater(tx, ty) ? 1 : 0) : 0;
+        const isW = w.isWater(tx, ty) ? 1 : 0;
+        if (isW && Math.abs(fx - tx - 0.5) <= 0.5 && Math.abs(fy - ty - 0.5) <= 0.5) dry = false;
         sum += isW * kw;
         wgt += kw;
       }
     }
-    return wgt > 0 ? sum / wgt : 0;
+    // longe da beira do tile a terra não afunda: um aterro de 1 tile entre duas águas continua sendo terra
+    return dry ? Math.min(sum / wgt, 0.08) : sum / wgt;
   };
 
-  // nada cria nem seca água durante a partida, então esta conta é feita uma vez só (e só perto de água)
-  const waterNear = new Uint8Array(N * N);
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      if (!w.isWater(x, y)) continue;
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (w.inside(x + dx, y + dy)) waterNear[w.idx(x + dx, y + dy)] = 1;
+  /** Quanto de água há em volta de cada vértice desta área (0 = terra firme, 1 = água aberta). */
+  const measureShore = ({ x0, y0, x1, y1 }: TileBounds) => {
+    // só faz a conta perto de água
+    const cols = x1 - x0 + 1;
+    const near = new Uint8Array(cols * (y1 - y0 + 1));
+    for (let y = y0 - 2; y <= y1 + 2; y++) {
+      for (let x = x0 - 2; x <= x1 + 2; x++) {
+        if (!w.isWater(x, y)) continue;
+        for (let ny = Math.max(y0, y - 2); ny <= Math.min(y1, y + 2); ny++) for (let nx = Math.max(x0, x - 2); nx <= Math.min(x1, x + 2); nx++) near[(ny - y0) * cols + nx - x0] = 1;
+      }
     }
-  }
-  for (let vz = 0; vz <= V; vz++) {
-    for (let vx = 0; vx <= V; vx++) {
-      if (!waterNear[w.idx(Math.min(N - 1, vx >> 1), Math.min(N - 1, vz >> 1))]) continue;
-      const vi = vz * vStride + vx;
-      const wf = sampleWaterBlend(vx / sub, vz / sub);
-      waterFrac[vi] = wf;
-      shoreTexData[vi] = Math.round(Math.min(1, Math.max(0, wf)) * 255);
+    let changed = false;
+    for (let vz = y0 * sub; vz <= (y1 + 1) * sub; vz++) {
+      for (let vx = x0 * sub; vx <= (x1 + 1) * sub; vx++) {
+        const wf = near[(Math.min(y1, vz >> 1) - y0) * cols + Math.min(x1, vx >> 1) - x0] ? sampleWaterBlend(vx / sub, vz / sub) : 0;
+        const vi = vz * vStride + vx;
+        if (Math.abs(waterFrac[vi] - wf) < 1e-6) continue;
+        waterFrac[vi] = wf;
+        shoreTexData[vi] = Math.round(wf * 255);
+        changed = true;
+      }
     }
-  }
-  shoreTex.needsUpdate = true;
+    if (changed) shoreTex.needsUpdate = true;
+  };
+  measureShore({ x0: 0, y0: 0, x1: N - 1, y1: N - 1 });
 
   const mat = markShared(
     new THREE.MeshStandardMaterial({
@@ -452,6 +462,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     const y0 = Math.max(0, b.y0 - 2);
     const x1 = Math.min(N - 1, b.x1 + 2);
     const y1 = Math.min(N - 1, b.y1 + 2);
+    measureShore({ x0, y0, x1, y1 });
 
     const cx0 = Math.floor(x0 / CHUNK_SIZE);
     const cy0 = Math.floor(y0 / CHUNK_SIZE);

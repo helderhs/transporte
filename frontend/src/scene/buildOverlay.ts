@@ -65,6 +65,8 @@ export class BuildOverlay {
   private matCache = new Map<string, THREE.MeshBasicMaterial>();
 
   constructor() {
+    // cada grupo tem a própria ordem (a do pai não vale para os de dentro): depois da água, senão ela cobre as marcas
+    for (const g of [this.tilesGroup, this.linesGroup, this.cornersGroup]) g.renderOrder = 8;
     this.group.renderOrder = 8;
     this.group.add(this.tilesGroup, this.linesGroup, this.cornersGroup, this.ghosts.group);
   }

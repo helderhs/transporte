@@ -220,7 +220,9 @@ export function addDepotApron(b: StripBuilder, x: number, y: number, e: number) 
 /** Pista com calçada estreita para o tabuleiro das pontes, ao longo de X, com a laje em y = 0. */
 export function makeBridgeRoad(len: number, mat: THREE.Material): THREE.Mesh {
   const b = new StripBuilder(() => 0);
-  const path: PathPoint[] = [-1, 1].map((k) => ({ x: (k * len) / 2, z: 0, nx: 0, nz: 1, s: k < 0 ? 0 : Math.max(1, Math.round(len)) }));
+  // faixa tracejada inteira por tile; um remendo curto pega só o começo da textura, sem tracejado
+  const end = len < 0.5 ? len : Math.max(1, Math.round(len));
+  const path: PathPoint[] = [-1, 1].map((k) => ({ x: (k * len) / 2, z: 0, nx: 0, nz: 1, s: k < 0 ? 0 : end }));
   const out = 0.31;
   b.band(path, { from: [-H, ROAD_TOP, laneU(true, -H)], to: [H, ROAD_TOP, laneU(true, H)] });
   const u = (t: number) => mix(ROAD_COLS.walk, t);

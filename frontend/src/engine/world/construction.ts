@@ -44,7 +44,6 @@ export const COST = {
 export const STATION_SPREAD = 12;
 
 export const MAX_TUNNEL = 40;
-export const MAX_BRIDGE_SPAN = 16;
 
 export interface Check {
   ok: boolean;
@@ -59,14 +58,14 @@ export const ROAD_ALONG_X = (1 << SE) | (1 << NW);
 
 const fail = (reason: string): Check => ({ ok: false, cost: 0, reason });
 
-function clearCost(w: World, i: number) {
+export function clearCost(w: World, i: number) {
   let c = 0;
   if (w.obj[i] === Obj.Trees) c += (w.objData[i] & 7) * COST.clearTree;
   if (w.terrain[i] === Terrain.Field) c += COST.clearField;
   return c;
 }
 
-function clearTile(w: World, x: number, y: number) {
+export function clearTile(w: World, x: number, y: number) {
   const i = w.idx(x, y);
   if (w.obj[i] === Obj.Trees) {
     w.obj[i] = Obj.None;
@@ -131,6 +130,14 @@ function ensureFoundation(w: World, x: number, y: number) {
   if (!w.isFlat(x, y)) w.foundation[w.idx(x, y)] = 1;
 }
 
+const BRIDGE_LOW = 'A ponte passa baixo demais aqui';
+
+/** A ponte que passa por cima encosta neste barranco (só acontece colado à cabeceira)? */
+function bridgeRests(w: World, x: number, y: number) {
+  const b = w.bridges[w.bridgeAt[w.idx(x, y)]];
+  return !!b && Math.max(...w.tileCorners(x, y)) > b.base;
+}
+
 /** Bordas usadas por todas as peças de trilho do tile + a nova. */
 function trackEdges(bits: number, piece: number) {
   const out = new Set<number>(PIECE_EDGES[piece]);
@@ -159,6 +166,7 @@ export function checkTrack(w: World, x: number, y: number, piece: number): Check
   const blocked = blockedByObject(o);
   if (blocked) return fail(blocked);
   if (w.track[i] & bit(piece)) return { ok: true, cost: 0, noop: true };
+  if (bridgeRests(w, x, y)) return fail(BRIDGE_LOW);
   let fcost = 0;
   if (!edgesLevel(w, x, y, PIECE_EDGES[piece])) {
     // fundação: nivela o tile no alto, se todas as bordas usadas já estiverem lá
@@ -386,6 +394,7 @@ export function checkRoad(w: World, x: number, y: number, add: number): Check {
   if (res === cur) return { ok: true, cost: 0, noop: true };
   const blocked = blockedByObject(w.obj[i]);
   if (blocked) return fail(blocked);
+  if (bridgeRests(w, x, y)) return fail(BRIDGE_LOW);
   let fcost = 0;
   for (let e = 0; e < 4; e++) {
     if (add & (1 << e) && w.edgeLevel(x, y, e) < 0) {
@@ -693,71 +702,98 @@ export function buildTunnel(w: World, p: StructurePlan): number {
   return id;
 }
 
-/** Alturas possíveis para o tabuleiro (deck) aceitas por uma cabeceira nesta direção (estilo OpenTTD). */
+/**
+ * Níveis em que o tabuleiro pode ficar para esta margem, como no OpenTTD: reto, na altura da borda por onde se entra, ou um
+ * acima, com a cabeceira em rampa. A margem que desce para o vão é nivelada por uma fundação. Vazio = não serve.
+ */
 function bridgeHeadDecks(w: World, x: number, y: number, inward: number): number[] {
-  const b = w.tileBase(x, y);
-  if (w.isFlat(x, y)) return b > 0 ? [b, b + 1] : [b + 1];
-  const frontLvl = w.edgeLevel(x, y, inward);
-  const backLvl = w.edgeLevel(x, y, opposite(inward));
-  // encosta subindo para o vão (rampa natural) ou borda alta nivelada: sai reto no nível alto!
-  if (frontLvl === b + 1 && (backLvl === b || backLvl === b + 1)) return [b + 1];
-  return [];
+  const entry = w.edgeLevel(x, y, opposite(inward));
+  return entry < 0 || Math.max(...w.tileCorners(x, y)) > entry ? [] : [entry, entry + 1];
 }
 
+/** Por que uma ponte não pode começar aqui, em direção nenhuma (null = pode). */
+export function bridgeHeadIssue(w: World, x: number, y: number, kind: 'rail' | 'road'): string | null {
+  if (!w.inside(x, y)) return 'Fora do mapa';
+  let why: string | null = null;
+  for (let dir = 0; dir < 4; dir++) {
+    const issue = bridgeHeadDecks(w, x, y, dir).length ? canHostEnd(w, x, y, dir, kind) : BRIDGE_BANK;
+    if (!issue) return null;
+    if (issue !== BRIDGE_BANK) why = issue;
+  }
+  return why ?? BRIDGE_BANK;
+}
+
+const BRIDGE_BANK = 'A margem precisa ser plana ou descer para o vão';
+
+function planBridgeAt(w: World, x0: number, y0: number, x1: number, y1: number, dir: number, kind: 'rail' | 'road'): StructurePlan {
+  const len = Math.abs(x1 - x0) + Math.abs(y1 - y0);
+  const base = { cost: 0, x0, y0, x1, y1, dir, h: 0, span: Math.max(0, len - 1) };
+  const bad = (reason: string): StructurePlan => ({ ...base, ok: false, reason });
+  if (len < 2) return bad('Arraste até a outra margem');
+  if (!w.inside(x0, y0) || !w.inside(x1, y1)) return bad('Fora do mapa');
+
+  const heads = [[x0, y0, dir], [x1, y1, opposite(dir)]];
+  let cost = 2 * COST.bridgeHead * (kind === 'road' ? 0.8 : 1);
+  for (const [x, y] of heads) {
+    const err = canHostEnd(w, x, y, dir, kind);
+    if (err) return bad(`Na margem: ${err.charAt(0).toLowerCase()}${err.slice(1)}`);
+    cost += clearCost(w, w.idx(x, y)) + (w.isFlat(x, y) ? 0 : COST.foundation);
+  }
+  const [decks0, decks1] = heads.map(([x, y, inward]) => bridgeHeadDecks(w, x, y, inward));
+  if (!decks0.length || !decks1.length) return bad(BRIDGE_BANK);
+  const common = decks0.filter((d) => decks1.includes(d));
+  if (!common.length) return bad(`Uma margem está ${Math.abs(decks0[0] - decks1[0])} níveis acima da outra: a ponte vence só 1`);
+
+  // o tabuleiro mais baixo que o terreno do vão permite
+  let lowest = 0;
+  for (let k = 1; k < len; k++) {
+    const x = x0 + EDGE_DX[dir] * k;
+    const y = y0 + EDGE_DY[dir] * k;
+    const i = w.idx(x, y);
+    if (w.bridgeAt[i] >= 0) return bad('Outra ponte no caminho');
+    const o = w.obj[i];
+    if (o !== Obj.None && o !== Obj.Trees) return bad(`Sob a ponte: ${blockedByObject(o) ?? 'local ocupado'}`);
+    cost += COST.bridgeSpan + (o === Obj.Trees ? (w.objData[i] & 7) * COST.clearTree : 0);
+    const c = w.tileCorners(x, y);
+    const top = Math.max(...c);
+    // colado à cabeceira, o barranco pode começar na altura do tabuleiro, se já descer ali e não houver nada para passar por baixo
+    const away = k === 1 ? dir : k === len - 1 ? opposite(dir) : -1;
+    const falls = away >= 0 && len > 2 && Math.max(c[away], c[(away + 1) & 3]) < top && !w.track[i] && !w.road[i];
+    lowest = Math.max(lowest, falls ? top : top + 1);
+  }
+  const deck = common.find((d) => d >= lowest);
+  if (deck === undefined) return bad('O terreno no meio é alto demais (use um túnel)');
+  return { ...base, ok: true, cost, h: deck - 1 };
+}
+
+/** até quantos tiles a ferramenta anda com cada ponta, na linha da ponte, para achar uma margem que sirva */
+const BRIDGE_SNAP = 2;
+
 /**
- * Ponte (estilo OpenTTD): aceita cabeceiras planas ou encostas subindo para o vão.
- * Permite sair nivelado de um nível mais alto e descer do outro lado (ou ligar dois morros
- * sem rampa desnecessária). O tabuleiro lógico fica em `h + 1` (base = `h`).
+ * Ponte em linha reta, de qualquer tamanho. As margens podem ter um nível de diferença: a mais baixa ganha a rampa e a outra
+ * sai reta. Se as pontas pedidas não servirem, usa as mais próximas delas que sirvam. O tabuleiro fica no nível `h + 1`.
  */
 export function planBridge(w: World, sx: number, sy: number, ex: number, ey: number, kind: 'rail' | 'road' = 'rail'): StructurePlan {
   const alongX = Math.abs(ex - sx) >= Math.abs(ey - sy);
   const dir = alongX ? (ex >= sx ? SE : NW) : ey >= sy ? SW : NE;
   const len = alongX ? Math.abs(ex - sx) : Math.abs(ey - sy);
-  const x1 = alongX ? ex : sx;
-  const y1 = alongX ? sy : ey;
-  const base = { cost: 0, x0: sx, y0: sy, x1, y1, dir, h: 0, span: Math.max(0, len - 1) };
-  const bad = (reason: string): StructurePlan => ({ ...base, ok: false, reason });
-  if (len < 2) return bad('Arraste até a outra cabeceira (a ponte precisa vencer pelo menos 1 tile)');
-  if (len - 1 > MAX_BRIDGE_SPAN) return bad(`Ponte longa demais (máx. ${MAX_BRIDGE_SPAN} tiles de vão)`);
-  if (!w.inside(sx, sy) || !w.inside(x1, y1)) return bad('Fora do mapa');
-
-  const decks0 = bridgeHeadDecks(w, sx, sy, dir);
-  const decks1 = bridgeHeadDecks(w, x1, y1, opposite(dir));
-  if (!decks0.length || !decks1.length) {
-    return bad('As cabeceiras precisam ser planas ou rampa subindo para a ponte');
+  const [dx, dy] = [EDGE_DX[dir], EDGE_DY[dir]];
+  const at = (a: number, b: number) => planBridgeAt(w, sx + dx * a, sy + dy * a, sx + dx * b, sy + dy * b, dir, kind);
+  const asked = at(0, len);
+  if (asked.ok || len < 2) return asked;
+  let best: StructurePlan | null = null;
+  let moved = Infinity;
+  for (let a = -BRIDGE_SNAP; a <= BRIDGE_SNAP; a++) {
+    for (let b = -BRIDGE_SNAP; b <= BRIDGE_SNAP; b++) {
+      const by = Math.abs(a) + Math.abs(b);
+      if (by >= moved || len + b - a < 2) continue;
+      const p = at(a, len + b);
+      if (!p.ok) continue;
+      best = p;
+      moved = by;
+    }
   }
-  const commonDecks = decks0.filter((d) => decks1.includes(d)).sort((a, b) => a - b);
-  if (!commonDecks.length) {
-    return bad('Diferença de altura grande demais entre as cabeceiras (máx. 1 nível)');
-  }
-
-  for (const [x, y] of [
-    [sx, sy],
-    [x1, y1],
-  ]) {
-    const err = canHostEnd(w, x, y, dir, kind);
-    if (err) return bad(`Cabeceira: ${err}`);
-  }
-
-  let maxUnder = -1;
-  let cost = 2 * COST.bridgeHead * (kind === 'road' ? 0.8 : 1) + clearCost(w, w.idx(sx, sy)) + clearCost(w, w.idx(x1, y1));
-  for (let k = 1; k < len; k++) {
-    const tx = sx + EDGE_DX[dir] * k;
-    const ty = sy + EDGE_DY[dir] * k;
-    const ti = w.idx(tx, ty);
-    const c = w.tileCorners(tx, ty);
-    const hi = Math.max(c[0], c[1], c[2], c[3]);
-    if (hi > maxUnder) maxUnder = hi;
-    if (w.bridgeAt[ti] >= 0) return bad('Outra ponte no caminho');
-    const o = w.obj[ti];
-    if (o !== Obj.None && o !== Obj.Trees) return bad(`Sob a ponte: ${blockedByObject(o) ?? 'local ocupado'}`);
-    cost += COST.bridgeSpan + (o === Obj.Trees ? (w.objData[ti] & 7) * COST.clearTree : 0);
-  }
-
-  // escolhe o menor tabuleiro compatível que passa acima do terreno sob o vão
-  const deck = commonDecks.find((d) => maxUnder < d);
-  if (deck === undefined) return bad('O terreno sob a ponte é alto demais (use um túnel)');
-  return { ...base, ok: true, cost, h: deck - 1 };
+  return best ?? asked;
 }
 
 export function buildBridge(w: World, p: StructurePlan, kind: 'rail' | 'road' = 'rail'): number {
@@ -769,6 +805,7 @@ export function buildBridge(w: World, p: StructurePlan, kind: 'rail' | 'road' = 
   ]) {
     const i = w.idx(x, y);
     clearTile(w, x, y);
+    ensureFoundation(w, x, y);
     w.obj[i] = Obj.BridgeHead;
     w.objData[i] = id;
     if (kind === 'road') {
@@ -824,6 +861,7 @@ function removeStructure(w: World, kind: 'tunnel' | 'bridge', id: number) {
         w.road[i] = 0;
         w.roadOwner[i] = 0;
       }
+      if (kind === 'bridge') w.foundation[i] = 0;
     } else if (kind === 'tunnel') w.tunnelAt[i] = -1;
     else w.bridgeAt[i] = -1;
     w.touch(t.x, t.y);

@@ -10,14 +10,17 @@ export interface Scenery {
   night: number;
   /** distância da câmera ao chão: de longe só resta o vento */
   dist: number;
-  /** trem em movimento mais perto: força (0..1), velocidade (tiles/s) e lado (−1..1) */
-  train: { kind: 'steam' | 'diesel'; near: number; speed: number; pan: number } | null;
+  /**
+   * o trem que se ouve: força (0..1), velocidade (tiles/s), esforço da locomotiva (0..1), lado (−1..1), se o jogador viaja nele
+   * e se está dentro de um túnel
+   */
+  train: { kind: 'steam' | 'diesel'; near: number; speed: number; work: number; pan: number; aboard: boolean; tunnel: boolean } | null;
   /** passagem de nível fechada por perto (0..1) */
   crossing: number;
 }
 
 /** Quanto cada coisa soa em relação ao resto. */
-const MIX = { wind: 0.1, birds: 0.042, crickets: 0.022, chuff: 0.34, clack: 0.15, diesel: 0.06, bell: 0.05, whistle: 0.15 };
+const MIX = { wind: 0.1, birds: 0.042, crickets: 0.022, chuff: 1.05, clack: 0.2, diesel: 0.32, roll: 0.13, hiss: 0.012, bell: 0.05, whistle: 0.15 };
 
 /** Toques da buzina: começo e duração de cada um, em segundos. */
 const CALLS = {
@@ -36,12 +39,40 @@ const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 /** Todos os sons ligados a uma saída; separado do jogo para poder ser medido num contexto offline. */
 export class Synth {
   private noise: AudioBuffer;
+  private beats: AudioBuffer;
 
   constructor(readonly ctx: BaseAudioContext, readonly out: AudioNode) {
     const n = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, n, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    this.beats = this.motorBeats();
+  }
+
+  /**
+   * Volta do motor diesel em marcha lenta: explosões uma atrás da outra, cada uma um pouco diferente (iguais, soariam como um
+   * zumbido elétrico). Emenda no próprio começo; tocar mais depressa é acelerar.
+   */
+  private motorBeats() {
+    const { sampleRate: sr } = this.ctx;
+    const count = 14;
+    const step = Math.round(sr * 0.1);
+    const b = this.ctx.createBuffer(1, count * step, sr);
+    const d = b.getChannelData(0);
+    for (let k = 0; k < count; k++) {
+      const force = (k % 2 ? 0.72 : 1) * rnd(0.82, 1);
+      const pitch = rnd(0.95, 1.05);
+      const at = k * step + Math.round(sr * rnd(0, 0.006));
+      let soft = 0;
+      for (let i = 0; i < sr * 0.15; i++) {
+        const t = i / sr;
+        soft += 0.09 * (Math.random() * 2 - 1 - soft);
+        const boom = Math.sin(2 * Math.PI * pitch * (74 * t - 60 * t * t)) * Math.exp(-t / 0.05);
+        const knock = Math.sin(2 * Math.PI * pitch * 172 * t) * Math.exp(-t / 0.026) * 0.5;
+        d[(at + i) % d.length] += force * Math.min(1, t / 0.004, (0.15 - t) / 0.03) * (boom + knock + soft * 1.6 * Math.exp(-t / 0.04)) * 0.42;
+      }
+    }
+    return b;
   }
 
   private to(pan: number) {
@@ -99,24 +130,26 @@ export class Synth {
     return { low, gain: g.gain };
   }
 
-  /** Motor diesel: dois tons graves, abafados. */
-  diesel() {
-    const low = this.ctx.createBiquadFilter();
-    low.type = 'lowpass';
-    low.frequency.value = 260;
+  /** Um som que não para: `buffer` em volta, filtrado, com volume e lado que mudam aos poucos. */
+  private hum(buffer: AudioBuffer, filter: BiquadFilterType, freq: number, q = 0.7) {
+    const s = this.ctx.createBufferSource();
+    s.buffer = buffer;
+    s.loop = true;
+    const b = this.ctx.createBiquadFilter();
+    b.type = filter;
+    b.Q.value = q;
+    b.frequency.value = freq;
     const g = this.ctx.createGain();
     g.gain.value = 0;
     const pan = this.ctx.createStereoPanner();
-    low.connect(g).connect(pan).connect(this.out);
-    const osc = [1, 2.02].map((k) => {
-      const o = this.ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.value = 46 * k;
-      o.connect(low);
-      o.start();
-      return { o, k };
-    });
-    return { gain: g.gain, pan: pan.pan, pitch: (f: number, at: number) => osc.forEach(({ o, k }) => o.frequency.setTargetAtTime(f * k, at, 0.25)) };
+    s.connect(b).connect(g).connect(pan).connect(this.out);
+    s.start();
+    return { rate: s.playbackRate, freq: b.frequency, gain: g.gain, pan: pan.pan };
+  }
+
+  /** O que soa sem parar num trem: o motor diesel, o ronco das rodas no trilho e o chiado da caldeira. */
+  train() {
+    return { motor: this.hum(this.beats, 'lowpass', 500), roll: this.hum(this.noise, 'lowpass', 160), hiss: this.hum(this.noise, 'highpass', 2600) };
   }
 
   fx(kind: Fx, at: number, gain = 1) {
@@ -176,14 +209,19 @@ export class Synth {
     for (let k = 0; k < 3; k++) this.tone(at + k * 0.045, 4300, 4300, 0.022, gain, 'sine', pan, 0.006);
   }
 
-  /** Um golpe de vapor da chaminé. */
-  chuff(at: number, gain: number, pan: number, strong: boolean) {
-    this.puff(at, 'bandpass', strong ? 820 : 980, 380, 0.13, gain * (strong ? 1 : 0.7), 0.7, pan, 0.012);
+  /** Um golpe de vapor da chaminé: o sopro grave e, por cima, o vapor saindo. `len` = duração, para sobrar silêncio até o próximo. */
+  chuff(at: number, gain: number, pan: number, strong: boolean, len = 0.13) {
+    const g = gain * (strong ? 1 : 0.68);
+    this.puff(at, 'lowpass', strong ? 420 : 480, 150, len, g, 1.1, pan, 0.014);
+    this.puff(at, 'bandpass', strong ? 980 : 1120, 520, len * 0.7, g * 0.5, 0.8, pan, 0.01);
   }
 
-  /** As rodas passando na emenda do trilho: "ta-tac". */
-  clack(at: number, gain: number, pan: number) {
-    for (const d of [0, 0.075]) this.puff(at + d, 'bandpass', 1500, 900, 0.028, gain, 2.5, pan, 0.002);
+  /** As duas rodas de um truque passando na emenda do trilho: "ta-tac". `gap` = tempo entre elas. */
+  clack(at: number, gain: number, pan: number, gap = 0.09) {
+    for (const [d, k] of [[0, 0.8], [gap, 1]]) {
+      this.puff(at + d, 'bandpass', 1050, 700, 0.03, gain * k, 1.8, pan, 0.002);
+      this.tone(at + d, 150, 95, 0.05, gain * k * 0.5, 'sine', pan, 0.003);
+    }
   }
 
   bell(at: number, gain: number) {
@@ -226,13 +264,16 @@ export class GameAudio {
   private master: GainNode | null = null;
   private synth: Synth | null = null;
   private windy: ReturnType<Synth['wind']> | null = null;
-  private motor: ReturnType<Synth['diesel']> | null = null;
+  private train: ReturnType<Synth['train']> | null = null;
   private volume = 0;
   /** último clique ou tecla que tentou ligar o som */
   private wokeAt = -Infinity;
   /** próximos instantes (no relógio do áudio) de cada som repetido; em `whistle`, o do último toque */
   private next = { bird: 0, cricket: 0, chuff: 0, clack: 0, bell: 0, whistle: -Infinity, coin: 0 };
   private beat = 0;
+  /** esforço da locomotiva, amaciado: em curva e rampa ela puxa e solta a toda hora */
+  private pull = 0;
+  private heardAt = 0;
 
   constructor() {
     for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, this.unlock);
@@ -269,7 +310,7 @@ export class GameAudio {
     this.master.connect(limit);
     this.synth = new Synth(this.ctx, this.master);
     this.windy = this.synth.wind();
-    this.motor = this.synth.diesel();
+    this.train = this.synth.train();
   };
 
   /** Aba escondida ou som desligado: nada fica calculando. */
@@ -329,23 +370,39 @@ export class GameAudio {
       n.cricket = now + rnd(0.35, 0.8);
     }
 
-    const t = v.train;
-    const running = t && t.near > 0.02 && t.speed > 0.05;
-    this.motor!.gain.setTargetAtTime(running && t.kind === 'diesel' ? MIX.diesel * t.near : 0, now, 0.2);
-    if (running) {
-      if (t.kind === 'diesel') {
-        this.motor!.pitch(40 + t.speed * 12, now);
-        this.motor!.pan.setTargetAtTime(t.pan * 0.7, now, 0.1);
-      } else if (n.chuff < now + 0.03) {
-        // quatro golpes por volta, o primeiro mais forte
-        const at = Math.max(now, n.chuff);
-        s.chuff(at, MIX.chuff * t.near, t.pan, this.beat++ % 4 === 0);
-        n.chuff = at + 1 / (1.6 + t.speed * 2.6);
+    const t = v.train && v.train.near > 0.02 ? v.train : null;
+    const { motor, roll, hiss } = this.train!;
+    const near = t?.near ?? 0;
+    const pan = t ? t.pan * 0.7 : 0;
+    const pace = t ? Math.min(1, t.speed / 2.6) : 0;
+    const moving = !!t && t.speed > 0.05;
+    for (const h of [motor, roll, hiss]) h.pan.setTargetAtTime(pan, now, 0.1);
+    // parado ele continua ligado, em marcha lenta; o motor leva um tempo para subir e descer de giro
+    this.pull += ((t?.work ?? 0) - this.pull) * (1 - Math.exp((this.heardAt - now) / 0.5));
+    this.heardAt = now;
+    const work = this.pull;
+    const diesel = t?.kind === 'diesel';
+    motor.gain.setTargetAtTime(diesel ? MIX.diesel * near * (0.5 + work * 0.35 + pace * 0.15) : 0, now, 0.35);
+    if (diesel) {
+      motor.rate.setTargetAtTime(0.85 + work * 0.6 + pace * 0.35, now, 0.8);
+      motor.freq.setTargetAtTime(420 + work * 520 + pace * 200, now, 0.6);
+    }
+    hiss.gain.setTargetAtTime(t?.kind === 'steam' ? MIX.hiss * near * (moving ? 0.5 : 1) : 0, now, 0.4);
+    // o ronco das rodas é o que mais se ouve a bordo, e o túnel o devolve
+    roll.gain.setTargetAtTime(MIX.roll * near * pace * (t?.aboard ? (t.tunnel ? 1.7 : 1) : 0.45), now, 0.3);
+    roll.freq.setTargetAtTime(130 + pace * 260 + (t?.tunnel ? 120 : 0), now, 0.4);
+    if (moving) {
+      if (t.kind === 'steam' && n.chuff < soon) {
+        // quatro golpes por volta, o primeiro mais forte; puxando, eles batem firme, e no embalo mal se ouvem
+        const at = Math.max(now + 0.01, n.chuff);
+        const gap = 1 / (1.1 + t.speed * 1.9);
+        s.chuff(at, MIX.chuff * near * (0.3 + 0.7 * work), t.pan, this.beat++ % 4 === 0, Math.min(0.15, gap * 0.5));
+        n.chuff = at + gap;
       }
-      if (n.clack < now + 0.03) {
-        const at = Math.max(now, n.clack);
-        s.clack(at, MIX.clack * t.near, t.pan);
-        n.clack = at + 1 / (0.5 + t.speed * 0.9);
+      if (n.clack < soon) {
+        const at = Math.max(now + 0.01, n.clack);
+        s.clack(at, MIX.clack * near, t.pan, Math.max(0.055, Math.min(0.16, 0.15 / t.speed)));
+        n.clack = at + 1 / (0.2 + t.speed * 0.9);
       }
     }
     if (v.crossing > 0.02 && n.bell < now) {

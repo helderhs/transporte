@@ -69,7 +69,7 @@ let steps = new Uint32Array(0);
 let search = 0;
 
 /**
- * Busca em largura pela malha de ruas (atravessa pontes rodoviárias): a primeira borda a tomar a partir de (sx, sy) para chegar
+ * Busca do caminho mais curto pela malha de ruas (atravessa pontes rodoviárias): a primeira borda a tomar a partir de (sx, sy) para chegar
  * a um tile onde `isTarget` é verdadeiro, e a distância até ele. Evita voltar por `from`, a não ser que seja o único jeito
  * (retorno). `depot` = índice do tile da garagem que pode ser usado como destino. null se não houver caminho.
  */
@@ -91,23 +91,30 @@ export function roadSearch(w: World, sx: number, sy: number, from: number, isTar
   for (const allowBack of [false, true]) {
     search++;
     visited[s] = search;
-    const q: number[] = [];
+    // uma fila por distância: a ponte é um passo só da busca, mas pode ter dezenas de tiles
+    const rings: (number[] | undefined)[] = [];
     const reach = (n: number, x: number, y: number, edge: number, before: number) => {
-      if (n < 0 || visited[n] === search) return;
+      if (n < 0) return;
+      const dist = before + Math.abs((n % N) - x) + Math.abs(((n / N) | 0) - y);
+      if (visited[n] === search && steps[n] <= dist) return;
       visited[n] = search;
       firstEdge[n] = edge;
-      // uma ponte é um passo só da busca, mas tem vários tiles
-      steps[n] = before + Math.abs((n % N) - x) + Math.abs(((n / N) | 0) - y);
-      q.push(n);
+      steps[n] = dist;
+      (rings[dist] ??= []).push(n);
     };
+    steps[s] = 0;
     for (let e = 0; e < 4; e++) if ((e !== from) !== allowBack) reach(step(sx, sy, e), sx, sy, e, 0);
-    for (let k = 0; k < q.length; k++) {
-      const i = q[k];
-      if (isTarget(i)) return { edge: firstEdge[i], dist: steps[i] };
-      if (i === depot) continue;
-      const x = i % N;
-      const y = (i / N) | 0;
-      for (let e = 0; e < 4; e++) reach(step(x, y, e), x, y, firstEdge[i], steps[i]);
+    for (let d = 0; d < rings.length; d++) {
+      for (const i of rings[d] ?? []) {
+        // já se chegou aqui por um caminho mais curto
+        if (steps[i] !== d) continue;
+        if (isTarget(i)) return { edge: firstEdge[i], dist: d };
+        if (i === depot) continue;
+        const x = i % N;
+        const y = (i / N) | 0;
+        for (let e = 0; e < 4; e++) reach(step(x, y, e), x, y, firstEdge[i], d);
+      }
+      rings[d] = undefined;
     }
   }
   return null;

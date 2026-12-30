@@ -61,7 +61,7 @@ export interface Tunnel {
   removed?: boolean;
 }
 
-/** Ponte: cabeceiras planas no nível `base`; o tabuleiro fica em base + 1. */
+/** Ponte: o tabuleiro fica no nível base + 1; cada cabeceira sai reta nele ou sobe até ele do nível `base`. */
 export interface Bridge {
   id: number;
   /** ferroviária (padrão) ou rodoviária */

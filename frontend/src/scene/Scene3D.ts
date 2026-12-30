@@ -54,6 +54,7 @@ import {
   cycleSignal,
   demolish,
   depotDirFor,
+  bridgeHeadIssue,
   planBridge,
   planTunnel,
   tunnelsNear,
@@ -69,7 +70,7 @@ import {
 import { COMPANY_COLORS } from '@engine/world/company';
 import { generateWorld } from '@engine/world/generate';
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
-import { applyTerra, planLevel, planRaise, type TerraPlan } from '@engine/world/terraform';
+import { applyTerra, planLevel, planLower, planRaise, type TerraPlan } from '@engine/world/terraform';
 import {
   AD_CAMPAIGN_COST,
   adjustRating,
@@ -122,6 +123,7 @@ import { setLiveries, setLiveryNight } from './livery';
 import { mapWays, paintMinimap, type MapData, type MapSpot, type MapWays } from './minimap';
 import { FarScenery } from './instances';
 import {
+  bridgeDeckMoved,
   bridgeDeckVisualY,
   bridgeVisualY,
   buildNetwork,
@@ -236,6 +238,8 @@ export class Scene3D {
   private world!: World;
   private unsubWorld: (() => void) | null = null;
   private dirtyBounds: TileBounds | null = null;
+  /** pontes com obra embaixo desde a última reconstrução */
+  private bridgesTouched = new Set<number>();
   private eco!: Economy;
   private rng = new Rng((Date.now() & 0xffffff) ^ 0x5bd1e995);
   private terrain!: TerrainResult;
@@ -625,6 +629,8 @@ export class Scene3D {
   }
 
   private markDirtyTile(x: number, y: number) {
+    const bridge = this.world.bridgeAt[this.world.idx(x, y)];
+    if (bridge >= 0) this.bridgesTouched.add(bridge);
     if (!this.dirtyBounds) {
       this.dirtyBounds = { x0: x, y0: y, x1: x, y1: y };
       return;
@@ -710,6 +716,14 @@ export class Scene3D {
    * retângulo só, e dois lugares distantes juntos refariam tudo o que há entre eles.
    */
   private flushDirtyChunks(updateLabels = false, lazy = false) {
+    // obra embaixo de uma ponte pode erguê-la: aí ela é refeita de ponta a ponta
+    for (const id of this.bridgesTouched) {
+      const b = this.world.bridges[id];
+      if (!b || b.removed || !bridgeDeckMoved(this.world, b)) continue;
+      this.markDirtyTile(b.x0, b.y0);
+      this.markDirtyTile(b.x1, b.y1);
+    }
+    this.bridgesTouched.clear();
     const d = this.dirtyBounds;
     this.dirtyBounds = null;
     if (!d) return;
@@ -1093,12 +1107,18 @@ export class Scene3D {
     const cy1 = cl(m.fy);
     const cx0 = this.dragStart ? cl(this.dragStart.fx) : cx1;
     const cy0 = this.dragStart ? cl(this.dragStart.fy) : cy1;
-    if (this.terraMode === 'level') return planLevel(w, cx0, cy0, cx1, cy1, w.corner(cx0, cy0));
+    // para a água o que vale são os tiles inteiros, do começo do arrasto até o mouse
+    const start = this.dragStart ?? m;
+    const ground: number[] = [];
+    if (this.terraMode === 'lower' || (this.terraMode === 'level' && !w.isWater(start.x, start.y))) {
+      for (let y = Math.min(start.y, m.y); y <= Math.max(start.y, m.y); y++) for (let x = Math.min(start.x, m.x); x <= Math.max(start.x, m.x); x++) ground.push(w.idx(x, y));
+    }
+    if (this.terraMode === 'level') return planLevel(w, cx0, cy0, cx1, cy1, w.corner(cx0, cy0), ground);
     const corners: number[] = [];
     for (let cy = Math.min(cy0, cy1); cy <= Math.max(cy0, cy1); cy++) {
       for (let cx = Math.min(cx0, cx1); cx <= Math.max(cx0, cx1); cx++) corners.push(cy * n1 + cx);
     }
-    return planRaise(w, corners, this.terraMode === 'raise' ? 1 : -1);
+    return this.terraMode === 'raise' ? planRaise(w, corners, 1) : planLower(w, corners, ground);
   }
 
   /**
@@ -1185,26 +1205,28 @@ export class Scene3D {
       }
 
       case 'bridge': {
-        const sx = this.dragStart ? this.dragStart.x : m.x;
-        const sy = this.dragStart ? this.dragStart.y : m.y;
-        const p = planBridge(w, sx, sy, m.x, m.y, this.bridgeKind);
+        const from = this.dragStart ?? m;
+        const p = planBridge(w, from.x, from.y, m.x, m.y, this.bridgeKind);
+        const road = this.bridgeKind === 'road';
+        const same = from.x === m.x && from.y === m.y;
         if (p.ok) {
-          for (const t of structureTiles(p, p.span)) tiles.push({ x: t.x, y: t.y, color: 0x6dffaa, alpha: 0.3 });
-          const previewZ = bridgeDeckVisualY(w, { id: -1, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h }) / ELEV;
-          lines.push({
-            x0: p.x0 + 0.5,
-            y0: p.y0 + 0.5,
-            x1: p.x1 + 0.5,
-            y1: p.y1 + 0.5,
-            z0: previewZ,
-            z1: previewZ,
-            ok: true,
-            width: 0.5,
+          const deck = bridgeDeckVisualY(w, { id: -1, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h }) / ELEV;
+          const entry = [w.edgeLevel(p.x0, p.y0, opposite(p.dir)), w.edgeLevel(p.x1, p.y1, p.dir)];
+          structureTiles(p, p.span).forEach((t, k) => {
+            const end = k === 0 ? 0 : k === p.span + 1 ? 1 : -1;
+            if (end < 0) models.push({ kind: road ? 'roadSpan' : 'span', x: t.x, y: t.y, dir: p.dir, ok: true, level: deck });
+            else models.push({ kind: road ? 'roadHead' : 'head', x: t.x, y: t.y, dir: end ? opposite(p.dir) : p.dir, ok: true, level: entry[end], rise: deck - entry[end] });
           });
-          tag = costTag(p.cost, undefined, `Ponte · ${p.span + 2} tiles`);
+          const climb = entry[1] - entry[0];
+          tag = costTag(p.cost, undefined, `Ponte · ${p.span + 2} tiles${climb ? `, ${climb > 0 ? 'sobe' : 'desce'} 1 nível` : ''}`);
+        } else if (same) {
+          // ainda escolhendo onde ela começa
+          const issue = bridgeHeadIssue(w, m.x, m.y, this.bridgeKind);
+          tiles.push({ x: m.x, y: m.y, color: issue ? 0xff5a52 : 0x6dffaa, alpha: 0.36 });
+          tag = { text: issue ?? 'Arraste até a outra margem', kind: 'info' };
         } else {
-          tiles.push({ x: m.x, y: m.y, color: 0xff5a52, alpha: 0.28 });
-          tag = { text: p.reason ?? 'Arraste entre duas pontas', kind: 'info' };
+          for (const t of [from, m]) tiles.push({ x: t.x, y: t.y, color: 0xff5a52, alpha: 0.4 });
+          tag = costTag(0, p.reason);
         }
         break;
       }
@@ -1313,7 +1335,10 @@ export class Scene3D {
       case 'terraform': {
         const p = this.terraPlan();
         if (p) {
-          for (const i of p.tiles) tiles.push({ x: i % w.size, y: (i / w.size) | 0, color: p.ok ? 0xe0b970 : 0xff5a52, alpha: 0.28 });
+          for (const i of p.tiles) {
+            const wet = p.dig.has(i);
+            tiles.push({ x: i % w.size, y: (i / w.size) | 0, color: !p.ok ? 0xff5a52 : wet ? 0x3fa9f5 : 0xe0b970, alpha: wet ? 0.5 : p.fill.has(i) ? 0.55 : 0.28 });
+          }
           const n1 = w.size + 1;
           for (const ci of p.changes.keys()) {
             if (corners.length < 48) corners.push({ cx: ci % n1, cy: (ci / n1) | 0, ok: p.ok });
@@ -1321,7 +1346,12 @@ export class Scene3D {
           const from = w.corner(Math.round(m.fx), Math.round(m.fy));
           const to = p.changes.get(Math.round(m.fy) * n1 + Math.round(m.fx)) ?? from;
           const lbl = this.terraMode === 'raise' ? 'Subir' : this.terraMode === 'lower' ? 'Baixar' : 'Nivelar';
-          tag = p.ok ? costTag(p.cost, undefined, from === to ? `${lbl} na altura ${from}` : `${lbl} da altura ${from} para ${to}`) : costTag(0, p.reason);
+          const count = (n: number) => `${n} ${n === 1 ? 'tile' : 'tiles'}`;
+          const work = p.dig.size ? `Abre água em ${count(p.dig.size)}` : from === to ? (this.terraMode === 'level' ? `Nivelar na altura ${from}` : `${lbl} a área`) : `${lbl} da altura ${from} para ${to}`;
+          const start = this.dragStart ?? m;
+          if (!p.ok) tag = costTag(0, p.reason);
+          else if (!p.tiles.size && this.terraMode === 'level' && w.isWater(start.x, start.y)) tag = { text: 'Comece em terra firme e arraste até a água', kind: 'info' };
+          else tag = costTag(p.cost, undefined, p.fill.size ? `${work}, aterra ${count(p.fill.size)}` : work);
         }
         break;
       }
@@ -1342,8 +1372,9 @@ export class Scene3D {
     }
 
     this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots);
-    // do túnel conta só a entrada: a saída pode estar do outro lado do morro
-    this.ghostEdge = this.ghostExtent(this.tool === 'tunnel' ? models.slice(0, 1) : models, arrows);
+    // de túnel e ponte conta só a ponta que está no mouse: a outra pode ficar longe
+    const near = this.tool === 'tunnel' ? models.slice(0, 1) : this.tool === 'bridge' ? models.slice(-1) : models;
+    this.ghostEdge = this.ghostExtent(near, arrows);
     this.placeCursorTag();
     this.toolArea = area?.tiles ?? null;
     this.showArea();
@@ -1505,9 +1536,8 @@ export class Scene3D {
       }
 
       case 'bridge': {
-        const sx = this.dragStart ? this.dragStart.x : m.x;
-        const sy = this.dragStart ? this.dragStart.y : m.y;
-        const p = planBridge(w, sx, sy, m.x, m.y, this.bridgeKind);
+        const from = this.dragStart ?? m;
+        const p = planBridge(w, from.x, from.y, m.x, m.y, this.bridgeKind);
         if (!p.ok) err = p.reason;
         else if (pay({ ok: true, cost: p.cost })) {
           buildBridge(w, p, this.bridgeKind);
@@ -1642,7 +1672,7 @@ export class Scene3D {
       case 'terraform': {
         const p = this.terraPlan();
         if (p && !p.ok) err = p.reason;
-        else if (p && p.changes.size && pay({ ok: true, cost: p.cost })) {
+        else if (p && p.tiles.size && pay({ ok: true, cost: p.cost })) {
           applyTerra(w, p);
           changed = true;
           last = m;
@@ -3383,15 +3413,17 @@ export class Scene3D {
     const side = (x: number, z: number) => THREE.MathUtils.clamp(this.projTmp.set(x, 0, z).project(this.camera).x, -1, 1);
     let train: Parameters<GameAudio['update']>[0]['train'] = null;
     let horn: Parameters<GameAudio['whistle']>[0] | null = null;
+    let loudest = 0;
     for (const t of this.trains) {
       let h = this.horns.get(t);
       if (!h) this.horns.set(t, (h = { leaving: false, crossing: -1 }));
       if (t.state === 'load') h.leaving = true;
-      if (t.state !== 'run' || t.inDepot) continue;
+      if (t.state === 'crashed' || t.state === 'broken' || t.inDepot) continue;
       const p = t.sampleAt(w, t.head - 0.12);
       // dentro do túnel chega abafado
       const aboard = this.rideKey === `t${t.id}`;
-      const near = aboard ? 0.85 : this.nearness(p.x, p.y) * (p.layer === LAYER_TUNNEL ? 0.25 : 1);
+      const tunnel = p.layer === LAYER_TUNNEL;
+      const near = aboard ? (this.rider.view === 'cab' ? 1 : 0.7) : this.nearness(p.x, p.y) * (tunnel ? 0.25 : 1);
       const kind = t.leadEngine?.smoke === 'steam' ? 'steam' : 'diesel';
       // buzina ao partir (só quando anda de fato: antes pode inverter ou esperar o sinal) e ao chegar numa passagem de nível
       if (t.speed > 0.05) {
@@ -3400,10 +3432,15 @@ export class Scene3D {
         h.leaving = false;
         h.crossing = crossing;
         // ela se ouve de mais longe que o resto do trem
-        const loud = aboard ? 0.8 : Math.max(0, 1 - this.earshot(p.x, p.y) / 85) ** 1.5 * (p.layer === LAYER_TUNNEL ? 0.35 : 1);
+        const loud = aboard ? 0.8 : Math.max(0, 1 - this.earshot(p.x, p.y) / 85) ** 1.5 * (tunnel ? 0.35 : 1);
         if (call && loud > (horn?.near ?? 0)) horn = { call, kind, near: loud, pan: aboard ? 0 : side(p.x, p.y) };
       }
-      if (near > (train?.near ?? 0)) train = { kind, near, speed: t.speed, pan: aboard ? 0 : side(p.x, p.y) };
+      // a bordo só se ouve o próprio trem; de fora, o mais perto, e um parado só se não houver outro andando ali
+      const heard = aboard ? Infinity : near * (t.speed > 0.05 ? 1 : 0.4);
+      if (heard > loudest) {
+        loudest = heard;
+        train = { kind, near, speed: t.speed, work: t.work, pan: aboard ? 0 : side(p.x, p.y), aboard, tunnel };
+      }
     }
     if (horn) this.audio.whistle(horn);
     let crossing = 0;

@@ -93,6 +93,8 @@ export interface TrainNotice {
 export class Train {
   speed = 0;
   state: TrainState = 'run';
+  /** quanto a locomotiva está puxando agora: 0 = parada ou freando, 1 = força total (para o som) */
+  work = 0;
   timer = 0;
   /** segundos que faltam para a locomotiva terminar de trocar de ponta (estado `turn`) */
   swap = 0;
@@ -755,6 +757,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
     t.timer -= dt;
     return null;
   }
+  t.work = 0;
   if (t.pbsRetry > 0) t.pbsRetry -= dt;
   const day = Math.floor(eco.day);
   if (day !== t.lastDay) {
@@ -808,6 +811,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   if (t.reliability < 40) target = Math.min(target, t.maxSpeed * 0.8);
   if (Number.isFinite(stop.d)) target = Math.min(target, Math.max(0.3, Math.sqrt(2 * DECEL * Math.max(0, stop.d - 0.02))));
   if (t.stopped || !t.hasEngine) target = 0;
+  t.work = t.speed < target ? 1 : t.speed > target ? 0.1 : target > 0 ? 0.45 : 0;
   if (t.speed < target) {
     // acelera conforme potência e peso (sobe rampa devagar); nunca para de vez numa subida
     const a = t.accel(w);

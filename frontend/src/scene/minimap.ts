@@ -26,18 +26,20 @@ const SHELF = 9;
 /** distância de cada tile de água até a terra (0 = terra) */
 const shores = new WeakMap<World, Uint8Array>();
 
-function shoreDistance(w: World) {
+/** Refaz as distâncias em `b` (ou no mapa todo); as de fora dela têm de estar certas e servem de partida. */
+function shoreDistance(w: World, old?: Uint8Array, b: TileBounds = { x0: 0, y0: 0, x1: w.size - 1, y1: w.size - 1 }) {
   const N = w.size;
-  const dist = new Uint8Array(N * N).fill(SHELF);
-  let ring: number[] = [];
-  for (let i = 0; i < N * N; i++) {
-    if (w.terrain[i] === Terrain.Water) continue;
-    dist[i] = 0;
-    ring.push(i);
+  const dist = old ?? new Uint8Array(N * N);
+  const rings: number[][] = Array.from({ length: SHELF + 1 }, () => []);
+  for (let y = Math.max(0, b.y0 - 1); y <= Math.min(N - 1, b.y1 + 1); y++) {
+    for (let x = Math.max(0, b.x0 - 1); x <= Math.min(N - 1, b.x1 + 1); x++) {
+      const i = y * N + x;
+      if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) dist[i] = w.terrain[i] === Terrain.Water ? SHELF : 0;
+      rings[dist[i]].push(i);
+    }
   }
   for (let d = 1; d < SHELF; d++) {
-    const next: number[] = [];
-    for (const i of ring) {
+    for (const i of rings[d - 1]) {
       const x = i % N;
       const y = (i / N) | 0;
       for (let e = 0; e < 4; e++) {
@@ -45,12 +47,16 @@ function shoreDistance(w: World) {
         const ny = y + EDGE_DY[e];
         if (nx < 0 || ny < 0 || nx >= N || ny >= N || dist[ny * N + nx] <= d) continue;
         dist[ny * N + nx] = d;
-        next.push(ny * N + nx);
+        rings[d].push(ny * N + nx);
       }
     }
-    ring = next;
   }
   return dist;
+}
+
+function shoreMoved(w: World, shore: Uint8Array, b: TileBounds) {
+  for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) if ((shore[y * w.size + x] > 0) !== w.isWater(x, y)) return true;
+  return false;
 }
 
 function groundColor(w: World, x: number, y: number): number {
@@ -81,6 +87,11 @@ export function paintMinimap(w: World, canvas: HTMLCanvasElement, heights: boole
   }
   let shore = shores.get(w);
   if (!shore) shores.set(w, (shore = shoreDistance(w)));
+  // aterro ou canal: a água em volta também muda de cor, conforme a terra ficou mais perto ou mais longe
+  else if (area && shoreMoved(w, shore, area)) {
+    area = { x0: Math.max(0, area.x0 - SHELF), y0: Math.max(0, area.y0 - SHELF), x1: Math.min(N - 1, area.x1 + SHELF), y1: Math.min(N - 1, area.y1 + SHELF) };
+    shoreDistance(w, shore, area);
+  }
   const x0 = Math.max(0, (area?.x0 ?? 0) - 1);
   const y0 = Math.max(0, (area?.y0 ?? 0) - 1);
   const x1 = Math.min(N - 1, (area?.x1 ?? N - 1) + 1);

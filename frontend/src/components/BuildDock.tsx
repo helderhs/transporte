@@ -2,7 +2,7 @@ import { ArrowDownToLine, ArrowUpToLine, BusFront, Equal, Hand, Package, RotateC
 import type { ReactNode } from 'react';
 import { SIGNAL_TYPE_KEYS, SIGNAL_TYPE_NAMES } from '@engine/sim/signals';
 import { COST } from '@engine/world/construction';
-import { TERRAFORM_COST } from '@engine/world/terraform';
+import { DIG_COST, FILL_COST, TERRAFORM_COST } from '@engine/world/terraform';
 import { fmtMoney } from '../format';
 import { ReliefScale } from './ReliefScale';
 import type { GameUIState, Tool } from '../types';
@@ -32,7 +32,7 @@ const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: Too
     tools: [
       { id: 'rail', label: 'Trilhos', key: '1', icon: <RailIcon />, hint: 'Arraste para traçar trilhos retos ou em diagonal.', price: each(COST.track, 'quadro') },
       { id: 'signal', label: 'Sinais', key: '2', icon: <SignalIcon />, hint: 'Clique num trilho; clique de novo para mudar o sentido.', price: each(COST.signal, 'sinal') },
-      { id: 'bridge', label: 'Ponte', key: '3', icon: <BridgeIcon />, hint: 'Arraste de uma margem à outra.', price: `${fmtMoney(COST.bridgeHead)} por cabeceira + ${fmtMoney(COST.bridgeSpan)} por vão` },
+      { id: 'bridge', label: 'Ponte', key: '3', icon: <BridgeIcon />, hint: 'Arraste de uma margem à outra. Uma pode ser 1 nível mais alta.', price: `${fmtMoney(COST.bridgeHead)} por cabeceira + ${fmtMoney(COST.bridgeSpan)} por vão` },
       { id: 'tunnel', label: 'Túnel', key: '4', icon: <TunnelIcon />, hint: 'Clique perto de uma seta: ali cabe a entrada.', price: `${fmtMoney(COST.tunnelPortal)} por boca + ${fmtMoney(COST.tunnelTile)} por quadro` },
       { id: 'station', label: 'Estação', key: '5', icon: <StationIcon />, hint: 'Arraste para aumentar. Os trens entram pelas setas.', price: each(COST.station, 'quadro') },
       { id: 'raildepot', label: 'Depósito', key: '6', icon: <TrainShedIcon />, hint: 'Clique num terreno plano. É nele que se compram trens.', price: fmtMoney(COST.railDepot) },
@@ -125,6 +125,13 @@ function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
   } else if (tool.id === 'roadstop') {
     options = <Choice value={ui.roadStopKind} onPick={p.onRoadStopKind} options={[['bus', <><BusFront size={15} /> Ônibus</>], ['truck', <><Package size={15} /> Carga</>]]} />;
   } else if (tool.id === 'terraform') {
+    if (ui.terraMode === 'lower') {
+      hint = 'Clique num canto ou arraste. Na altura 0, ao lado da água, abre um canal.';
+      price += ` + ${each(DIG_COST, 'tile de canal')}`;
+    } else {
+      hint = ui.terraMode === 'raise' ? 'Clique num canto ou arraste. Na água, aterra.' : 'Arraste: tudo fica na altura do começo. Pode entrar na água.';
+      price += ` + ${each(FILL_COST, 'tile aterrado')}`;
+    }
     options = (
       <Choice
         value={ui.terraMode}

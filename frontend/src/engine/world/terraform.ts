@@ -1,13 +1,20 @@
-import { Obj, Terrain } from './types';
+import { clearCost, clearTile } from './construction';
+import { EDGE_DX, EDGE_DY, Obj, Terrain } from './types';
 import type { World } from './World';
 
 /**
  * Terraplanagem (como no OpenTTD): subir/baixar cantos ou nivelar uma área. A regra de 1 nível entre
  * cantos vizinhos (inclusive diagonais) é mantida em cascata: subir um canto pode puxar os vizinhos.
- * Tiles com construções, água, fundações, ou sob pontes / sobre túneis limitam o que pode mudar.
+ * Tiles com construções, fundações, ou sob pontes / sobre túneis limitam o que pode mudar.
+ * A água fica sempre no nível 0: tile de água com algum canto acima disso vira terra (aterro).
  */
 
+/** por canto */
 export const TERRAFORM_COST = 320;
+/** por tile de água que vira terra: bem mais caro que um vão de ponte, senão ninguém faria ponte */
+export const FILL_COST = 3_000;
+/** por tile de terra que vira água */
+export const DIG_COST = 1_280;
 export const MAX_HEIGHT = 15;
 
 export interface TerraPlan {
@@ -18,7 +25,13 @@ export interface TerraPlan {
   changes: Map<number, number>;
   /** tiles afetados */
   tiles: Set<number>;
+  /** dos afetados, os que deixam de ser água */
+  fill: Set<number>;
+  /** dos afetados, os que viram água */
+  dig: Set<number>;
 }
+
+const failed = (reason: string): TerraPlan => ({ ok: false, reason, cost: 0, changes: new Map(), tiles: new Set(), fill: new Set(), dig: new Set() });
 
 /** Cantos vizinhos (8 direções) na grade de cantos. */
 function cornerNeighbors(n1: number, c: number): number[] {
@@ -38,7 +51,6 @@ function cornerNeighbors(n1: number, c: number): number[] {
 /** O que impede mexer no terreno deste tile (null = pode). */
 function tileBlocker(w: World, x: number, y: number): string | null {
   const i = w.idx(x, y);
-  if (w.terrain[i] === Terrain.Water) return 'Água no caminho';
   const o = w.obj[i];
   if (o === Obj.House) return 'Edifício no caminho';
   if (o === Obj.Industry) return 'Indústria no caminho';
@@ -51,40 +63,35 @@ function tileBlocker(w: World, x: number, y: number): string | null {
 
 /**
  * Planeja mudar os cantos `seeds` para as alturas dadas, ajustando os vizinhos em cascata.
- * Valida os tiles afetados e calcula o custo.
+ * Valida os tiles afetados e calcula o custo. `fill` = tiles de água a aterrar mesmo ficando no nível 0.
  */
-export function planHeights(w: World, seeds: Map<number, number>): TerraPlan {
+export function planHeights(w: World, seeds: Map<number, number>, fill = new Set<number>()): TerraPlan {
   const n1 = w.size + 1;
   const changes = new Map<number, number>();
   const get = (c: number) => changes.get(c) ?? w.heights[c];
-  const queue: number[] = [];
-  const fail = (reason: string): TerraPlan => ({ ok: false, reason, cost: 0, changes, tiles: new Set() });
+  const fail = (reason: string): TerraPlan => ({ ...failed(reason), changes });
   for (const [c, h] of seeds) {
     if (h < 0) return fail('Não dá para baixar mais (nível do mar)');
     if (h > MAX_HEIGHT) return fail('Altura máxima atingida');
     if (h !== w.heights[c]) changes.set(c, h);
-    queue.push(c);
   }
-  let guard = 0;
-  while (queue.length && guard++ < 200000) {
-    const c = queue.pop()!;
-    const v = get(c);
-    for (const n of cornerNeighbors(n1, c)) {
-      const cur = get(n);
-      let nv = cur;
-      if (cur > v + 1) nv = v + 1;
-      else if (cur < v - 1) nv = v - 1;
-      if (nv === cur) continue;
-      if (seeds.has(n)) continue; // cantos pedidos não são puxados
-      if (nv < 0) return fail('Não dá para baixar mais (nível do mar)');
-      if (nv > MAX_HEIGHT) return fail('Altura máxima atingida');
-      changes.set(n, nv);
-      queue.push(n);
+  // primeiro tudo o que precisa subir, depois tudo o que precisa descer: misturado, um canto era puxado por um vizinho que ainda
+  // ia mudar, e sobrava degrau de 2 níveis ao nivelar terreno acidentado
+  for (const up of [true, false]) {
+    const queue = [...seeds.keys()];
+    while (queue.length) {
+      const c = queue.pop()!;
+      const nv = get(c) + (up ? -1 : 1);
+      for (const n of cornerNeighbors(n1, c)) {
+        if (seeds.has(n) || (up ? get(n) >= nv : get(n) <= nv)) continue;
+        changes.set(n, nv);
+        queue.push(n);
+      }
     }
   }
-  if (!changes.size) return { ok: true, cost: 0, changes, tiles: new Set() };
+  for (const [c, h] of changes) if (h === w.heights[c]) changes.delete(c);
   // tiles que tocam algum canto alterado
-  const tiles = new Set<number>();
+  const tiles = new Set(fill);
   for (const c of changes.keys()) {
     const cx = c % n1;
     const cy = (c / n1) | 0;
@@ -100,16 +107,19 @@ export function planHeights(w: World, seeds: Map<number, number>): TerraPlan {
   for (const i of tiles) {
     const x = i % w.size;
     const y = (i / w.size) | 0;
+    // canto de água que mudou só pode ter subido
+    if (w.terrain[i] === Terrain.Water) fill.add(i);
     const b = tileBlocker(w, x, y);
     if (b) return { ...fail(b), changes, tiles };
     // estruturas: terreno sob a ponte não pode subir até o tabuleiro; sobre o túnel não pode baixar até ele
     const hs = [c4(w, x, y, 0, 0, get), c4(w, x, y, 1, 0, get), c4(w, x, y, 1, 1, get), c4(w, x, y, 0, 1, get)];
     const bid = w.bridgeAt[i];
-    if (bid >= 0 && Math.max(...hs) > w.bridges[bid].base) return { ...fail('A ponte passa por cima'), changes, tiles };
+    // (o barranco colado à cabeceira já pode estar na altura do tabuleiro: só não sobe mais)
+    if (bid >= 0 && Math.max(...hs) > Math.max(w.bridges[bid].base, ...w.terrainCorners(x, y))) return { ...fail('A ponte passa por cima'), changes, tiles };
     const tid = w.tunnelAt[i];
     if (tid >= 0 && Math.min(...hs) < w.tunnels[tid].h + 1) return { ...fail('Há um túnel por baixo'), changes, tiles };
   }
-  return { ok: true, cost: changes.size * TERRAFORM_COST, changes, tiles };
+  return { ok: true, cost: changes.size * TERRAFORM_COST + fill.size * FILL_COST, changes, tiles, fill, dig: new Set() };
 }
 
 function c4(w: World, x: number, y: number, dx: number, dy: number, get: (c: number) => number) {
@@ -123,14 +133,48 @@ export function planRaise(w: World, corners: number[], delta: number): TerraPlan
   return planHeights(w, seeds);
 }
 
-/** Nivela todos os cantos do retângulo (em cantos) na altura h. */
-export function planLevel(w: World, cx0: number, cy0: number, cx1: number, cy1: number, h: number): TerraPlan {
+/**
+ * Baixa os cantos dados 1 nível. Se todos já estão no nível do mar, cava: os `ground` (tiles) ligados à água viram água também.
+ * São dois passos de propósito: quem só quer aplainar a margem não a inunda.
+ */
+export function planLower(w: World, corners: number[], ground: number[]): TerraPlan {
+  const high = corners.filter((c) => w.heights[c] > 0);
+  return high.length ? planRaise(w, high, -1) : planDig(w, ground);
+}
+
+function planDig(w: World, ground: number[]): TerraPlan {
+  const land = new Set(ground.filter((i) => w.terrain[i] !== Terrain.Water && Math.max(...w.terrainCorners(i % w.size, (i / w.size) | 0)) === 0));
+  if (!land.size) return failed(ground.some((i) => w.terrain[i] !== Terrain.Water) ? 'Baixe primeiro até a altura 0' : 'Aqui já é água');
+  // a água entra pelos lados: começa nos tiles encostados nela e segue pelos vizinhos
+  const beside = (i: number) => [0, 1, 2, 3].map((e) => [(i % w.size) + EDGE_DX[e], ((i / w.size) | 0) + EDGE_DY[e]]).filter(([x, y]) => w.inside(x, y));
+  const queue = [...land].filter((i) => beside(i).some(([x, y]) => w.isWater(x, y)));
+  if (!queue.length) return failed('A água só entra encostada num rio, lago ou no mar');
+  const dig = new Set(queue);
+  for (const i of queue) {
+    for (const [x, y] of beside(i)) {
+      const n = w.idx(x, y);
+      if (!land.has(n) || dig.has(n)) continue;
+      dig.add(n);
+      queue.push(n);
+    }
+  }
+  let cost = 0;
+  for (const i of dig) {
+    const b = tileBlocker(w, i % w.size, (i / w.size) | 0);
+    if (b) return { ...failed(b), tiles: dig };
+    cost += DIG_COST + clearCost(w, i);
+  }
+  return { ok: true, cost, changes: new Map(), tiles: dig, fill: new Set(), dig };
+}
+
+/** Nivela todos os cantos do retângulo (em cantos) na altura h. No nível 0, aterra também os tiles de água em `ground`. */
+export function planLevel(w: World, cx0: number, cy0: number, cx1: number, cy1: number, h: number, ground: number[] = []): TerraPlan {
   const n1 = w.size + 1;
   const seeds = new Map<number, number>();
   for (let y = Math.min(cy0, cy1); y <= Math.max(cy0, cy1); y++) {
     for (let x = Math.min(cx0, cx1); x <= Math.max(cx0, cx1); x++) seeds.set(y * n1 + x, h);
   }
-  return planHeights(w, seeds);
+  return planHeights(w, seeds, new Set(h === 0 ? ground.filter((i) => w.terrain[i] === Terrain.Water) : []));
 }
 
 export function applyTerra(w: World, plan: TerraPlan) {
@@ -138,6 +182,11 @@ export function applyTerra(w: World, plan: TerraPlan) {
   let max = 0;
   for (let i = 0; i < w.heights.length; i++) if (w.heights[i] > max) max = w.heights[i];
   w.maxHeight = max;
+  for (const i of plan.fill) w.terrain[i] = Terrain.Grass;
+  for (const i of plan.dig) {
+    clearTile(w, i % w.size, (i / w.size) | 0);
+    w.terrain[i] = Terrain.Water;
+  }
   for (const i of plan.tiles) {
     const x = i % w.size;
     const y = (i / w.size) | 0;

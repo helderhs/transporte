@@ -10,13 +10,13 @@ import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { InstancePool, instanceSphere } from './instances';
 import { companyPaint } from './livery';
 import { RailBuilder } from './rails';
-import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP } from './roads';
+import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP, WALK_TOP } from './roads';
 import type { DetailLevel } from './scenery';
 import { StripBuilder } from './strips';
 import { ELEV } from './terrain';
 import type { ProceduralTextures } from './textures';
 
-/** Altura visual mínima da ponte acima de `br.base` quando há rampa dupla ou tráfego por baixo. */
+/** Do chão ao tabuleiro para um trem passar por baixo (o mais alto tem 0,48 e a laje com as vigas, 0,11). Um nível só (`ELEV`) não basta. */
 export const BRIDGE_HEIGHT = 0.64;
 export const BRIDGE_EXTRA = BRIDGE_HEIGHT - ELEV;
 
@@ -26,23 +26,42 @@ function bridgeHeadEntryLvl(w: World, br: Bridge, x: number, y: number): number 
   return el >= 0 ? el : w.tileBase(x, y);
 }
 
-/** Calcula a cota Y visual do tabuleiro da ponte (nivelada no alto quando possível, elevada quando há tráfego embaixo ou duas rampas). */
+/** Cota do tabuleiro de cada ponte: ela pode ter centenas de tiles, e cada veículo em cima pergunta a cada quadro. */
+const deckYs = new WeakMap<Bridge, number>();
+
+/**
+ * Cota Y do tabuleiro. Ele já nasce na altura que deixa passar um trem em toda terra onde caiba trilho ou rua, mesmo que ainda não
+ * haja nada ali; só fica rente à cabeceira reta quando embaixo é tudo água ou o vale já é fundo.
+ */
 export function bridgeDeckVisualY(w: World, br: Bridge): number {
+  let y = deckYs.get(br);
+  if (y === undefined) deckYs.set(br, (y = measureDeckY(w, br)));
+  return y;
+}
+
+/** Mudou algo embaixo da ponte: refaz a conta e diz se o tabuleiro inteiro mudou de altura. */
+export function bridgeDeckMoved(w: World, br: Bridge): boolean {
+  const before = deckYs.get(br);
+  const now = measureDeckY(w, br);
+  deckYs.set(br, now);
+  return before !== undefined && before !== now;
+}
+
+function measureDeckY(w: World, br: Bridge): number {
   const deck = br.base + 1;
   const e0 = bridgeHeadEntryLvl(w, br, br.x0, br.y0);
   const e1 = bridgeHeadEntryLvl(w, br, br.x1, br.y1);
-  let hasTrafficUnder = false;
+  // sobre a água, a ponte de duas rampas também sobe inteira
+  let y = Math.max(deck * ELEV, e0 >= deck || e1 >= deck ? 0 : br.base * ELEV + BRIDGE_HEIGHT);
   const span = Math.abs(br.x1 - br.x0) + Math.abs(br.y1 - br.y0) - 1;
   for (let k = 1; k <= span; k++) {
-    const ti = w.idx(br.x0 + EDGE_DX[br.dir] * k, br.y0 + EDGE_DY[br.dir] * k);
-    if (w.track[ti] || w.road[ti]) {
-      hasTrafficUnder = true;
-      break;
-    }
+    const tx = br.x0 + EDGE_DX[br.dir] * k;
+    const ty = br.y0 + EDGE_DY[br.dir] * k;
+    const top = Math.max(...w.tileCorners(tx, ty));
+    // no barranco colado à cabeceira (acima da base) não se constrói
+    if (!w.isWater(tx, ty) && top <= br.base) y = Math.max(y, top * ELEV + BRIDGE_HEIGHT);
   }
-  const highHead = e0 >= deck || e1 >= deck;
-  if (highHead && !hasTrafficUnder) return deck * ELEV;
-  return Math.max(deck * ELEV, br.base * ELEV + BRIDGE_HEIGHT);
+  return y;
 }
 
 /** Converte altura lógica `z` (em níveis) para Y visual 3D, elevando suavemente pontes e rampas de cabeceira. */
@@ -987,7 +1006,8 @@ export function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, d
   parent.add(g);
 }
 
-type BridgeMaterials = NetworkMaterials;
+/** Os materiais que o desenho da ponte usa. */
+export type BridgeMaterials = Pick<NetworkMaterials, 'stone' | 'concrete' | 'steel' | 'steelDark' | 'ballast' | 'tie' | 'rail' | 'road' | 'roadGuard'>;
 
 /** Cunha triangular exata para o aterro da cabeceira (sem atravessar a rampa!). */
 function makeBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
@@ -1014,8 +1034,11 @@ function getBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
   return g;
 }
 
-/** Adiciona superfície ferroviária (lastro, dormentes e trilhos) ou rodoviária (asfalto, calçadas e faixas). */
-function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: BridgeMaterials) {
+/**
+ * Adiciona superfície ferroviária (lastro, dormentes e trilhos) ou rodoviária (asfalto, calçadas e faixas). `rails` = comprimento
+ * dos trilhos, que ficam acima do lastro: na quebra entre a rampa e o vão, a emenda deles não cai no fim do lastro.
+ */
+function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: BridgeMaterials, rails = len + 0.04) {
   if (isRoad) {
     parent.add(makeBridgeRoad(len, m.road));
     return;
@@ -1037,10 +1060,10 @@ function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: 
   }
 
   for (const s of [-0.088, 0.088]) {
-    const web = new THREE.Mesh(new THREE.BoxGeometry(len + 0.04, 0.014, 0.025), m.steelDark);
+    const web = new THREE.Mesh(new THREE.BoxGeometry(rails, 0.014, 0.025), m.steelDark);
     web.position.set(0, 0.049, s);
     parent.add(web);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(len + 0.04, 0.012, 0.014), m.rail);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(rails, 0.012, 0.014), m.rail);
     rail.position.set(0, 0.06, s);
     rail.castShadow = true;
     rail.receiveShadow = true;
@@ -1048,7 +1071,7 @@ function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: 
   }
 }
 
-function buildBridgeHead3D(
+export function buildBridgeHead3D(
   parent: THREE.Group,
   x: number,
   y: number,
@@ -1083,7 +1106,12 @@ function buildBridgeHead3D(
   }
 
   // encontro / pilar de pedra no topo da cabeceira (onde apoia a treliça)
-  const abut = new THREE.Mesh(new THREE.BoxGeometry(0.18, abutDrop, 0.72), m.concrete);
+  // o topo dele fica dentro da laje e desce com a rampa: reto, atravessava o trilho nas pontes altas
+  const abutGeo = new THREE.BoxGeometry(0.18, abutDrop, 0.72);
+  const pos = abutGeo.attributes.position;
+  for (let k = 0; k < pos.count; k++) if (pos.getY(k) > 0) pos.setY(k, abutDrop * 0.5 - 0.04 - (pos.getX(k) < 0 ? rise * 0.14 : 0));
+  abutGeo.computeVertexNormals();
+  const abut = new THREE.Mesh(abutGeo, m.concrete);
   abut.position.set(0.45, rise - abutDrop * 0.5, 0);
   abut.castShadow = true;
   abut.receiveShadow = true;
@@ -1091,8 +1119,9 @@ function buildBridgeHead3D(
 
   // pequenos pilares quadrados nos cantos da entrada do encontro
   for (const s of [-0.34, 0.34]) {
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.14), m.concrete);
-    cap.position.set(0.47, rise + 0.02, s);
+    const drop = 0.05 + rise * 0.14;
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06 + drop, 0.14), m.concrete);
+    cap.position.set(0.47, rise + (0.06 - drop) * 0.5, s);
     g.add(cap);
   }
 
@@ -1104,35 +1133,45 @@ function buildBridgeHead3D(
   deckGroup.rotation.z = slopeAng;
   g.add(deckGroup);
 
-  const slab = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.04, 0.075, 0.68), m.concrete);
-  slab.position.y = -0.038;
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.075, 0.68), m.concrete);
+  // sobra só para o lado do pé: passando da quebra lá em cima, ela apareceria atravessada na pista
+  slab.position.set(-0.01, -0.038, 0);
   slab.castShadow = true;
   slab.receiveShadow = true;
   deckGroup.add(slab);
 
   // trilho ou asfalto completo seguindo a rampa/nível!
-  addBridgeSurface(deckGroup, slopeLen + 0.03, isRoad, m);
+  addBridgeSurface(deckGroup, slopeLen + 0.03, isRoad, m, slopeLen + 0.132 * Math.tan(slopeAng / 2) + 0.002);
+  if (isRoad && rise > 0.02) {
+    // a pista fica acima da laje, então na quebra lá do alto rampa e vão se afastam: fecha a fresta
+    const gap = WALK_TOP * Math.tan(slopeAng / 2) + 0.002;
+    const seam = makeBridgeRoad(gap, m.road);
+    seam.position.set(0.501 - gap / 2, rise, 0);
+    g.add(seam);
+  }
 
-  // guarda-corpo metálico leve e elegante nas duas laterais
+  // guarda-corpo metálico leve e elegante nas duas laterais: barras paralelas à rampa, postes a prumo
   const guardMat = isRoad ? m.roadGuard : m.steel;
   for (const s of [-0.32, 0.32]) {
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.024, 0.024), isRoad ? guardMat : companyPaint(owner));
-    topBar.position.set(0, 0.17, s);
-    deckGroup.add(topBar);
+    topBar.position.set(0, rise * 0.5 + 0.17, s);
+    topBar.rotation.z = slopeAng;
+    g.add(topBar);
     const midBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.014, 0.016), guardMat);
-    midBar.position.set(0, 0.095, s);
-    deckGroup.add(midBar);
-    for (const px of [-slopeLen * 0.44, -slopeLen * 0.15, slopeLen * 0.15, slopeLen * 0.44]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.19, 0.026), guardMat);
-      post.position.set(px, 0.09, s);
-      deckGroup.add(post);
+    midBar.position.set(0, rise * 0.5 + 0.095, s);
+    midBar.rotation.z = slopeAng;
+    g.add(midBar);
+    for (const px of [-0.44, -0.15, 0.15, 0.44]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.21, 0.026), guardMat);
+      post.position.set(px, rise * (px + 0.5) + 0.08, s);
+      g.add(post);
     }
   }
 
   parent.add(g);
 }
 
-function buildBridgeDeck3D(
+export function buildBridgeDeck3D(
   parent: THREE.Group,
   x: number,
   y: number,

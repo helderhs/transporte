@@ -3,12 +3,12 @@ import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { markShared } from './dispose';
 import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
-import { buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, stationModel } from './network';
+import { type BridgeMaterials, buildBridgeDeck3D, buildBridgeHead3D, buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, stationModel } from './network';
 import { GAUGE } from './rails';
 import { ELEV } from './terrain';
 
 /** Construções que aparecem como maquete antes de existir. */
-export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal';
+export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal' | 'head' | 'span' | 'roadHead' | 'roadSpan';
 
 export interface PreviewModel {
   kind: GhostKind;
@@ -19,6 +19,8 @@ export interface PreviewModel {
   ok: boolean;
   /** nível do chão da construção, quando não é o canto mais alto do tile (portal de túnel) */
   level?: number;
+  /** quantos níveis ela sobe na direção `dir` (cabeceira de ponte em rampa) */
+  rise?: number;
 }
 
 /** Seta logo depois da borda `dir` do tile: por ali entra o trem (ou saem os veículos). */
@@ -100,6 +102,21 @@ function trackModel() {
   return g;
 }
 
+const plain = (color: number) => new THREE.MeshStandardMaterial({ color });
+const BRIDGE_PAINT: BridgeMaterials = {
+  stone: plain(0xa9a396),
+  concrete: plain(0xbab4a7),
+  steel: plain(0x6b8298),
+  steelDark: plain(0x4a5c6c),
+  ballast: plain(0x8d857a),
+  tie: plain(0x5b4636),
+  rail: plain(0xf2f6fa),
+  road: plain(0x5a5f66),
+  roadGuard: plain(0xa9b4bf),
+};
+const bridgeHead = (road: boolean) => () => at0((g) => buildBridgeHead3D(g, -0.5, -0.5, 1, 0, 0, 0, road, BRIDGE_PAINT, 1));
+const bridgeSpan = (road: boolean) => () => at0((g) => buildBridgeDeck3D(g, -0.5, -0.5, 0, 0, 0, road, BRIDGE_PAINT, false, 1));
+
 const MODELS: Record<GhostKind, () => THREE.Object3D> = {
   station: () => new THREE.Group().add(stationModel(false, companyPaint(1)), trackModel()),
   freight: () => new THREE.Group().add(stationModel(true, companyPaint(1)), trackModel()),
@@ -112,6 +129,10 @@ const MODELS: Record<GhostKind, () => THREE.Object3D> = {
     buildTunnelPortal3D(g, -0.5, -0.5, 1, 0, new THREE.MeshStandardMaterial({ color: 0xcdc5b6 }), 1);
     return g;
   },
+  head: bridgeHead(false),
+  span: bridgeSpan(false),
+  roadHead: bridgeHead(true),
+  roadSpan: bridgeSpan(true),
 };
 
 function at0(draw: (g: THREE.Group) => void) {
@@ -176,6 +197,7 @@ export class GhostModels {
   private spots: LiveBatch;
   private geos: THREE.BufferGeometry[] = [];
   private m = new THREE.Matrix4();
+  private tilt = new THREE.Matrix4();
 
   constructor() {
     // as setas vêm por último: o portão virado para trás continua indicado por cima do telhado
@@ -198,7 +220,10 @@ export class GhostModels {
   }
 
   add(p: PreviewModel, z: number) {
-    this.models.get(p.kind)!.add(this.place(p.x, p.y, z + 0.012, p.dir), p.ok ? FREE : BLOCKED);
+    this.place(p.x, p.y, z + 0.012, p.dir);
+    // a cabeceira em rampa é a reta inclinada: cada ponto sobe conforme anda na direção dela
+    if (p.rise) this.m.multiply(this.tilt.set(1, 0, 0, 0, p.rise * ELEV, 1, 0, p.rise * ELEV * 0.5, 0, 0, 1, 0, 0, 0, 0, 1));
+    this.models.get(p.kind)!.add(this.m, p.ok ? FREE : BLOCKED);
   }
 
   /** Rampa onde cabe túnel: `level` é o nível do pé dela. */
