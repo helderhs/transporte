@@ -1,0 +1,43 @@
+name: Deploy
+
+# Todo push na master: primeiro confere aqui no GitHub; se passar, atualiza o servidor.
+# Segredos do repositório: SSH_HOST, SSH_USER e SSH_PRIVATE_KEY.
+on:
+  push:
+    branches: [master]
+  # botão "Run workflow" na aba Actions
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# dois pushes seguidos: o segundo espera o primeiro terminar
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  conferir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm run setup
+      - run: npm run build
+      - run: npm test
+
+  publicar:
+    needs: conferir
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Atualiza o servidor
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: bash -c 'cd /home/kargo && git fetch origin master && git reset --hard origin/master && bash ops/deploy.sh'

@@ -1,0 +1,2 @@
+# o servidor é Linux: com fim de linha do Windows o bash não roda
+*.sh text eol=lf

@@ -6,6 +6,14 @@ import type { Command, SystemCommand } from './commands';
  * na entrada, ou quando uma tela se perde. Tudo é JSON, menos ele, que vai em binário logo depois do `hello`.
  */
 
+declare const __ENGINE__: string;
+/**
+ * Versão do motor, posta pelo build (`engine-id.mjs`). Servidor e tela só chegam ao mesmo lugar com o mesmo motor: página aberta desde
+ * antes de uma atualização é recusada e se recarrega. No desenvolvimento é sempre 'dev', que combina com qualquer uma.
+ */
+export const ENGINE = typeof __ENGINE__ === 'string' ? __ENGINE__ : 'dev';
+export const sameEngine = (other: unknown) => ENGINE === 'dev' || other === 'dev' || other === ENGINE;
+
 /** Passos por segundo na velocidade normal. */
 export const TICKS_PER_SECOND = 20;
 /** De quanto em quanto tempo o servidor avisa até onde o mundo andou (ms). */
@@ -54,4 +62,6 @@ export const CLOSE = {
   gone: 4004,
   /** o mundo está cheio */
   full: 4009,
+  /** a página é de uma versão anterior do jogo */
+  stale: 4010,
 } as const;

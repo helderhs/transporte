@@ -94,7 +94,7 @@ export async function buildApp({ db, config }: { db: Db; config: Config }) {
   }
   app.setNotFoundHandler((request, reply) => {
     // as páginas são todas a mesma: quem escolhe o que mostrar é ela, pelo endereço
-    if (hasPages && request.method === 'GET' && !request.url.startsWith('/api/')) return reply.sendFile('index.html');
+    if (hasPages && request.method === 'GET' && !/^\/(api|assets)\//.test(request.url)) return reply.sendFile('index.html');
     return reply.code(404).send({ message: 'Não encontrado.' });
   });
 

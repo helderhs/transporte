@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
-import { CLOSE, type ClientMessage } from '@engine/game/protocol';
+import { CLOSE, sameEngine, type ClientMessage } from '@engine/game/protocol';
 import { COMPANY_COLORS } from '@engine/world/company';
 import type { Db } from '../database/db';
 import { COOKIE, userOf } from '../modules/auth/session';
@@ -28,7 +28,7 @@ const whole = (v: unknown) => {
 
 /** A porta de entrada de um mundo: `/api/worlds/<id>/play`. */
 export async function playRoutes(app: FastifyInstance, { db, hub }: { db: Db; hub: WorldHub }) {
-  app.get<{ Params: { id: string }; Querystring: { color?: string; seq?: string; tick?: string } }>('/api/worlds/:id/play', { websocket: true }, (socket, request) => {
+  app.get<{ Params: { id: string }; Querystring: { v?: string; color?: string; seq?: string; tick?: string } }>('/api/worlds/:id/play', { websocket: true }, (socket, request) => {
     const conn = nextConn++;
     let host: WorldHost | null = null;
     let alive = true;
@@ -70,6 +70,7 @@ export async function playRoutes(app: FastifyInstance, { db, hub }: { db: Db; hu
     });
 
     void (async () => {
+      if (!sameEngine(request.query.v)) return socket.close(CLOSE.stale, 'O jogo foi atualizado. Recarregue a página para continuar.');
       const user = await userOf(db, token);
       if (!user) return socket.close(CLOSE.auth, 'Entre na sua conta para jogar.');
       if (!/^[0-9a-f-]{36}$/i.test(request.params.id)) return socket.close(CLOSE.gone, 'Este mundo não existe.');

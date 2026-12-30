@@ -1,7 +1,8 @@
 import type { Command } from '@engine/game/commands';
 import { refused, type Game, type Outcome } from '@engine/game/Game';
-import { CLOSE, PULSE, TICKS_PER_SECOND, type ClientMessage, type ServerMessage, type WorldState } from '@engine/game/protocol';
+import { CLOSE, ENGINE, PULSE, TICKS_PER_SECOND, type ClientMessage, type ServerMessage, type WorldState } from '@engine/game/protocol';
 import { loadGame } from '@engine/game/snapshot';
+import { renew } from '../renew';
 import type { Session, SessionListener, WorldStatus } from './Session';
 
 /** quanto a tela vem atrás do mundo (s): esconde a variação da rede sem se notar */
@@ -80,7 +81,7 @@ export class RemoteSession implements Session {
 
   private connect() {
     const from = this.game ? `&seq=${this.seq}&tick=${this.game.tick}` : '';
-    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/worlds/${this.id}/play?color=${this.color}${from}`);
+    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/worlds/${this.id}/play?v=${ENGINE}&color=${this.color}${from}`);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
     socket.onmessage = (e) => {
@@ -91,6 +92,8 @@ export class RemoteSession implements Session {
       if (this.closed || this.socket !== socket) return;
       this.socket = null;
       this.inbox.length = 0;
+      // o jogo foi atualizado com esta página aberta: ela volta sozinha, neste mesmo mundo
+      if (e.code === CLOSE.stale && renew()) return void (this.closed = true);
       const final = FINAL.has(e.code);
       const reason = (final && e.reason) || 'Não foi possível falar com o servidor. Confira a conexão e tente de novo.';
       if (this.entered && !this.game) {
