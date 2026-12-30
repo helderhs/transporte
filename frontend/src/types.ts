@@ -152,8 +152,11 @@ export interface FinanceData {
   fleet: number;
   /** o que custa por mês manter rodando os veículos que estão na rua agora */
   fixed: number;
-  /** quanto do preço cada veículo já devolveu (1 = se pagou) e se é novo demais para julgar */
-  vehicles: Record<string, { paid: number; fresh: boolean }>;
+  /**
+   * por veículo: quanto do preço já devolveu (1 = se pagou), se ainda é cedo para julgar, o que gastou e se é de antes de o gasto ser
+   * anotado (do que veio antes só se sabe o saldo)
+   */
+  vehicles: Record<string, { paid: number; fresh: boolean; costs: { month: number; year: number; total: number }; old: boolean }>;
 }
 
 /** Uma companhia no ranking do mundo. */

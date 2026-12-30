@@ -4,6 +4,7 @@ import { BusFront, ChevronDown, TrainFront, TrendingDown, TrendingUp, Truck } fr
 import { useState, type ReactNode } from 'react';
 import { fmtInt, fmtMoney, fmtMoneyShort } from '../format';
 import type { FinanceData, VehicleRowData } from '../types';
+import { FLEET_TABS, fleetKind, type FleetKind } from './Directory';
 import { Modal } from './Window';
 
 export interface FinancesProps {
@@ -224,43 +225,92 @@ function Verdict({ books, money, monthly }: { books: readonly Book[]; money: num
   );
 }
 
-type Sort = 'name' | 'month' | 'year' | 'profit' | 'paid';
+type Period = 'month' | 'year' | 'total';
+const PERIODS: { id: Period; label: string }[] = [
+  { id: 'month', label: 'Este mês' },
+  { id: 'year', label: '12 meses' },
+  { id: 'total', label: 'Desde a compra' },
+];
+type Sort = 'name' | 'income' | 'costs' | 'net' | 'paid';
 const VEHICLE_COLUMNS: { id: Sort; label: string; hint: string }[] = [
-  { id: 'month', label: 'Este mês', hint: 'O que rendeu desde a virada do mês' },
-  { id: 'year', label: '12 meses', hint: 'O que rendeu nos últimos 12 meses, já sem o custo de rodar e as revisões' },
-  { id: 'profit', label: 'Desde a compra', hint: 'Tudo o que rendeu até hoje' },
-  { id: 'paid', label: 'Já se pagou', hint: 'Quanto do preço ele já devolveu' },
+  { id: 'income', label: 'Recebeu', hint: 'Fretes e passagens das entregas dele' },
+  { id: 'costs', label: 'Gastou', hint: 'O custo de cada dia rodando, com ou sem carga, e as revisões' },
+  { id: 'net', label: 'Saldo', hint: 'O que sobrou: recebeu menos gastou' },
+  { id: 'paid', label: 'Já se pagou', hint: 'Quanto do preço ele já devolveu desde a compra' },
 ];
 const ICONS = { train: TrainFront, bus: BusFront, truck: Truck };
 
 function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet' | 'onSelect'>) {
   // o pior primeiro: é ele que se veio procurar
-  const [sort, setSort] = useState<{ by: Sort; up: boolean }>({ by: 'year', up: true });
-  if (!fleet.length) return <p className="fin-empty">Você ainda não tem veículos.</p>;
-  const rows = fleet.map((v) => ({ ...v, ...data.vehicles[v.key] }));
-  const get = (r: (typeof rows)[number]) => r[sort.by];
+  const [sort, setSort] = useState<{ by: Sort; up: boolean }>({ by: 'net', up: true });
+  const [period, setPeriod] = useState<Period>('year');
+  const [kind, setKind] = useState<FleetKind>(fleet.some((v) => v.type === 'train') || !fleet.length ? 'rail' : 'road');
+  const losing = (v: VehicleRowData) => v.year < 0 && !data.vehicles[v.key]?.fresh;
+  const rows = fleet
+    .filter((v) => fleetKind(v) === kind)
+    .map((v) => {
+      const more = data.vehicles[v.key];
+      const net = period === 'total' ? v.profit : v[period];
+      const spent = more.costs[period];
+      return { ...v, ...more, net, income: net + spent, costs: -spent };
+    });
   rows.sort((a, b) => {
-    const [x, y] = [get(a), get(b)];
-    const d = typeof x === 'string' ? x.localeCompare(y as string, 'pt-BR', { numeric: true }) : x - (y as number);
+    const d = sort.by === 'name' ? a.name.localeCompare(b.name, 'pt-BR', { numeric: true }) : a[sort.by] - b[sort.by];
     return (sort.up ? d : -d) || a.id - b.id;
   });
-  const bad = rows.filter((r) => r.year < 0 && !r.fresh).length;
+  const sum = (k: 'income' | 'costs' | 'net') => rows.reduce((n, r) => n + r[k], 0);
+  const bad = rows.filter(losing).length;
+  const [one, many] = kind === 'rail' ? ['trem', 'trens'] : ['veículo', 'veículos'];
+  const span = Math.min(YEAR, data.books.length);
   const parked = (r: VehicleRowData) => !r.year && r.inDepot && r.stopped;
   const idle = rows.filter(parked).length;
   const fresh = rows.filter((r) => r.year <= 0 && r.fresh && !parked(r)).length;
+  // na primeira vez, sempre o pior em cima (o gasto é negativo)
   const head = (id: Sort, label: string, hint?: string) => (
-    <button className={sort.by === id ? 'on' : ''} title={hint} onClick={() => setSort({ by: id, up: sort.by === id ? !sort.up : id === 'name' || id === 'year' })}>
+    <button className={sort.by === id ? 'on' : ''} title={hint} onClick={() => setSort({ by: id, up: sort.by === id ? !sort.up : true })}>
       {label}
       <ChevronDown size={13} className={sort.up ? 'up' : ''} />
     </button>
   );
   const order = (id: Sort) => (sort.by === id ? (sort.up ? 'ascending' : 'descending') : undefined);
+  const bar = (
+    <div className="fin-bar">
+      <div className="fleet-tabs" role="tablist" aria-label="Tipo de veículo">
+        {FLEET_TABS.map((t) => {
+          const mine = fleet.filter((v) => fleetKind(v) === t.id);
+          const red = mine.filter(losing).length;
+          return (
+            <button key={t.id} role="tab" aria-selected={kind === t.id} onClick={() => setKind(t.id)}>
+              <span className={`kind-${t.id}`}>{t.icon}</span>
+              <span>{t.label}</span>
+              <em>{mine.length}</em>
+              {red > 0 && <em className="alert" title="Dando prejuízo">{red}</em>}
+            </button>
+          );
+        })}
+      </div>
+      {rows.length > 0 && (
+        <div className="fleet-tabs" role="group" aria-label="Período das contas">
+          {PERIODS.map((p) => <button key={p.id} aria-pressed={period === p.id} onClick={() => setPeriod(p.id)}>{p.label}</button>)}
+        </div>
+      )}
+    </div>
+  );
+  if (!rows.length)
+    return (
+      <>
+        {bar}
+        <p className="fin-empty">{FLEET_TABS.find((t) => t.id === kind)!.empty}</p>
+      </>
+    );
   return (
     <>
+      {bar}
       <p className="fin-lead">
-        {bad ? <b className="neg">{bad === 1 ? 'Um veículo deu' : `${bad} veículos deram`} prejuízo nos últimos 12 meses. </b> : <b className="pos">Nenhum veículo está dando prejuízo. </b>}
+        {bad > 0 && <b className="neg">{bad === 1 ? `Um ${one} deu` : `${bad} ${many} deram`} prejuízo nos últimos {span} meses. </b>}
+        {!bad && fresh < rows.length && <b className="pos">Nenhum {one} está dando prejuízo. </b>}
         {idle > 0 && `${idle === 1 ? 'Um está guardado' : `${idle} estão guardados`}, sem render nada. `}
-        {fresh > 0 && `${fresh === 1 ? 'Um é novo' : `${fresh} são novos`}: todo veículo começa no vermelho até a primeira entrega. `}
+        {fresh > 0 && `${fresh === rows.length ? 'Ainda' : `Sobre ${fresh === 1 ? 'um' : fresh} deles ainda`} é cedo para dizer: todo veículo gasta para rodar e só recebe quando entrega. `}
         Clique num deles para abrir.
       </p>
       <div className="fin-scroll">
@@ -285,9 +335,9 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
                       <small>{r.status}</small>
                     </span>
                   </th>
-                  <td className={`num ${tone(r.month)}`}><Money v={r.month} /></td>
-                  <td className={`num year ${tone(r.year)}`}><Money v={r.year} /></td>
-                  <td className={`num ${tone(r.profit)}`}><Money v={r.profit} /></td>
+                  <td className="num"><Money v={r.income} /></td>
+                  <td className="num"><Money v={r.costs} /></td>
+                  <td className={`num net ${tone(r.net)}`}><Money v={r.net} /></td>
                   <td className="num fin-paid" title={r.paid >= 1 ? 'Já devolveu o que custou' : undefined}>
                     <i><em className={r.paid >= 1 ? 'full' : ''} style={{ width: `${Math.max(0, Math.min(1, r.paid)) * 100}%` }} /></i>
                     {r.paid >= 1 ? 'Sim' : `${fmtInt(Math.max(0, Math.floor(r.paid * 100)))}%`}
@@ -296,8 +346,22 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
               );
             })}
           </tbody>
+          {rows.length > 1 && (
+            <tfoot>
+              <tr>
+                <th scope="row">Total dos {rows.length} {many}</th>
+                <td className="num"><Money v={sum('income')} /></td>
+                <td className="num"><Money v={sum('costs')} /></td>
+                <td className={`num net ${tone(sum('net'))}`}><Money v={sum('net')} /></td>
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
+      {period === 'total' && rows.some((r) => r.old) && (
+        <p className="fin-foot">Dos veículos que já rodavam antes de o jogo separar recebido e gasto, o que é antigo aparece em “Recebeu” já descontado.</p>
+      )}
     </>
   );
 }

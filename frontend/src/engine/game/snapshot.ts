@@ -215,6 +215,21 @@ export function loadGame(bytes: Uint8Array): Game {
     w.companies = w.companies.map(({ id, name, color, money }) => ({ id, name, color, money, books: [newBook()] }));
     for (const v of [...s.trains, ...s.fleet]) v.marks = Array(YEAR).fill(v.profit);
   }
+  // gravado antes de o gasto ser anotado à parte: do que passou só se sabe o saldo. O mês que fechou no vermelho conta como gasto
+  // e o outro como recebido
+  for (const v of [...s.trains, ...s.fleet]) {
+    if (v.costMarks.length === v.marks.length && (v.costs || v.profit >= 0)) continue;
+    let was = 0;
+    let costs = 0;
+    const until = (now: number) => {
+      costs += Math.max(0, was - now);
+      was = now;
+      return costs;
+    };
+    v.costMarks = v.marks.map(until);
+    v.costs = until(v.profit);
+    v.before = v.profit;
+  }
   for (const k of LISTS) (w as unknown as Saved['lists'])[k] = s.lists[k] ?? [];
   for (const i of s.signalTiles) w.signalTiles.add(i);
   for (const [k, v] of s.reservations) w.reservations.set(k, v);

@@ -405,7 +405,10 @@ kbd {
 .fin-cargo em { display: block; min-width: 2px; height: 100%; border-radius: 0 0.25rem 0.25rem 0; }
 .fin-cargo b, .fin-cargo div small { text-align: right; }
 .fin-cargo div small { color: var(--muted); font-size: 0.875rem; }
-.fin-foot { margin-top: 0.8rem; color: var(--muted); font-size: 0.875rem; }
+.fin-foot { flex: none; margin-top: 0.8rem; color: var(--muted); font-size: 0.875rem; }
+.fin-bar { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
+.fin-bar .fleet-tabs { margin: 0; }
+.fin-bar .fleet-tabs button { padding: 0 0.8rem; }
 .fin-lead { flex: none; margin-bottom: 0.6rem; color: var(--muted); }
 .fin-empty { padding: 1rem 0; color: var(--muted); }
 .fin-vehicles { width: 100%; border-collapse: collapse; }
@@ -421,7 +424,9 @@ kbd {
 .fin-vehicles tbody tr:hover { background: var(--raised); }
 .fin-vehicles tbody td, .fin-vehicles tbody th { height: 3rem; padding: 0.25rem 0.6rem; font-weight: var(--regular); text-align: left; }
 .fin-vehicles tbody td.num { padding-right: 1.3rem; text-align: right; }
-.fin-vehicles tbody td.year { font-weight: 700; }
+.fin-vehicles .net { font-weight: 700; }
+.fin-vehicles tfoot > tr > * { position: sticky; bottom: 0; height: 2.4rem; padding: 0.25rem 1.3rem 0.25rem 0.6rem; background: var(--panel); box-shadow: inset 0 1px 0 var(--line); font-weight: 700; text-align: left; }
+.fin-vehicles tfoot > tr > .num { text-align: right; }
 .fin-vehicles tbody th { display: flex; align-items: center; gap: 0.6rem; }
 .fin-vehicles tbody th svg { flex: none; color: var(--muted); }
 .fin-vehicles tbody th button { font-weight: 700; }
@@ -455,7 +460,7 @@ kbd {
   font-weight: 600;
 }
 .fleet-tabs button:hover { color: var(--text); }
-.fleet-tabs button[aria-selected='true'] { background: var(--hover); color: var(--text); }
+.fleet-tabs button:is([aria-selected='true'], [aria-pressed='true']) { background: var(--hover); color: var(--text); }
 .fleet-tabs em { font-size: 0.75rem; }
 .fleet-tabs .kind-rail { color: #7fbaf5; }
 .fleet-tabs .kind-road { color: #f3b04f; }

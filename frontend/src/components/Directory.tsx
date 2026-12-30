@@ -94,10 +94,10 @@ const FLEET_COLS: Column<VehicleRowData>[] = [
   { label: 'Lucro', num: true, get: (v) => v.year },
 ];
 
-type FleetKind = 'rail' | 'road';
-const fleetKind = (v: VehicleRowData): FleetKind => (v.type === 'train' ? 'rail' : 'road');
+export type FleetKind = 'rail' | 'road';
+export const fleetKind = (v: VehicleRowData): FleetKind => (v.type === 'train' ? 'rail' : 'road');
 
-const FLEET_TABS: { id: FleetKind; label: string; icon: ReactNode; empty: string }[] = [
+export const FLEET_TABS: { id: FleetKind; label: string; icon: ReactNode; empty: string }[] = [
   { id: 'rail', label: 'Trens', icon: <TrainFront size={16} />, empty: 'Nenhum trem ainda. Construa um depósito (6) para montar o primeiro.' },
   { id: 'road', label: 'Ônibus e caminhões', icon: <BusFront size={16} />, empty: 'Nenhum ainda. Construa uma garagem (9) para comprar ônibus e caminhões.' },
 ];

@@ -186,6 +186,12 @@ export class CompanyVehicle extends RoadVehicle {
   profit = 0;
   /** `profit` em cada virada de mês (ver `earnings`) */
   marks: number[] = [];
+  /** o que já gastou para rodar e em revisões; o que recebeu é `profit + costs` */
+  costs = 0;
+  /** `costs` em cada virada de mês (ver `expenses`) */
+  costMarks: number[] = [];
+  /** saldo que já tinha quando o jogo passou a anotar o gasto à parte (0 = foi comprado depois disso) */
+  before = 0;
   /** ponto de destino (-1 nenhum) */
   target = -1;
   /** garagem de destino (revisão ou ordem), -1 nenhuma */

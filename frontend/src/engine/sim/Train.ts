@@ -131,6 +131,12 @@ export class Train {
   profit = 0;
   /** `profit` em cada virada de mês (ver `earnings`) */
   marks: number[] = [];
+  /** o que já gastou para rodar e em revisões; o que recebeu é `profit + costs` */
+  costs = 0;
+  /** `costs` em cada virada de mês (ver `expenses`) */
+  costMarks: number[] = [];
+  /** saldo que já tinha quando o jogo passou a anotar o gasto à parte (0 = foi comprado depois disso) */
+  before = 0;
   lastStationPos: { x: number; y: number } | null = null;
   smokeTimer = 0;
   /** segundos parado em sinal vermelho */

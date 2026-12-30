@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { CARGO, CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import type { Economy } from '@engine/economy/Economy';
 import { MAX_PIECES, type Command, type OrderCommand } from '@engine/game/commands';
-import { earnings, Game, roadPrice, roadResale, runningCost, SIM_STEP, vehicleKey, type GameEvents, type Outcome } from '@engine/game/Game';
+import { earnings, expenses, Game, roadPrice, roadResale, runningCost, SIM_STEP, vehicleKey, type GameEvents, type Outcome } from '@engine/game/Game';
 import { buildPrice, SOLO } from '@engine/game/settings';
 import {
   bit,
@@ -3031,6 +3031,8 @@ export class Scene3D {
     const { me } = this.session;
     const c = this.game.company(me)!;
     const all = [...this.myTrains, ...this.myFleet];
+    // meses fechados que as contas têm: num mundo que é de antes delas, menos que a idade dos veículos
+    const closed = c.books.length - 1;
     return {
       books: c.books,
       fleet: this.game.worth(me) - c.money,
@@ -3038,7 +3040,7 @@ export class Scene3D {
       vehicles: Object.fromEntries(
         all.map((v) => {
           const price = v instanceof Train ? v.consist.reduce((n, car) => n + car.price, 0) : roadPrice(this.world.settings, v.type);
-          return [vehicleKey(v), { paid: price ? v.profit / price : 1, fresh: v.marks.length < 3 }];
+          return [vehicleKey(v), { paid: price ? v.profit / price : 1, fresh: Math.min(v.marks.length, closed) < 3, costs: expenses(v), old: v.before > 0 }];
         }),
       ),
     };

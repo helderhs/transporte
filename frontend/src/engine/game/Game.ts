@@ -128,8 +128,12 @@ export function runningCost(w: World, v: Orderable) {
   return Math.round(v.consist.reduce((n, c) => n + CAR_SPECS[c.spec].cost, 0) * RUNNING * w.settings.trainUpkeep);
 }
 
-/** O que um veículo rendeu, já sem o custo dele, neste mês e nos últimos doze. */
-export const earnings = (v: Orderable) => ({ month: v.profit - (v.marks.at(-1) ?? 0), year: v.profit - (v.marks.length < YEAR ? 0 : v.marks[0]) });
+/** Quanto uma conta andou neste mês e nos últimos doze. `marks` = quanto ela marcava em cada virada. */
+const lately = (now: number, marks: readonly number[]) => ({ month: now - (marks.at(-1) ?? 0), year: now - (marks.length < YEAR ? 0 : marks[0]) });
+/** O que um veículo rendeu, já sem o custo dele. */
+export const earnings = (v: Orderable) => lately(v.profit, v.marks);
+/** O que um veículo gastou: rodar e revisões. */
+export const expenses = (v: Orderable) => ({ ...lately(v.costs, v.costMarks), total: v.costs });
 
 /**
  * Um mundo em andamento: o mapa, os veículos, a economia e as companhias. É o mesmo no servidor e na tela de cada jogador: partindo do
@@ -735,6 +739,13 @@ export class Game {
     if (at) this.events.money?.(owner, at.x, at.y, amount, paid ? 'income' : 'service');
   }
 
+  /** O que um veículo gasta sai do saldo dele e do caixa do dono. */
+  private charge(v: Orderable, cost: number, why: Entry, at?: { x: number; y: number }) {
+    v.profit -= cost;
+    v.costs += cost;
+    this.earn(v.owner, -cost, why, at);
+  }
+
   /** Um passo da simulação: trens, trânsito, acidentes, economia e cidades. */
   step(dt = SIM_STEP) {
     const w = this.world;
@@ -764,7 +775,10 @@ export class Game {
     this.payRunning();
     if (this.townMonth >= 0 && Math.floor(day / 30) !== this.townMonth) {
       for (const c of w.companies) closeMonth(c);
-      for (const v of [...this.trains, ...this.fleet]) v.marks = [...v.marks, v.profit].slice(-YEAR);
+      for (const v of [...this.trains, ...this.fleet]) {
+        v.marks = [...v.marks, v.profit].slice(-YEAR);
+        v.costMarks = [...v.costMarks, v.costs].slice(-YEAR);
+      }
     }
     this.tickTowns();
   }
@@ -773,9 +787,7 @@ export class Game {
   private payRunning() {
     for (const v of [...this.trains, ...this.fleet]) {
       if (v instanceof Train ? v.inDepot || v.state === 'crashed' : v.inDepotId >= 0) continue;
-      const cost = runningCost(this.world, v);
-      v.profit -= cost;
-      this.earn(v.owner, -cost, v instanceof Train ? 'trainUpkeep' : 'roadUpkeep');
+      this.charge(v, runningCost(this.world, v), v instanceof Train ? 'trainUpkeep' : 'roadUpkeep');
     }
   }
 
@@ -853,9 +865,7 @@ export class Game {
         const n = v.notices.shift()!;
         if (n.kind === 'serviced') {
           const train = v instanceof Train;
-          const price = servicePrice(w, train);
-          v.profit -= price;
-          this.earn(v.owner, -price, 'service', (train ? w.railDepots : w.depots)[n.depot ?? -1]);
+          this.charge(v, servicePrice(w, train), 'service', (train ? w.railDepots : w.depots)[n.depot ?? -1]);
         } else this.events.notice?.(v, n);
       }
     }
