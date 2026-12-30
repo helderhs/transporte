@@ -1,6 +1,7 @@
 import { Rng } from '@engine/core/rng';
 import type { Command } from '@engine/game/commands';
 import { Game } from '@engine/game/Game';
+import type { Industry } from '@engine/world/industry';
 import { World } from '@engine/world/World';
 import { Terrain } from '@engine/world/types';
 import { buildNetwork, type NetworkResult } from './network';
@@ -42,5 +43,7 @@ export function sampleNetwork(tex: ProceduralTextures): NetworkResult {
     const out = g.apply(c, 1);
     if (import.meta.env.DEV && !out.ok) console.warn(`canteiro: ${c.type}: ${out.error}`);
   }
+  // ao lado de uma indústria a estação é a de carga
+  w.industries.push({ x: 7, y: 13, w: 1, h: 1 } as Industry);
   return buildNetwork(w, tex);
 }

@@ -33,6 +33,7 @@ import { waitsFor } from '@engine/sim/pbs';
 import { closedSignals, railNet, SIG_BOTH } from '@engine/sim/signals';
 import { crossingAhead, KMH_PER_TILE, Train } from '@engine/sim/Train';
 import {
+  adjacentStation,
   checkDepot,
   checkRailDepot,
   checkRoad,
@@ -106,8 +107,8 @@ import {
   type NetworkPools,
   type NetworkResult,
   type PropKind,
-  isFreightStation,
 } from './network';
+import { FREIGHT_GLASS, freightBack, isFreightStation, platformsOf, servesIndustry } from './freight';
 import { GAUGE } from './rails';
 import { RideCamera, TunnelInside, type RidePose } from './ride';
 import { ROAD_TOP } from './roads';
@@ -249,6 +250,8 @@ export class Scene3D {
   private session!: Session;
   private unsubWorld: (() => void) | null = null;
   private dirtyBounds: TileBounds | null = null;
+  /** como cada estação está desenhada: de carga (`true`) ou de passageiros */
+  private stationLooks = new Map<number, boolean>();
   /** pontes com obra embaixo desde a última reconstrução */
   private bridgesTouched = new Set<number>();
   private terrain!: TerrainResult;
@@ -785,6 +788,7 @@ export class Scene3D {
       this.markDirtyTile(b.x1, b.y1);
     }
     this.bridgesTouched.clear();
+    if (this.dirtyBounds) this.restyleStations();
     const d = this.dirtyBounds;
     this.dirtyBounds = null;
     if (!d) return;
@@ -796,6 +800,22 @@ export class Scene3D {
     if (updateLabels) this.buildLabels();
     this.life.invalidate();
     this.signalTimer = 0;
+  }
+
+  /** Crescer ou perder um pedaço pode fazer a estação virar de carga, ou deixar de ser: aí ela é refeita inteira. */
+  private restyleStations() {
+    const w = this.world;
+    for (const st of w.stations) {
+      const at = st.removed ? undefined : platformsOf(w, st);
+      if (!at?.length) {
+        this.stationLooks.delete(st.id);
+        continue;
+      }
+      const freight = isFreightStation(w, at[0].x, at[0].y);
+      const before = this.stationLooks.get(st.id);
+      this.stationLooks.set(st.id, freight);
+      if (before !== undefined && before !== freight) for (const t of at) this.markDirtyTile(t.x, t.y);
+    }
   }
 
   private renewArea(d: TileBounds, lazy: boolean) {
@@ -845,6 +865,8 @@ export class Scene3D {
     this.rebuildQueue.clear();
     this.areaQueue.length = 0;
     this.worldRoot.clear();
+    this.stationLooks.clear();
+    this.restyleStations();
     this.terrain?.dispose();
     this.terrain = buildTerrain(this.world, this.tex);
     const chunksPerSide = Math.ceil(this.world.size / CHUNK_SIZE);
@@ -1295,6 +1317,10 @@ export class Scene3D {
           tag = costTag(c.cost, c.reason, 'Ponto de passagem');
         } else {
           const { tiles: list, axis } = this.stationPlan();
+          // encostada numa estação, vira parte dela e fica com a mesma cara
+          const join = adjacentStation(w, list);
+          const cargo = servesIndustry(w, join >= 0 ? [...platformsOf(w, w.stations[join]), ...list] : list);
+          const back = freightBack(axis === 1);
           let cost = 0;
           let err: string | undefined;
           for (const t of list) {
@@ -1303,7 +1329,13 @@ export class Scene3D {
             if (c.ok && !c.noop) cost += c.cost;
             else if (!c.ok) err ??= c.reason;
             if (c.noop) continue;
-            models.push({ kind: isFreightStation(w, t.x, t.y) ? 'freight' : 'station', x: t.x, y: t.y, dir: axis === 0 ? 1 : 2, ok: c.ok });
+            if (!cargo) models.push({ kind: 'station', x: t.x, y: t.y, dir: axis === 0 ? 1 : 2, ok: c.ok });
+            else {
+              // o armazém fica só na via do fundo
+              const [bx, by] = [t.x + back[0], t.y + back[1]];
+              const behind = list.some((o) => o.x === bx && o.y === by) || (join >= 0 && w.inside(bx, by) && w.obj[w.idx(bx, by)] === Obj.Station && w.station[w.idx(bx, by)] === join);
+              models.push({ kind: behind ? 'freightDeck' : 'freight', x: t.x, y: t.y, dir: axis === 0 ? 1 : 0, ok: c.ok });
+            }
             // setas nas duas pontas de cada plataforma: é por onde os trilhos entram
             for (const dir of axis === 0 ? [1, 3] : [0, 2]) {
               const nx = t.x + EDGE_DX[dir];
@@ -2121,6 +2153,7 @@ export class Scene3D {
       this.terrain.water.setLook({ ...p.water, sun: p.sunColor, fog: p.fog });
     }
     for (const m of windowMaterials(this.tex)) m.emissiveIntensity = p.winEmissive;
+    FREIGHT_GLASS.emissiveIntensity = p.winEmissive;
     const { lamp, glow } = networkMaterials(this.tex);
     lamp.emissiveIntensity = p.lampEmissive;
     glow.opacity = p.halo;

@@ -22,6 +22,8 @@ const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCa
 
 interface Column<T> {
   label: string;
+  /** no lugar do nome, onde ele tomaria o espaço da lista */
+  icon?: ReactNode;
   num?: boolean;
   get: (r: T) => string | number;
 }
@@ -33,11 +35,13 @@ interface ListProps<T> {
   /** classe da grade de colunas */
   grid: string;
   empty: string;
+  /** quem fica em cima em qualquer ordem */
+  first?: (r: T) => boolean;
   row: (r: T) => ReactNode;
 }
 
 /** Lista com cabeçalho que ordena e campo de busca. A primeira coluna é sempre o nome. */
-function List<T extends { name: string }>({ rows, columns, grid, empty, row }: ListProps<T>) {
+function List<T extends { name: string }>({ rows, columns, grid, empty, first, row }: ListProps<T>) {
   const [sort, setSort] = useState({ col: 0, desc: false });
   const [query, setQuery] = useState('');
   const get = columns[sort.col].get;
@@ -46,8 +50,9 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, row }: L
     .sort((a, b) => {
       const x = get(a);
       const y = get(b);
+      const top = first ? Number(first(b)) - Number(first(a)) : 0;
       const d = typeof x === 'number' && typeof y === 'number' ? x - y : byText(String(x), String(y));
-      return (sort.desc ? -d : d) || byText(a.name, b.name);
+      return top || (sort.desc ? -d : d) || byText(a.name, b.name);
     });
 
   if (!rows.length) return <p className="dir-empty">{empty}</p>;
@@ -74,8 +79,9 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, row }: L
             // números interessam do maior para o menor; nomes, de A a Z
             onClick={() => setSort({ col: i, desc: sort.col === i ? !sort.desc : !!c.num })}
             aria-label={`Ordenar por ${c.label.toLowerCase()}`}
+            title={c.icon ? c.label : undefined}
           >
-            {c.label}
+            {c.icon ?? c.label}
             {sort.col === i && (sort.desc ? <ChevronDown size={12} /> : <ChevronUp size={12} />)}
           </button>
         ))}
@@ -303,9 +309,13 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: D
       )}
 
       {list === 'companies' && (
-        <button className="btn dir-ranking" onClick={onRanking} title="Ranking (J)">
-          <Trophy size={16} /> Ver o ranking
-        </button>
+        <div className="dir-online">
+          <i className="online-dot on" />
+          <span><b>{d.companies.filter((c) => c.online).length} online</b> de {d.companies.length}</span>
+          <button className="btn" onClick={onRanking} title="Ranking (J)">
+            <Trophy size={16} /> Ranking
+          </button>
+        </div>
       )}
       {list === 'companies' && (
         <List
@@ -313,17 +323,19 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: D
           rows={d.companies}
           columns={[
             { label: 'Companhia', get: (c) => c.name },
-            { label: 'Trens', num: true, get: (c) => c.trains },
-            { label: 'Rodoviários', num: true, get: (c) => c.road },
+            { label: 'Trens', icon: <TrainFront size={16} />, num: true, get: (c) => c.trains },
+            { label: 'Ônibus e caminhões', icon: <BusFront size={16} />, num: true, get: (c) => c.road },
           ]}
           grid="g-comp"
           empty="Ninguém entrou neste mundo ainda."
+          first={(c) => c.online}
           row={(c) => (
-            <div key={c.id} className="dir-row g-comp">
+            <div key={c.id} className={`dir-row g-comp ${c.online ? '' : 'away'}`}>
               <span className="dir-name">
+                <i className={`online-dot ${c.online ? 'on' : ''}`} role="img" aria-label={c.online ? 'Online' : 'Fora do jogo'} title={c.online ? 'Online agora' : 'Fora do jogo'} />
                 <i className="comp-color" style={{ background: c.color }} />
                 <b>{c.name}</b>
-                {c.me ? <small>você</small> : c.online && <small className="on">jogando</small>}
+                {c.me && <small>você</small>}
               </span>
               <span className="num">{fmtInt(c.trains)}</span>
               <span className="num">{fmtInt(c.road)}</span>

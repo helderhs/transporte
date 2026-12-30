@@ -301,13 +301,19 @@ kbd {
 /* com os jogadores são cinco abas na mesma largura: só a aberta diz quantos há */
 .dir-tabs.five button:not(.active) em:not(.alert) { display: none; }
 .dir-tabs.five button { gap: 0.25rem; padding: 0 0.3rem; font-size: 0.8125rem; }
-.g-comp { grid-template-columns: minmax(0, 1fr) 3.2rem 6rem; }
+.g-comp { grid-template-columns: minmax(0, 1fr) 2.6rem 2.6rem; }
 .comp-color { flex: none; width: 0.85rem; height: 0.85rem; border-radius: 0.2rem; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18); }
 .dir-name small { flex: none; padding: 0 0.35rem; border-radius: 0.2rem; background: var(--hover); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
 .dir-name small.on { background: #1f4a30; color: #b9f5c9; }
 
 /* ranking dos jogadores */
-.dir-ranking { margin: 0.35rem 0.5rem 0.1rem; justify-content: center; }
+.dir-online { display: flex; align-items: center; gap: 0.5rem; margin: 0.35rem 0.5rem 0.1rem; padding-left: 0.5rem; }
+.dir-online span { flex: 1; color: var(--muted); }
+.dir-online b { color: var(--text); }
+/* online: cheia e verde; fora: só o aro, para não depender da cor */
+.online-dot { flex: none; width: 0.6rem; height: 0.6rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px #6b7a85; }
+.online-dot.on { background: #46d17f; box-shadow: 0 0 0 2px rgb(70 209 127 / 0.22); }
+.dir-row.away .dir-name b { color: var(--muted); }
 .modal.ranking { display: flex; flex-direction: column; width: 72rem; max-width: calc(100vw - 3rem); max-height: calc(100vh - 3rem); padding-bottom: 0.9rem; overflow: hidden; }
 .ranking .modal-head { margin-bottom: 0.25rem; }
 .rank-lead { margin: 0 0 0.75rem; color: var(--muted); }

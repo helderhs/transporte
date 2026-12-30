@@ -4,11 +4,12 @@ import { markShared } from './dispose';
 import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
 import { type BridgeMaterials, buildBridgeDeck3D, buildBridgeHead3D, buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, makeSignalGeo, stationModel } from './network';
+import { freightModel } from './freight';
 import { GAUGE } from './rails';
 import { ELEV } from './terrain';
 
 /** Construções que aparecem como maquete antes de existir. */
-export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal' | 'head' | 'span' | 'roadHead' | 'roadSpan';
+export type GhostKind = 'station' | 'freight' | 'freightDeck' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal' | 'head' | 'span' | 'roadHead' | 'roadSpan';
 
 export interface PreviewModel {
   kind: GhostKind;
@@ -124,9 +125,12 @@ const BRIDGE_PAINT: BridgeMaterials = {
 const bridgeHead = (road: boolean) => () => at0((g) => buildBridgeHead3D(g, -0.5, -0.5, 1, 0, 0, 0, road, BRIDGE_PAINT, 1));
 const bridgeSpan = (road: boolean) => () => at0((g) => buildBridgeDeck3D(g, -0.5, -0.5, 0, 0, 0, road, BRIDGE_PAINT, false, 1));
 
+const freight = (shed: boolean) => () => new THREE.Group().add(freightModel({ shed, ends: [false, false], more: !shed, crane: false, step: 0 }, companyPaint(1)), trackModel());
+
 const MODELS: Record<GhostKind, () => THREE.Object3D> = {
-  station: () => new THREE.Group().add(stationModel(false, companyPaint(1)), trackModel()),
-  freight: () => new THREE.Group().add(stationModel(true, companyPaint(1)), trackModel()),
+  station: () => new THREE.Group().add(stationModel(companyPaint(1)), trackModel()),
+  freight: freight(true),
+  freightDeck: freight(false),
   raildepot: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'rail', 1)),
   garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'road', 1)),
   bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [], 1)),

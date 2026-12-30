@@ -5,7 +5,9 @@ import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
 import type { Piece } from '@engine/sim/catalog';
+import type { Train } from '@engine/sim/Train';
 import { MONTHS_KEPT, profitOf } from '@engine/world/company';
+import { Terrain } from '@engine/world/types';
 import { flatRow } from './helpers';
 
 const world = (settings: Partial<WorldSettings> = {}, seed = 77) => {
@@ -47,6 +49,54 @@ function line(g: Game, by: number, skip = 0) {
   ok(g, by, { type: 'stop', key, on: false });
   return { ...at, key, depot, stations: mine };
 }
+
+/** Uma mina a `hill` níveis acima da linha, com um trem buscando carvão lá. O que chegou à estação e o que o trem levou. */
+function mine(hill: number) {
+  const g = world();
+  const w = g.world;
+  g.company(1)!.money = 1e8;
+  const X = 20;
+  const Y = 40;
+  for (let y = Y - 24; y <= Y + 10; y++) {
+    for (let x = X - 10; x <= X + 70; x++) {
+      const i = w.idx(x, y);
+      w.obj[i] = w.objData[i] = w.road[i] = w.foundation[i] = 0;
+      w.terrain[i] = Terrain.Grass;
+      w.industryAt[i] = -1;
+      // a encosta sobe um nível por quadro logo atrás da estação
+      w.heights[y * (w.size + 1) + x] = 1 + Math.max(0, Math.min(hill, Y - y));
+    }
+  }
+  w.towns.length = 0;
+  const id = w.industries.length;
+  w.industries.push({ ...w.industries.find((d) => d.kind === 'coal')!, id, x: X + 4, y: Y - 7, w: 4, h: 4, out: {}, stock: {}, got: {} });
+  for (let y = Y - 7; y < Y - 3; y++) for (let x = X + 4; x < X + 8; x++) w.industryAt[w.idx(x, y)] = id;
+  g.eco.invalidate();
+  const row = (from: number, n: number) => Array.from({ length: n }, (_, k) => ({ x: X + from + k, y: Y }));
+  assert.equal(ok(g, 1, { type: 'track', pieces: row(1, 50).map((t) => ({ ...t, piece: 0 })) }).error, undefined);
+  const from = ok(g, 1, { type: 'station', tiles: row(3, 5), axis: 0 }).id!;
+  const to = ok(g, 1, { type: 'station', tiles: row(44, 5), axis: 0 }).id!;
+  const depot = ok(g, 1, { type: 'railDepot', x: X, y: Y, dir: 1 }).id ?? w.railDepots.length - 1;
+  const hopper: Piece = { spec: 'hopper', cargo: 'coal', flip: false, own: null };
+  const key = ok(g, 1, { type: 'assemble', depot, pieces: [engine, hopper, hopper, hopper] }).key!;
+  for (const target of [from, to]) ok(g, 1, { type: 'orders', key, action: { type: 'add', kind: 'station', target } });
+  ok(g, 1, { type: 'stop', key, on: false });
+  const t = g.find(key) as Train;
+  let most = 0;
+  for (let k = 0; k < 6000; k++) {
+    g.step();
+    most = Math.max(most, t.holds.reduce((n, h) => n + h.amount, 0));
+  }
+  const st = w.stations[from];
+  return { gets: g.eco.supplies(st, 'coal'), waiting: st.cargo!.coal.waiting, left: w.stations[to].cargo?.coal?.waiting ?? 0, made: w.industries[id].out!.coal, most };
+}
+
+test('a estação recebe a mesma carga com a indústria em outra altura', () => {
+  const flat = mine(0);
+  assert.equal(flat.gets, true);
+  assert.ok(flat.most > 0, 'o trem levou carvão');
+  for (const hill of [1, 3]) assert.deepEqual(mine(hill), flat, `mina ${hill} níveis acima`);
+});
 
 test('ninguém mexe no que é do outro', () => {
   const g = world();

@@ -7,6 +7,7 @@ import type { World } from '@engine/world/World';
 import { dirKey, SIG_BOTH, signalFroms } from '@engine/sim/signals';
 import { bakeMeshes } from './bake';
 import { buildFences } from './fence';
+import { freightModel, freightTile, isFreightStation, stationTurned } from './freight';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { InstancePool, instanceSphere } from './instances';
 import { companyPaint } from './livery';
@@ -354,6 +355,8 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   const gates: CrossingGateEntry[] = [];
   /** o que se mexe ou pisca fica fora da malha única do bloco */
   const live = new Set<THREE.Object3D>();
+  /** miudezas da estação de carga: malha à parte, que some de longe */
+  const fine = new THREE.Group();
 
   /** Altura exata usando SOMENTE os cantos deste tile (evita vazar para o tile vizinho na borda!). */
   const zLocal = (tx: number, ty: number, u: number, v: number) => {
@@ -458,7 +461,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       }
 
       if (o === Obj.Station) {
-        buildStation3D(group, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), props.lamp);
+        buildStation3D(group, fine, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), props);
       } else if (o === Obj.RoadStop) {
         buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), props.lamp, w.stations[w.station[i]].owner);
       } else if (o === Obj.Depot) {
@@ -524,6 +527,10 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   }
 
   bakeMeshes(group, live);
+  if (fine.children.length) {
+    bakeMeshes(fine);
+    group.add(fine);
+  }
 
   const fences = buildFences(w, { x0: bx0, y0: by0, x1: bx1, y1: by1 });
   for (const m of [...fences.near, ...fences.far]) group.add(m);
@@ -560,6 +567,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
     props,
     setDetail: (level) => {
       if (ties) ties.visible = level < 2;
+      fine.visible = level === 0;
       for (const m of fences.near) m.visible = level === 0;
       for (const m of fences.far) m.visible = level > 0;
     },
@@ -692,36 +700,45 @@ function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y:
   return { tileIdx, barA: a.pivot, barB: b.pivot, lampA: a.lamp, lampB: b.lamp };
 }
 
-/** Estação perto de indústria e longe de cidade: visual de carga (doca, guindaste) em vez da cobertura de vidro. */
-export function isFreightStation(w: World, x: number, y: number) {
-  const nearInd = w.industries.some((ind) => Math.hypot(ind.x + ind.w * 0.5 - x, ind.y + ind.h * 0.5 - y) < 6.5);
-  return nearInd && !w.towns.some((t) => Math.hypot(t.x - x, t.y - y) < 7);
-}
+const FLAT = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
 
-/** O trilho da plataforma corre ao longo de y (e não de x)? */
-export const stationTurned = (w: World, x: number, y: number, axis: number) => axis !== 0 && w.track[w.idx(x, y)] !== 1 << TRACK_X;
-
-function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axis: number, baseY: number, lampMats: THREE.Matrix4[]) {
-  // estação próxima a indústria (longe de cidade) ganha visual industrial de carga!
-  const isFreight = isFreightStation(w, x, y);
+function buildStation3D(parent: THREE.Group, fine: THREE.Group, w: World, x: number, y: number, axis: number, baseY: number, props: Record<PropKind, THREE.Matrix4[]>) {
+  const i = w.idx(x, y);
+  const paint = companyPaint(w.railOwner[i]);
   const turned = stationTurned(w, x, y, axis);
-  const crane = Math.abs(x + y) % 3 === 1 || Math.abs(x * 3 + y) % 4 === 0;
-  const g = stationModel(isFreight, companyPaint(w.railOwner[w.idx(x, y)]), crane);
+  const freight = isFreightStation(w, x, y) ? freightTile(w, x, y) : null;
+  const details = new THREE.Group();
+  const g = freight ? freightModel(freight, paint, details) : stationModel(paint);
   g.position.set(x + 0.5, baseY, y + 0.5);
-  if (turned) g.rotation.y = -Math.PI / 2;
+  // a de carga vira para o outro lado: o armazém tem de ficar no fundo
+  g.rotation.y = turned ? (freight ? Math.PI / 2 : -Math.PI / 2) : 0;
   parent.add(g);
+  g.updateMatrix();
+  const at = (u: number, h: number, v: number) => new THREE.Matrix4().setPosition(new THREE.Vector3(u, h, v).applyMatrix4(g.matrix));
 
-  // luminárias: uma sob a marquise da estação de carga, duas sob a cobertura de vidro
-  const lamps: [number, number, number][] = isFreight ? [[0, 0.58, turned ? 0 : -0.26]] : [-0.26, 0.26].map((l) => (turned ? [0, 0.72, l] : [l, 0.72, 0]));
-  for (const [lx, ly, lz] of lamps) lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5 + lx, baseY + ly, y + 0.5 + lz));
+  if (!freight) {
+    for (const u of [-0.26, 0.26]) props.lamp.push(at(u, 0.72, 0));
+    return;
+  }
+  g.matrix.decompose(details.position, details.quaternion, details.scale);
+  fine.add(details);
+  // luz embaixo do beiral do armazém e postes nas plataformas abertas
+  if (freight.shed) props.lamp.push(at(-0.25, 0.505, -0.225).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
+  if (freight.crane || freight.step % 2) return;
+  const v = freight.more ? 0.5 : 0.455;
+  props.post.push(at(0, 0.14, v));
+  props.lamp.push(at(0, 0.59, v));
+  // o clarão no chão não passa da beirada da plataforma
+  const wide = freight.more ? 0.6 : 0.3;
+  props.glow.push(at(0, 0.143, freight.more ? 0.5 : 0.34).multiply(new THREE.Matrix4().makeRotationFromQuaternion(g.quaternion)).scale(new THREE.Vector3(1, 1, wide)).multiply(FLAT));
 }
 
-/** Um quadro de estação centrado na origem, com os trilhos ao longo de x. A prévia de construção (`ghost.ts`) usa o mesmo desenho. */
-export function stationModel(isFreight: boolean, paint: THREE.Material, crane = false) {
+/** Um quadro de estação de passageiros centrado na origem, com os trilhos ao longo de x. A prévia de construção (`ghost.ts`) usa o mesmo desenho. */
+export function stationModel(paint: THREE.Material) {
   const g = new THREE.Group();
 
-  const platMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xaba396 : 0xcfcac0, roughness: 0.85 });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xd97d38 : 0xf5c04e, roughness: 0.48 });
+  const platMat = new THREE.MeshStandardMaterial({ color: 0xcfcac0, roughness: 0.85 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf5c04e, roughness: 0.48 });
   const frameMat = new THREE.MeshStandardMaterial({ color: 0x263342, roughness: 0.42, metalness: 0.68 });
   const benchMat = new THREE.MeshStandardMaterial({ color: 0x8f6642, roughness: 0.85 });
 
@@ -736,79 +753,9 @@ export function stationModel(isFreight: boolean, paint: THREE.Material, crane = 
     stripe.position.set(0, 0.146, s > 0 ? s - 0.13 : s + 0.13);
     g.add(stripe);
 
-    if (!isFreight) {
-      const bench = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.07), benchMat);
-      bench.position.set(0, 0.165, s > 0 ? s + 0.05 : s - 0.05);
-      g.add(bench);
-    }
-  }
-
-  if (isFreight) {
-    // estação de carga industrial coberta: plataforma de concreto, estrutura metálica em pórtico,
-    // galpão lateral de carga (variado por posição) e guindaste apoiado em colunas reais!
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x36414f, roughness: 0.45, metalness: 0.62 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.68, metalness: 0.35 });
-    const brickMat = new THREE.MeshStandardMaterial({ color: 0x9c5742, roughness: 0.86 });
-
-    // colunas de aço do pórtico apoiadas na plataforma (nada flutuando!)
-    const colGeo = new THREE.BoxGeometry(0.055, 0.56, 0.055);
-    for (const cx of [-0.42, 0.42]) {
-      for (const cz of [-0.4, 0.4]) {
-        const col = new THREE.Mesh(colGeo, steelMat);
-        col.position.set(cx, 0.42, cz);
-        col.castShadow = true;
-        g.add(col);
-      }
-    }
-
-    // cobertura inclinada metálica elegante de um lado da plataforma (deixa o meio aberto pro guindaste!)
-    const canopyShape = new THREE.Shape();
-    canopyShape.moveTo(-0.22, 0);
-    canopyShape.lineTo(0.22, 0);
-    canopyShape.lineTo(0.22, 0.04);
-    canopyShape.lineTo(-0.22, 0.11);
-    canopyShape.closePath();
-    const canopyGeo = new THREE.ExtrudeGeometry(canopyShape, { depth: 1.0, bevelEnabled: false });
-    canopyGeo.translate(0, 0, -0.5);
-    canopyGeo.rotateY(Math.PI / 2);
-    const canopy = new THREE.Mesh(canopyGeo, roofMat);
-    canopy.position.set(0, 0.61, -0.34);
-    canopy.castShadow = true;
-    canopy.receiveShadow = true;
-    g.add(canopy);
-
-    // parede de fundo do galpão de expedição com doca (não tampa a linha do trem!)
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.42, 0.12), brickMat);
-    backWall.position.set(0, 0.35, -0.41);
-    backWall.castShadow = true;
-    backWall.receiveShadow = true;
-    g.add(backWall);
-
-    // porta de doca escura no fundo
-    const dockDoor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.04), new THREE.MeshStandardMaterial({ color: 0x22262d, roughness: 0.9 }));
-    dockDoor.position.set(0, 0.28, -0.34);
-    g.add(dockDoor);
-
-    // pórtico de guindaste amarelo-industrial (só 1 a cada 3 tiles, com vigas laterais e cabo!)
-    if (crane) {
-      const craneTop = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.075, 0.88), stripeMat);
-      craneTop.position.set(0, 0.68, 0);
-      craneTop.castShadow = true;
-      g.add(craneTop);
-      // pernas diagonais do pórtico
-      for (const cz of [-0.4, 0.4]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.56, 0.06), steelMat);
-        leg.position.set(0, 0.42, cz);
-        leg.castShadow = true;
-        g.add(leg);
-      }
-      // carro do guindaste no meio
-      const trolley = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.18), steelMat);
-      trolley.position.set(0, 0.61, 0.18);
-      g.add(trolley);
-    }
-
-    return g;
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.07), benchMat);
+    bench.position.set(0, 0.165, s > 0 ? s + 0.05 : s - 0.05);
+    g.add(bench);
   }
 
   const glassMat = new THREE.MeshStandardMaterial({

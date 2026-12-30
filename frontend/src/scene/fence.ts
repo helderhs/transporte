@@ -4,6 +4,7 @@ import { bit, PIECE_EDGES } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, Obj } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type { TileBounds } from './dispose';
+import { freightBack, freightTile, isFreightStation, stationTurned } from './freight';
 import { companyMaterial, OWN } from './livery';
 import { StripBuilder, type PathPoint } from './strips';
 import { ELEV } from './terrain';
@@ -167,6 +168,8 @@ class Yard {
     const ways = this.at(x, y);
     if (!ways.length || !w.railOwner[i] || w.road[i] || o === Obj.Tunnel || o === Obj.BridgeHead) return [];
     const platform = o === Obj.Station;
+    // no fundo da estação de carga quem fecha é a parede do armazém
+    const wall = platform && isFreightStation(w, x, y) && freightTile(w, x, y).shed ? freightBack(stationTurned(w, x, y, w.objData[i])) : null;
     const depot = o === Obj.RailDepot ? w.railDepots[w.objData[i]] : undefined;
     const out: Run[] = [];
     for (const way of ways) {
@@ -181,6 +184,7 @@ class Yard {
       }
       const steps = way.curve.curved ? 12 : 8;
       for (const side of [-1, 1]) {
+        if (wall && (way.line[0].dx * wall[1] - way.line[0].dy * wall[0]) * side > 0.5) continue;
         const point = (t: number): FencePoint => {
           const q = curveAt(way.curve, t);
           const nx = -q.dy * side;

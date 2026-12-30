@@ -5,7 +5,7 @@ import { CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import { Obj, type Station } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { LiveBatch } from './instances';
-import { isFreightStation, stationTurned } from './network';
+import { isFreightStation, stationTurned } from './freight';
 import { WALK_TOP } from './roads';
 import { makeHeapGeo } from './scenery';
 import { ELEV } from './terrain';
@@ -245,8 +245,10 @@ export class WorldLife {
       const turned = rail ? stationTurned(w, t.x, t.y, w.objData[i]) : ((w.objData[i] >> 1) & 1) === 1;
       const base = w.surfaceZ(t.x + 0.5, t.y + 0.5) * ELEV + (rail ? 0.14 : truckStop ? 0.02 : WALK_TOP);
       /** ponto do tile: `u` ao longo da via, `v` para o lado */
-      const at = (u: number, v: number): [number, number] => (turned ? [t.x + 0.5 - v, t.y + 0.5 + u] : [t.x + 0.5 + u, t.y + 0.5 + v]);
-      const turn = turned ? -Math.PI / 2 : 0;
+      // a estação de carga vira para o outro lado (`freightBack`)
+      const spin = !turned ? 0 : freight ? 1 : -1;
+      const at = (u: number, v: number): [number, number] => (spin ? [t.x + 0.5 + v * spin, t.y + 0.5 - u * spin] : [t.x + 0.5 + u, t.y + 0.5 + v]);
+      const turn = (spin * Math.PI) / 2;
 
       // cada tile recebe a sua parte; o lugar de cada um sai sempre igual, então a fila cresce sem embaralhar
       const mine = Math.min(rail ? 16 : 9, Math.floor(people / n) + (k < people % n ? 1 : 0));
