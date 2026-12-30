@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { WorldSettings } from '@engine/game/settings';
 import type { Command, SystemCommand } from '@engine/game/commands';
+import { CHAT_KEPT, type ChatLine } from '@engine/game/protocol';
 import type { Db, Queryable } from '../database/db';
 
 /** Um mundo na tabela. */
@@ -60,6 +61,18 @@ export async function writeSnapshot(db: Db, id: string, s: { seq: number; tick: 
     await q.query('DELETE FROM world_commands WHERE world_id = $1 AND seq <= (SELECT min(seq) FROM world_snapshots WHERE world_id = $1)', [id]);
     await q.query('UPDATE worlds SET tick = $2, day = $3, saved_at = now() WHERE id = $1', [id, s.tick, s.day]);
   });
+}
+
+/** As últimas falas do chat, da mais antiga à mais nova. */
+export async function readChat(db: Queryable, id: string): Promise<ChatLine[]> {
+  const { rows } = await db.query<ChatLine>('SELECT at, company, body AS text FROM world_chat WHERE world_id = $1 ORDER BY at DESC LIMIT $2', [id, CHAT_KEPT]);
+  return rows.map((r) => numbers(r, 'at')).reverse();
+}
+
+/** Guarda uma fala e apaga as anteriores a `oldest`. */
+export async function writeChat(db: Queryable, id: string, line: ChatLine, oldest: number) {
+  await db.query('INSERT INTO world_chat (world_id, at, company, body) VALUES ($1, $2, $3, $4)', [id, line.at, line.company, line.text]);
+  await db.query('DELETE FROM world_chat WHERE world_id = $1 AND at < $2', [id, oldest]);
 }
 
 /**

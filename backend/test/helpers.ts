@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import WebSocket from 'ws';
 import type { Command } from '@engine/game/commands';
 import type { Game } from '@engine/game/Game';
-import type { ClientMessage, ServerMessage, WorldState } from '@engine/game/protocol';
+import type { ChatLine, ClientMessage, ServerMessage, WorldState } from '@engine/game/protocol';
 import { WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame } from '@engine/game/snapshot';
 import { Obj } from '@engine/world/types';
@@ -89,6 +89,7 @@ export class Player {
   resumed = false;
   copies = 0;
   notes: string[] = [];
+  chat: ChatLine[] = [];
   refused: { n: number; error: string }[] = [];
   mismatch = 0;
   checked = 0;
@@ -127,6 +128,7 @@ export class Player {
       this.seq = m.seq;
     } else if (m.t === 'state') this.state = m.state;
     else if (m.t === 'note') this.notes.push(m.text);
+    else if (m.t === 'chat') this.chat.push(...m.lines);
     else if (m.t === 'no') {
       this.refused.push(m);
       this.waiting.get(m.n)?.({ ok: false, error: m.error });

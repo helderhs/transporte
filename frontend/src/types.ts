@@ -28,7 +28,7 @@ export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries' | 'companies';
 
 /** Diálogos no meio da tela; só o mapa e a oficina deixam o jogo andando atrás. */
-export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop';
+export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop' | 'ranking';
 
 /** O que pode ser aberto e localizado no mapa. */
 export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
@@ -138,6 +138,18 @@ export interface CompanyRowData {
   online: boolean;
   trains: number;
   road: number;
+}
+
+/** Uma companhia no ranking do mundo. */
+export interface RankingRowData extends CompanyRowData {
+  stations: number;
+  money: number;
+  /** o caixa mais o valor de revenda da frota */
+  worth: number;
+  /** lucro de cada mês do último ano, do mais antigo ao que ainda corre */
+  months: number[];
+  /** a soma deles */
+  profit: number;
 }
 
 /** Listas da aba aberta (as outras vêm vazias) e quantos itens cada aba tem. */
@@ -317,6 +329,8 @@ export interface GameUIState {
   company: { id: number; name: string; color: number; taken: readonly number[] };
   /** o mundo de vários jogadores (null = jogando sozinho) */
   world: WorldStatus | null;
+  /** quem joga neste mundo (vazio = jogando sozinho) */
+  people: { id: number; name: string; color: string }[];
   /** multiplicadores e limites deste mundo */
   rules: WorldSettings;
   /** pode pausar e mudar a velocidade */
@@ -363,6 +377,8 @@ export interface GameUIState {
   /** viajando com um veículo: na cabine ou por trás dele */
   ride: { key: string; view: 'cab' | 'chase' } | null;
   dialog: DialogId | null;
+  /** só com o ranking aberto; fechado, vem vazio */
+  ranking: RankingRowData[];
   workshop: WorkshopData | null;
   steps: FirstSteps;
 }

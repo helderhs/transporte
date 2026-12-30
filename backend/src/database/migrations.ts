@@ -77,6 +77,19 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    id: '002_chat',
+    sql: `
+      -- as últimas falas do chat de cada mundo; at: ms desde 1970
+      CREATE TABLE world_chat (
+        world_id uuid NOT NULL REFERENCES worlds ON DELETE CASCADE,
+        at bigint NOT NULL,
+        company integer NOT NULL,
+        body text NOT NULL,
+        PRIMARY KEY (world_id, at)
+      );
+    `,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

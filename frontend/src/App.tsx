@@ -3,12 +3,14 @@ import { COMPANY_COLORS } from '@engine/world/company';
 import { CalendarDays, CircleAlert, CircleCheck, CloudOff, Info, Moon, Newspaper, Pause, Save, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BuildDock } from './components/BuildDock';
+import { Chat } from './components/Chat';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
 import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
 import { TagCard } from './components/TagCard';
+import { Ranking } from './components/Ranking';
 import { WorldMap } from './components/WorldMap';
 import { PhotoBar } from './components/PhotoBar';
 import { RideBar } from './components/RideBar';
@@ -16,7 +18,7 @@ import { SidePanels } from './components/SidePanels';
 import { SkyClock } from './components/SkyClock';
 import { VehiclePanel } from './components/VehiclePanel';
 import { Workshop } from './components/Workshop';
-import { fmtDate, fmtMoney, hexColor } from './format';
+import { fmtDate, fmtHour, fmtMoney, hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
 import type { Session } from './session/Session';
@@ -50,6 +52,7 @@ const INITIAL: GameUIState = {
   money: SOLO.money,
   company: { id: 1, name: '', color: COMPANY_COLORS[0].hex, taken: [] },
   world: null,
+  people: [],
   rules: SOLO,
   boss: true,
   speed: 1,
@@ -87,6 +90,7 @@ const INITIAL: GameUIState = {
   photo: false,
   ride: null,
   dialog: null,
+  ranking: [],
   workshop: null,
   steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, running: false, earned: false },
 };
@@ -113,8 +117,6 @@ export interface AppProps {
   open?: () => Promise<Session>;
   onLeave?: () => void;
 }
-
-const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
 export default function App({ open, onLeave }: AppProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -237,7 +239,7 @@ export default function App({ open, onLeave }: AppProps) {
               </button>
             ))}
             {world && (
-              <button onClick={() => s()?.saveWorld()} title={`Salvar o mundo agora${world.savedAt ? ` (última vez às ${clock.format(world.savedAt)})` : ''}`} aria-label="Salvar o mundo agora">
+              <button onClick={() => s()?.saveWorld()} title={`Salvar o mundo agora${world.savedAt ? ` (última vez às ${fmtHour(world.savedAt)})` : ''}`} aria-label="Salvar o mundo agora">
                 <Save size={16} />
               </button>
             )}
@@ -260,7 +262,9 @@ export default function App({ open, onLeave }: AppProps) {
         </p>
       )}
 
-      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} />
+      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} onRanking={() => s()?.setDialog('ranking')} />
+
+      {world && !loading && <Chat key={world.id} world={world} me={ui.company.id} people={ui.people} away={!!ui.dialog || ui.photo} onSay={(text) => s()?.talk(text) ?? false} />}
 
       <SidePanels
         ui={ui}
@@ -370,6 +374,7 @@ export default function App({ open, onLeave }: AppProps) {
       {ui.dialog === 'workshop' && ui.workshop && (
         <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} rules={ui.rules} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
       )}
+      {ui.dialog === 'ranking' && world && <Ranking rows={ui.ranking} world={world.name} onClose={closeDialog} />}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}

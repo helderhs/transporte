@@ -37,6 +37,32 @@ export interface WorldState {
   savedAt: number | null;
 }
 
+/** Uma fala no chat do mundo. Não faz parte da simulação. */
+export interface ChatLine {
+  /** quando foi dita (ms desde 1970); nunca se repete no mesmo mundo, então serve de número da fala */
+  at: number;
+  /** de que companhia */
+  company: number;
+  text: string;
+}
+
+/** Letras de uma fala. */
+export const CHAT_MAX = 200;
+/** Falas guardadas de cada mundo: é o que vê quem entra depois. */
+export const CHAT_KEPT = 100;
+
+/** O que se guarda de uma fala: sem quebras, sem caracteres de controle ou que viram o texto, sem acentos empilhados. '' = não sobrou nada. */
+export function cleanChat(s: string): string {
+  const text = s
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '')
+    .replace(/(\p{M}{3})\p{M}+/gu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_MAX);
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text) ? text : '';
+}
+
 export type ServerMessage =
   /** entrou: em seguida vem o mundo em binário; `resume` = basta o que falta desde onde parou, e o mundo não vem */
   | { t: 'hello'; world: string; name: string; me: number; conn: number; admin: boolean; seq: number; resume: boolean; state: WorldState }
@@ -45,12 +71,15 @@ export type ServerMessage =
   /** comando que nem chegou a ser cumprido */
   | { t: 'no'; n: number; error: string; hint?: string }
   | { t: 'state'; state: WorldState }
+  /** falas do chat: todas as guardadas, na entrada; depois, uma de cada vez */
+  | { t: 'chat'; lines: ChatLine[] }
   | { t: 'note'; text: string };
 
 export type ClientMessage =
   | { t: 'cmd'; n: number; c: Command }
   | { t: 'speed'; v: number }
   | { t: 'save' }
+  | { t: 'chat'; text: string }
   /** a conta não bateu com a do servidor: manda o mundo de novo */
   | { t: 'lost'; tick: number };
 

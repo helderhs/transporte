@@ -210,6 +210,11 @@ export function loadGame(bytes: Uint8Array): Game {
     at += size;
   }
   w.companies = s.companies;
+  // mundos gravados antes do ranking não tinham estes dois
+  for (const c of w.companies) {
+    c.profit ??= 0;
+    c.months ??= [];
+  }
   for (const k of LISTS) (w as unknown as Saved['lists'])[k] = s.lists[k] ?? [];
   for (const i of s.signalTiles) w.signalTiles.add(i);
   for (const [k, v] of s.reservations) w.reservations.set(k, v);

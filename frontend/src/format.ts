@@ -4,6 +4,15 @@ const date = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', 
 export const fmtMoney = (v: number) => money.format(v);
 /** Dia do jogo (0 = 1º de janeiro de 1950) por extenso curto. */
 export const fmtDate = (day: number) => date.format(new Date(1950, 0, 1 + day)).replace(/\./g, '');
+const hour = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const longDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' });
+/** Hora de verdade (ms desde 1970): "14:05". */
+export const fmtHour = (at: number) => hour.format(at);
+/** Dia de verdade: "Hoje", "Ontem" ou "3 de maio". */
+export function fmtDay(at: number) {
+  const ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
+  return ago <= 0 ? 'Hoje' : ago === 1 ? 'Ontem' : longDay.format(at);
+}
 export const fmtInt = (v: number) => v.toLocaleString('pt-BR');
 export const fmtDays = (d?: number) => (d === undefined ? '—' : `${d.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} d`);
 

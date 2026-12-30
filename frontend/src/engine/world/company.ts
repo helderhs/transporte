@@ -8,6 +8,20 @@ export interface Company {
   name: string;
   color: number;
   money: number;
+  /** o que o mês que corre rendeu: fretes menos o custo de cada dia e as revisões (obras e compras não entram) */
+  profit: number;
+  /** o mesmo nos últimos meses fechados, do mais antigo ao mais novo */
+  months: number[];
+}
+
+/** Meses fechados que se guardam: com o que corre, um ano. */
+const MONTHS_KEPT = 11;
+
+export const newCompany = (id: number, name: string, color: number, money: number): Company => ({ id, name, color, money, profit: 0, months: [] });
+
+export function closeMonth(c: Company) {
+  c.months = [...c.months, c.profit].slice(-MONTHS_KEPT);
+  c.profit = 0;
 }
 
 export const COMPANY_COLORS: readonly { name: string; hex: number }[] = [

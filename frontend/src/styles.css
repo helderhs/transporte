@@ -301,6 +301,45 @@ kbd {
 .dir-name small { flex: none; padding: 0 0.35rem; border-radius: 0.2rem; background: var(--hover); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
 .dir-name small.on { background: #1f4a30; color: #b9f5c9; }
 
+/* ranking dos jogadores */
+.dir-ranking { margin: 0.35rem 0.5rem 0.1rem; justify-content: center; }
+.modal.ranking { display: flex; flex-direction: column; width: 72rem; max-width: calc(100vw - 3rem); max-height: calc(100vh - 3rem); padding-bottom: 0.9rem; overflow: hidden; }
+.ranking .modal-head { margin-bottom: 0.25rem; }
+.rank-lead { margin: 0 0 0.75rem; color: var(--muted); }
+.rank-lead b { color: var(--text); }
+.rank-scroll { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.ranking table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
+.ranking thead th { position: sticky; top: 0; z-index: 1; padding: 0.35rem 0.6rem; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); color: var(--muted); font-size: 0.875rem; font-weight: 600; text-align: left; white-space: nowrap; }
+.ranking thead button { display: inline-flex; align-items: center; gap: 0.15rem; color: var(--muted); font: inherit; }
+.ranking thead button svg { visibility: hidden; margin-right: -0.2rem; }
+.ranking thead button:hover, .ranking thead button.on { color: var(--text); }
+.ranking thead button.on svg { visibility: visible; }
+.ranking tbody tr + tr { border-top: 1px solid var(--line); }
+.ranking tbody td, .ranking tbody th { height: 3.5rem; padding: 0.35rem 0.6rem; font-weight: var(--regular); text-align: left; }
+.ranking tbody tr.me { background: var(--raised); }
+.ranking .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ranking tbody td.num { color: var(--muted); }
+.ranking tbody td.on { color: var(--text); font-weight: 700; }
+.ranking tbody td.neg { color: var(--bad); }
+.ranking tbody th { width: 34%; max-width: 0; }
+.ranking .dir-name { display: flex; align-items: center; gap: 0.5rem; }
+.ranking .dir-name b { overflow: hidden; font-size: 1rem; text-overflow: ellipsis; white-space: nowrap; }
+.ranking .rank-place { width: 2.6rem; padding-right: 0; font-size: 1.375rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+/* a barra compara com o primeiro lugar, na medida escolhida; o contorno salva as cores escuras */
+.rank-bar { display: block; height: 0.375rem; margin-top: 0.4rem; border-radius: 0 0.25rem 0.25rem 0; background: var(--sunk); }
+.rank-bar i { display: block; height: 100%; border-radius: inherit; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22); transition: width 0.25s ease-out; }
+.rank-profit > span { display: inline-block; min-width: 5.6rem; }
+.rank-months { width: 5.25rem; height: 1.625rem; margin-right: 0.35rem; vertical-align: middle; }
+.rank-months line { stroke: var(--line); }
+.rank-months rect { fill: var(--muted); }
+.rank-months rect.loss { fill: var(--bad); }
+.rank-months rect.hit { fill: transparent; }
+.rank-months g:hover rect:not(.hit) { fill: var(--text); }
+.rank-foot { margin: 0.7rem 0 0; color: var(--muted); font-size: 0.875rem; }
+@media (max-width: 1000px) { .rank-months { display: none; } .ranking tbody th { width: 26%; } }
+@media (max-width: 860px) { .ranking .rank-road, .ranking .rank-stations { display: none; } }
+@media (prefers-reduced-motion: reduce) { .rank-bar i { transition: none; } }
+
 /* o que é de outra companhia */
 .owned { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: var(--sunk); }
 .owned i { flex: none; width: 0.85rem; height: 0.85rem; border-radius: 0.2rem; }
@@ -763,7 +802,7 @@ kbd {
 .photo-bar .btn { display: flex; align-items: center; gap: 0.4rem; }
 
 /* viajando com um veículo */
-.app.riding > :not(.viewport, .ride-bar, .loading), .app.riding .labels-layer { visibility: hidden; }
+.app.riding > :not(.viewport, .ride-bar, .chat, .loading), .app.riding .labels-layer { visibility: hidden; }
 .ride-bar { position: absolute; left: 50%; bottom: var(--gap); transform: translateX(-50%); display: flex; align-items: center; gap: 0.9rem; max-width: calc(100vw - 2 * var(--gap)); padding: 0.45rem 0.45rem 0.45rem 0.85rem; }
 .ride-bar .btn { display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
 .ride-bar .btn + .btn { margin-left: -0.5rem; }
@@ -828,6 +867,42 @@ kbd {
 .toast.t-error > svg, .toast.t-error p { color: #ffd2c8; }
 .toast.t-success > svg { color: var(--good); }
 .toast.t-news > svg { color: var(--accent); }
+
+/* ------------------------------------------------------------ chat */
+
+/* Largura e altura cabem entre a borda e a barra de ferramentas, que ocupa uns 52rem no meio e, com muitas opções, deixa 16rem de cada lado. */
+.app { --chat-h: min(20rem, 42vh); --chat-lift: 0rem; }
+.chat { position: absolute; z-index: 3; left: var(--gap); bottom: var(--gap); }
+.chat:not(.open) { display: flex; align-items: flex-end; gap: 0.4rem; pointer-events: none; }
+.chat:not(.open) > * { pointer-events: auto; }
+.chat-btn { position: relative; flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; }
+.chat-btn:hover { background: var(--hover); }
+.chat-btn em { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.25rem; height: 1.25rem; padding: 0 0.3rem; border-radius: 0.7rem; background: var(--accent); color: var(--accent-ink); font-size: 0.75rem; font-weight: 700; line-height: 1.25rem; text-align: center; }
+/* o que alguém acabou de dizer, ao lado do botão */
+.chat-peek { display: flex; align-items: flex-start; gap: 0.5rem; max-width: clamp(10rem, 50vw - 30.2rem, 19rem); min-height: 2.75rem; padding: 0.6rem 0.8rem; text-align: left; animation: rise 0.18s ease-out; }
+.chat-peek .comp-color { margin-top: 0.2rem; }
+.chat-peek span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.chat ~ .tile-info { left: calc(var(--gap) + 3.15rem); }
+.chat:has(.chat-peek) ~ .tile-info, .chat.open ~ .tile-info { display: none; }
+
+.chat.open { bottom: calc(var(--gap) + var(--chat-lift)); display: flex; flex-direction: column; width: clamp(15rem, 50vw - 39.7rem, 22rem); height: var(--chat-h); animation: rise 0.14s ease-out; }
+/* a janela aberta divide a coluna com o chat */
+.chat.open ~ .win { max-height: calc(100vh - 5.5rem - var(--chat-h) - var(--chat-lift)); }
+.chat header { flex: none; display: flex; align-items: center; gap: 0.45rem; padding: 0.35rem 0.4rem 0.35rem 0.8rem; border-bottom: 1px solid var(--line); }
+.chat header svg { flex: none; color: var(--muted); }
+.chat header span { flex: 1; overflow: hidden; color: var(--muted); font-size: 0.875rem; text-overflow: ellipsis; white-space: nowrap; }
+.chat-log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0.2rem 0.8rem 0.7rem; user-select: text; }
+.chat-log h4 { margin: 0.6rem 0 0; color: var(--muted); font-size: 0.75rem; font-weight: 600; text-align: center; }
+.chat-log p { padding-left: 1.3rem; overflow-wrap: anywhere; }
+.chat-log p + p { margin-top: 0.35rem; }
+.chat-log .chat-empty { padding: 0.8rem 0 0; color: var(--muted); }
+.chat-who { display: flex; align-items: center; gap: 0.45rem; margin-top: 0.6rem; }
+.chat-who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-who small { flex: none; padding: 0 0.35rem; border-radius: 0.2rem; background: var(--hover); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.chat-who time { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
+.chat form { flex: none; display: flex; gap: 0.35rem; padding: 0.5rem; border-top: 1px solid var(--line); }
+.chat form input { flex: 1; height: 2.25rem; padding: 0 0.7rem; font-size: 0.9375rem; }
+.chat form .btn { width: 2.6rem; height: 2.25rem; padding: 0; }
 
 /* ------------------------------------------------------------ primeiros passos */
 
@@ -999,6 +1074,17 @@ kbd {
   [data-ui='large'] .dir { width: 19rem; }
   [data-ui='large'] .clock-date svg { display: none; }
   [data-ui='large'] .clock-date { min-width: 7.2rem; }
+}
+/* nem o chat cabe ao lado da barra: a conversa e o recado sobem, o botão fica */
+@media (max-width: 1260px) {
+  .app { --chat-lift: 5.25rem; }
+  .chat-peek { position: absolute; left: 0; bottom: 5.25rem; width: 15rem; max-width: none; }
+  .chat:has(.chat-peek) ~ .win { max-height: calc(100vh - 16rem); }
+}
+@media (max-width: 1560px) {
+  [data-ui='large'] .app { --chat-lift: 5.25rem; }
+  [data-ui='large'] .chat-peek { position: absolute; left: 0; bottom: 5.25rem; width: 15rem; max-width: none; }
+  [data-ui='large'] .chat:has(.chat-peek) ~ .win { max-height: calc(100vh - 16rem); }
 }
 /* sem largura para opções e dica juntas, a dica quebraria em várias linhas por cima do mapa */
 @media (max-width: 1340px) {

@@ -180,3 +180,28 @@ test('duas telas com jogadores diferentes chegam ao mesmo mundo, e a cópia grav
   assert.ok(x.equals(y), 'as duas telas, byte por byte');
   assert.ok(x.equals(z), 'a carregada, byte por byte');
 });
+
+test('o ranking: lucro de cada mês, valor da companhia, e mundo gravado antes dele', () => {
+  const g = world();
+  line(g, 1);
+  const c = g.company(1)!;
+  const before = c.money;
+  for (let n = 0; n < 12_000; n++) g.step();
+  const total = [...c.months, c.profit].reduce((a, b) => a + b, 0);
+  assert.ok(c.months.some((v) => v !== 0));
+  assert.ok(Math.abs(total - (c.money - before)) < 1e-6, 'sem obras nem compras, o lucro é o que entrou no caixa');
+  for (let n = 0; n < 8000; n++) g.step();
+  assert.equal(c.months.length, 11, 'guarda onze meses fechados');
+  assert.ok(g.worth(1) > c.money, 'a frota conta no valor');
+  assert.equal(g.worth(2), g.company(2)!.money, 'quem não tem frota vale o que tem em caixa');
+  assert.deepEqual(g.company(2)!.months, Array(11).fill(0));
+
+  for (const o of g.world.companies as Partial<typeof c>[]) {
+    delete o.profit;
+    delete o.months;
+  }
+  const old = loadGame(saveGame(g));
+  assert.deepEqual([old.company(1)!.profit, old.company(1)!.months], [0, []]);
+  for (let n = 0; n < 1300; n++) old.step();
+  assert.ok(old.company(1)!.months.length > 0);
+});

@@ -1,4 +1,4 @@
-import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, Video } from 'lucide-react';
+import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, Trophy, Video } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
@@ -168,10 +168,11 @@ export interface DirectoryProps {
   onSelect: (key: string) => void;
   onRide: (key: string) => void;
   onVisit: (kind: PlaceKind, id: number) => void;
+  onRanking: () => void;
 }
 
 /** Listas da companhia e do mapa: frota, estações, cidades e indústrias. */
-export function Directory({ ui, onTab, onSelect, onRide, onVisit }: DirectoryProps) {
+export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: DirectoryProps) {
   const { directory: d, list } = ui;
   const [fleet, setFleet] = useState<FleetKind>('rail');
   // abrir um veículo pelo mapa mostra a aba dele
@@ -297,6 +298,11 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit }: DirectoryPro
         />
       )}
 
+      {list === 'companies' && (
+        <button className="btn dir-ranking" onClick={onRanking} title="Ranking (J)">
+          <Trophy size={16} /> Ver o ranking
+        </button>
+      )}
       {list === 'companies' && (
         <List
           key="companies"

@@ -39,6 +39,8 @@ const HELP: [string, [string[], string][]][] = [
       [['Esc'], 'Cancelar, fechar ou abrir o menu'],
       [['G'], 'Ver as alturas do terreno'],
       [['N'], 'Mapa grande'],
+      [['J'], 'Ranking dos jogadores'],
+      [['Enter'], 'Chat do mundo'],
       [['P'], 'Modo foto'],
       [['M'], 'Ligar e desligar o som'],
       [['?'], 'Esta ajuda'],

@@ -43,7 +43,7 @@ export const DEFAULT_VOLUME = 0.65;
 export const MINI_ZOOM = 14;
 
 const KEY = 'ferrovias.interface';
-const DEFAULTS: Prefs = { scale: 1, fps: import.meta.env.DEV, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1 };
+const DEFAULTS: Prefs = { scale: 1, fps: true, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1 };
 
 function load(): Prefs {
   try {

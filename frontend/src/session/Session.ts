@@ -1,5 +1,6 @@
 import type { Command, SystemCommand } from '@engine/game/commands';
 import { SIM_STEP, type Game, type Outcome } from '@engine/game/Game';
+import type { ChatLine } from '@engine/game/protocol';
 
 /** Um comando que acabou de valer no mundo. */
 export interface Applied {
@@ -28,6 +29,8 @@ export interface WorldStatus {
   reason?: string;
   /** última gravação (relógio do navegador) */
   savedAt: number | null;
+  /** as últimas falas do chat; a cada fala nova, uma lista nova */
+  chat: readonly ChatLine[];
 }
 
 export interface SessionListener {
@@ -38,6 +41,8 @@ export interface SessionListener {
   replaced(): void;
   /** recado do servidor */
   told(text: string): void;
+  /** falas novas no chat (já em `status.chat`) */
+  talked(lines: ChatLine[]): void;
 }
 
 /** Quem faz o mundo andar: esta própria tela, ou um servidor que vários acompanham. */
@@ -55,6 +60,8 @@ export interface Session {
   advance(dt: number): number;
   /** grava o mundo agora (só quem administra) */
   save?(): void;
+  /** Diz algo no chat. false = sem conexão, não foi. */
+  talk?(text: string): boolean;
   listener: SessionListener | null;
   close(): void;
 }

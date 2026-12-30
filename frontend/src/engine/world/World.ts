@@ -1,5 +1,5 @@
 import { SOLO, type WorldSettings } from '../game/settings';
-import { COMPANY_COLORS, type Company } from './company';
+import { COMPANY_COLORS, newCompany, type Company } from './company';
 import type { Industry } from './industry';
 import {
   EDGE_DX,
@@ -122,7 +122,7 @@ export class World {
   ) {
     this.size = size;
     this.seed = seed;
-    this.companies = [{ id: 1, name: 'Sua companhia', color: COMPANY_COLORS[0].hex, money: settings.money }];
+    this.companies = [newCompany(1, 'Sua companhia', COMPANY_COLORS[0].hex, settings.money)];
     const n = size * size;
     this.terrain = new Uint8Array(n);
     this.variant = new Uint8Array(n);

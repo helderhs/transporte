@@ -11,7 +11,7 @@ import { releaseAll } from '../sim/pbs';
 import { RoadVehicle, trafficKey, type RoadTraffic } from '../sim/RoadVehicle';
 import { closedCrossings, Train, trainInDepot, updateTrain, type TrainNotice } from '../sim/Train';
 import type { VehicleKind } from '../sim/vehicleKinds';
-import { COMPANY_COLORS, freeColor, type Company } from '../world/company';
+import { closeMonth, COMPANY_COLORS, freeColor, newCompany, type Company } from '../world/company';
 import {
   applyRoad,
   applyTrack,
@@ -115,6 +115,7 @@ const done = (o: Partial<Outcome> = {}): Outcome => ({ ok: true, spent: 0, map: 
 
 export const roadPrice = (s: WorldSettings, type: RoadCargo) => Math.round((type === 'bus' ? COST.bus : COST.truck) * s.roadCost);
 export const roadResale = (s: WorldSettings, type: RoadCargo) => Math.round(roadPrice(s, type) * 0.5);
+const trainResale = (t: Train, day: number) => t.consist.reduce((s, c) => s + carValue(c, day), 0);
 export const servicePrice = (w: World, train: boolean) => Math.round(train ? COST.service * w.settings.trainUpkeep : (COST.service / 3) * w.settings.roadUpkeep);
 
 /** parte do preço que um veículo gasta por dia na rua (tripulação e combustível) */
@@ -230,6 +231,14 @@ export class Game {
     return this.world.companies[id - 1];
   }
 
+  /** Quanto vale uma companhia: o caixa mais o que a frota dela renderia se fosse vendida hoje. */
+  worth(id: number) {
+    let sum = this.company(id)?.money ?? 0;
+    for (const t of this.trains) if (t.owner === id && t.state !== 'crashed') sum += trainResale(t, this.day);
+    for (const v of this.fleet) if (v.owner === id) sum += roadResale(this.world.settings, v.type);
+    return sum;
+  }
+
   /** O que impede quem está construindo de demolir aqui, contando os veículos. O preço já é o deste mundo. */
   demolishCheck(x: number, y: number): Check {
     const w = this.world;
@@ -283,7 +292,7 @@ export class Game {
     switch (cmd.type) {
       case 'join': {
         const id = w.companies.length + 1;
-        w.companies.push({ id, name: cleanName(cmd.name) || `Companhia ${id}`, color: freeColor(w.companies, cmd.color), money: w.settings.money });
+        w.companies.push(newCompany(id, cleanName(cmd.name) || `Companhia ${id}`, freeColor(w.companies, cmd.color), w.settings.money));
         return done({ id });
       }
       case 'settings':
@@ -675,7 +684,7 @@ export class Game {
     if (v instanceof Train) {
       if (!v.inDepot || v.state === 'crashed') return refused('Só se vende trem dentro do depósito');
       releaseAll(w, v);
-      refund = v.consist.reduce((s, c) => s + carValue(c, this.day), 0);
+      refund = trainResale(v, this.day);
       this.trains = this.trains.filter((x) => x !== v);
     } else {
       if (v.inDepotId < 0) return refused('Só se vende veículo dentro da garagem');
@@ -706,6 +715,7 @@ export class Game {
     const c = this.company(owner);
     if (!c) return;
     c.money += amount;
+    c.profit += amount;
     if (at) this.events.money?.(owner, at.x, at.y, amount, why);
   }
 
@@ -736,6 +746,7 @@ export class Game {
     if (day === this.townDay) return;
     this.townDay = day;
     this.payRunning();
+    if (this.townMonth >= 0 && Math.floor(day / 30) !== this.townMonth) for (const c of w.companies) closeMonth(c);
     this.tickTowns();
   }
 

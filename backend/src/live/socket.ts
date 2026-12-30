@@ -66,6 +66,7 @@ export async function playRoutes(app: FastifyInstance, { db, hub }: { db: Db; hu
         if (n !== null) host.command(conn, n, m.c);
       } else if (m.t === 'speed') host.setSpeed(conn, m.v);
       else if (m.t === 'save') void host.askSave(conn);
+      else if (m.t === 'chat') host.talk(conn, m.text);
       else if (m.t === 'lost') void host.resend(conn, whole(m.tick) ?? -1);
     });
 

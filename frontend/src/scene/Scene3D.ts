@@ -53,7 +53,7 @@ import {
   stationAxisFor,
   structureTiles,
 } from '@engine/world/construction';
-import { COMPANY_COLORS } from '@engine/world/company';
+import { COMPANY_COLORS, type Company } from '@engine/world/company';
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
@@ -64,8 +64,10 @@ import type {
   CarView,
   CursorTagData,
   DepotPanelData,
+  CompanyRowData,
   DialogId,
   DirectoryData,
+  RankingRowData,
   GameUIState,
   HoverTileData,
   IndustryPanelData,
@@ -665,6 +667,10 @@ export class Scene3D {
         else if (at && at.kind !== 'vehicle') this.openPanel(at.kind, Number(at.id));
       },
       told: (text) => this.toast('info', text, undefined, 5000),
+      talked: (lines) => {
+        if (lines.some((l) => l.company !== session.me)) this.audio.play('chat');
+        this.emitUI();
+      },
     };
     game.world.player = session.me;
     game.events = this.gameEvents();
@@ -1978,7 +1984,7 @@ export class Scene3D {
     if (this.dialog) {
       // o mapa grande não para o jogo: a pausa continua valendo nele
       const map = this.dialog === 'map';
-      if (k === 'escape' || (map && k === 'n')) this.setDialog(null);
+      if (k === 'escape' || (map && k === 'n') || (this.dialog === 'ranking' && k === 'j')) this.setDialog(null);
       if (!map || (k !== ' ' && k !== 'g')) return;
     }
     if (this.rideKey) {
@@ -2001,6 +2007,7 @@ export class Scene3D {
     }
     if (k === 'c' && this.selectedKey) this.ride(this.selectedKey);
     else if (k === 'n') this.setDialog('map');
+    else if (k === 'j' && this.session.status) this.setDialog('ranking');
     else if (k === 'g') this.toggleRelief();
     else if (k === 'r') this.rotateStationAxis();
     else if (k === ' ') {
@@ -2137,6 +2144,11 @@ export class Scene3D {
   /** Grava o mundo agora (quem administra). */
   saveWorld() {
     this.session.save?.();
+  }
+
+  /** Diz algo no chat do mundo. false = sem conexão, não foi. */
+  talk(text: string) {
+    return this.session.talk?.(text) ?? false;
   }
 
   setVolume(v: number) {
@@ -2985,6 +2997,33 @@ export class Scene3D {
     };
   }
 
+  private companyRow(c: Company): CompanyRowData {
+    return {
+      id: c.id,
+      name: c.name,
+      color: hexColor(c.color),
+      me: c.id === this.session.me,
+      online: !!this.session.status?.online.includes(c.id),
+      trains: this.trains.filter((t) => t.owner === c.id).length,
+      road: this.fleet.filter((v) => v.owner === c.id).length,
+    };
+  }
+
+  private buildRanking(): RankingRowData[] {
+    if (this.dialog !== 'ranking') return [];
+    return this.world.companies.map((c) => {
+      const months = [...c.months, c.profit];
+      return {
+        ...this.companyRow(c),
+        stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.owner === c.id).length,
+        money: c.money,
+        worth: this.game.worth(c.id),
+        months,
+        profit: months.reduce((sum, v) => sum + v, 0),
+      };
+    });
+  }
+
   /** Só a aba aberta é montada; as outras informam apenas a quantidade. */
   private buildDirectory(): DirectoryData {
     const w = this.world;
@@ -2995,15 +3034,7 @@ export class Scene3D {
       companies:
         this.list !== 'companies' || !status
           ? []
-          : w.companies.map((c) => ({
-              id: c.id,
-              name: c.name,
-              color: hexColor(c.color),
-              me: c.id === this.session.me,
-              online: status.online.includes(c.id),
-              trains: this.trains.filter((t) => t.owner === c.id).length,
-              road: this.fleet.filter((v) => v.owner === c.id).length,
-            })),
+          : w.companies.map((c) => this.companyRow(c)),
       stations:
         this.list !== 'stations'
           ? []
@@ -3199,6 +3230,7 @@ export class Scene3D {
       money: own.money,
       company: { id: own.id, name: own.name, color: own.color, taken: status ? this.world.companies.filter((c) => c !== own).map((c) => c.color) : [] },
       world: status,
+      people: status ? this.world.companies.map((c) => ({ id: c.id, name: c.name, color: hexColor(c.color) })) : [],
       rules: this.world.settings,
       boss: !status || status.admin,
       speed: this.speed,
@@ -3236,6 +3268,7 @@ export class Scene3D {
       photo: this.photo,
       ride: this.rideKey ? { key: this.rideKey, view: this.rider.view } : null,
       dialog: this.dialog,
+      ranking: this.buildRanking(),
       workshop: this.buildWorkshopData(),
       steps: {
         openedVehicle: this.openedVehicle,

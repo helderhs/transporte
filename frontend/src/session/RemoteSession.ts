@@ -1,6 +1,6 @@
 import type { Command } from '@engine/game/commands';
 import { refused, type Game, type Outcome } from '@engine/game/Game';
-import { CLOSE, ENGINE, PULSE, TICKS_PER_SECOND, type ClientMessage, type ServerMessage, type WorldState } from '@engine/game/protocol';
+import { CHAT_KEPT, CLOSE, ENGINE, PULSE, TICKS_PER_SECOND, type ClientMessage, type ServerMessage, type WorldState } from '@engine/game/protocol';
 import { loadGame } from '@engine/game/snapshot';
 import { renew } from '../renew';
 import type { Session, SessionListener, WorldStatus } from './Session';
@@ -66,7 +66,7 @@ export class RemoteSession implements Session {
     private color: number,
     private entered: { done(): void; fail(e: Error): void } | null,
   ) {
-    this.status = { id, name: '', online: [], admin: false, open: true, hours: null, link: 'loading', savedAt: null };
+    this.status = { id, name: '', online: [], admin: false, open: true, hours: null, link: 'loading', savedAt: null, chat: [] };
     this.connect();
   }
 
@@ -150,6 +150,14 @@ export class RemoteSession implements Session {
       this.state(m.state);
     } else if (m.t === 'state') this.state(m.state);
     else if (m.t === 'note') this.listener?.told(m.text);
+    else if (m.t === 'chat') {
+      // ao voltar de uma queda a conversa vem inteira de novo
+      const last = this.status.chat.at(-1)?.at ?? 0;
+      const lines = m.lines.filter((l) => l.at > last);
+      if (!lines.length) return;
+      this.tell({ chat: [...this.status.chat, ...lines].slice(-CHAT_KEPT) });
+      this.listener?.talked(lines);
+    }
     else this.answer(`${this.conn}:${m.n}`, refused(m.error, m.hint));
   }
 
@@ -264,6 +272,10 @@ export class RemoteSession implements Session {
 
   save() {
     this.say({ t: 'save' });
+  }
+
+  talk(text: string) {
+    return this.status.link !== 'lost' && this.say({ t: 'chat', text });
   }
 
   /** O relógio do desenho: anda por igual, um pouco atrás do mundo, e corrige aos poucos a diferença. */

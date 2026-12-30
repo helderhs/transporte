@@ -2,7 +2,7 @@
  * Som do jogo, todo sintetizado na hora (nenhum arquivo de áudio). O navegador só deixa tocar depois do primeiro clique ou
  * tecla, então nada existe antes de `unlock`.
  */
-export type Fx = 'click' | 'build' | 'demolish' | 'error' | 'coin' | 'notice' | 'crash' | 'shutter';
+export type Fx = 'click' | 'build' | 'demolish' | 'error' | 'coin' | 'notice' | 'chat' | 'crash' | 'shutter';
 
 /** O que se ouve em volta da câmera neste quadro. */
 export interface Scenery {
@@ -180,6 +180,10 @@ export class Synth {
       case 'notice':
         this.tone(at, 660, 660, 0.22, 0.05 * gain);
         this.tone(at + 0.11, 880, 880, 0.34, 0.05 * gain);
+        break;
+      case 'chat':
+        this.tone(at, 523, 784, 0.08, 0.05 * gain);
+        this.tone(at + 0.09, 784, 988, 0.13, 0.045 * gain);
         break;
       case 'shutter':
         this.puff(at, 'highpass', 2600, 2600, 0.03, 0.12 * gain);
