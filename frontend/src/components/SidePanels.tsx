@@ -1,16 +1,16 @@
-import { Building2, BusFront, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, TrainFront } from 'lucide-react';
+import { Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
-import { CAR_SPECS, presetCost, TRAIN_PRESETS, type TrainKind } from '@engine/sim/catalog';
 import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { KMH_PER_TILE } from '@engine/sim/Train';
 import { COST } from '@engine/world/construction';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
 import { fmtInt, fmtMoney, ratingColor } from '../format';
-import type { CarView, GameUIState, PlaceKind, PlaceRef } from '../types';
+import type { CarView, DepotPanelData, GameUIState, PlaceKind, PlaceRef } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
+import { useArmed } from './useArmed';
 import { Section, Window } from './Window';
 
 /** Um item à venda, já com tudo o que a ficha mostra (o catálogo não muda durante o jogo). */
@@ -23,14 +23,6 @@ interface Offer<Id extends string> {
   view: CarView[];
 }
 
-const TRAINS = (Object.keys(TRAIN_PRESETS) as TrainKind[]).map((id): Offer<TrainKind> => {
-  const { label, cars } = TRAIN_PRESETS[id];
-  const cargo = cars.find(([, c]) => c)?.[1] ?? 'pax';
-  const units = cars.reduce((n, [car, c]) => n + (c ? (CAR_SPECS[car].capacity[c] ?? 0) : 0), 0);
-  const kmh = Math.round(Math.min(...cars.map(([car]) => CAR_SPECS[car].speed)) * KMH_PER_TILE);
-  return { id, cargo, label, spec: `${CAR_SPECS[cars[0][0]].name}, ${units} ${CARGO[cargo].unit}, até ${kmh} km/h`, cost: presetCost(id), view: cars.map(([spec, c]) => ({ spec, cargo: c, fill: 0.8 })) };
-});
-
 const ROAD_VEHICLES = (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id): Offer<RoadCargo> => {
   const s = ROAD_VEHICLE_SPEC[id];
   const bus = id === 'bus';
@@ -42,7 +34,7 @@ const GROUPS: { id: CargoGroup; label: string }[] = [
   { id: 'raw', label: 'Matéria-prima' },
   { id: 'product', label: 'Produtos' },
 ];
-/** a última prateleira aberta continua aberta no próximo depósito */
+/** a última prateleira aberta continua aberta na próxima garagem */
 let lastGroup: CargoGroup = 'people';
 
 export interface SidePanelsProps {
@@ -51,8 +43,13 @@ export interface SidePanelsProps {
   onSelect: (key: string) => void;
   onVisit: (kind: PlaceKind, id: number) => void;
   onClose: () => void;
-  onBuyTrain: (depotId: number, kind: TrainKind) => void;
-  onBuyRoad: (depotId: number, cargo: RoadCargo) => void;
+  onBuildTrain: (depotId: number) => void;
+  onChangeTrain: (key: string) => void;
+  /** `twinOf`: já vem com o nome e uma cópia das ordens deste */
+  onBuyRoad: (depotId: number, cargo: RoadCargo, twinOf?: string) => void;
+  /** abre o veículo para escolher por onde ele passa */
+  onRoute: (key: string) => void;
+  onSell: (key: string) => void;
   onAdCampaign: (townId: number) => void;
   onFundBuildings: (townId: number) => void;
 }
@@ -86,6 +83,84 @@ function Shop<Id extends string>({ title, offers, money, onBuy }: { title: strin
         );
       })}
     </Section>
+  );
+}
+
+/** Comprar um veículo igual a outro, com a rota dele: a janela não muda, dá para clicar várias vezes. */
+function CopyShop({ models, money, onBuy }: { models: DepotPanelData['models']; money: number; onBuy: (m: DepotPanelData['models'][number]) => void }) {
+  const [key, setKey] = useState('');
+  const m = models.find((q) => q.key === key) ?? models[0];
+  return (
+    <Section title="Igual a outro, com as mesmas ordens">
+      <div className="copy-shop">
+        <select value={m.key} onChange={(e) => setKey(e.target.value)} aria-label="Veículo a duplicar">
+          {models.map((q) => <option key={q.key} value={q.key}>{q.name}{q.route && `: ${q.route}`}</option>)}
+        </select>
+        <button className="btn main" disabled={m.cost > money} title={m.cost > money ? `Faltam ${fmtMoney(m.cost - money)}` : undefined} onClick={() => onBuy(m)}>
+          <Copy size={14} /> {fmtMoney(m.cost)}
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+/** Ônibus ou caminhão guardado na garagem. */
+function Parked({ v, money, onRoute, onCopy, onSell, onToggleStop }: { v: DepotPanelData['parked'][number]; money: number; onRoute: () => void; onCopy: () => void; onSell: () => void; onToggleStop: () => void }) {
+  const sale = useArmed(onSell);
+  return (
+    <div className="shed is-road">
+      <p>
+        <ConsistStrip cars={v.cars} />
+        <span><b>{v.name}</b><small className={v.orders ? '' : 'warn'}>{v.orders ? v.route : 'Sem rota ainda'}</small></span>
+      </p>
+      <div>
+        <button className={`btn ${v.orders ? '' : 'main'}`} onClick={onRoute}><ListOrdered size={14} /> {v.orders ? 'Ordens' : 'Dar a rota'}</button>
+        {v.orders > 0 && !sale.armed && <button className="btn" onClick={onCopy} disabled={v.cost > money} title={`Comprar outro igual, com o mesmo nome e as mesmas ordens, por ${fmtMoney(v.cost)}`}><Copy size={14} /> Duplicar</button>}
+        {v.orders > 0 && !sale.armed && <button className={`btn ${v.stopped ? 'go' : ''}`} onClick={onToggleStop}>{v.stopped ? <><Play size={13} /> Partir</> : <><Pause size={13} /> Parar</>}</button>}
+        <button className={`btn sell ${sale.armed ? 'armed' : ''}`} onClick={sale.press} title={`Vender por ${fmtMoney(v.value)}`} aria-label="Vender">
+          <Trash2 size={14} />{sale.armed && ` Vender por ${fmtMoney(v.value)}`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Garagem: comprar e cuidar de quem está guardado, uma aba para cada. */
+function Garage({ depot, money, p }: { depot: DepotPanelData; money: number; p: SidePanelsProps }) {
+  const n = depot.parked.length;
+  const [tab, setTab] = useState<'in' | 'buy'>(n ? 'in' : 'buy');
+  return (
+    <Window
+      tone="road"
+      icon={<GarageIcon size={22} />}
+      title={depot.name}
+      sub={`${fmtInt(depot.busStops)} ${depot.busStops === 1 ? 'ponto' : 'pontos'} de ônibus e ${fmtInt(depot.truckStops)} de carga`}
+      onLocate={() => p.onVisit('depot', depot.id)}
+      onClose={p.onClose}
+      tabs={
+        <div className="fleet-tabs win-tabs" role="tablist" aria-label="Garagem">
+          <button role="tab" aria-selected={tab === 'in'} onClick={() => setTab('in')}>
+            Aqui dentro <em key={n}>{n}</em>
+          </button>
+          <button role="tab" aria-selected={tab === 'buy'} onClick={() => setTab('buy')}>Comprar</button>
+        </div>
+      }
+    >
+      {tab === 'in' ? (
+        <>
+          {!n && <p className="muted">Nenhum veículo guardado. O que você comprar espera aqui até você dar a rota.</p>}
+          {depot.parked.map((v) => (
+            <Parked key={v.key} v={v} money={money} onRoute={() => p.onRoute(v.key)} onCopy={() => p.onBuyRoad(depot.id, v.type, v.key)} onSell={() => p.onSell(v.key)} onToggleStop={() => p.onToggleStop(v.key)} />
+          ))}
+        </>
+      ) : (
+        <>
+          {depot.busStops < 2 && depot.truckStops < 2 && <p className="muted garage-note">Para ter uma rota, ligue a esta garagem pelo menos dois pontos do mesmo tipo.</p>}
+          {depot.models.length > 0 && <CopyShop models={depot.models} money={money} onBuy={(m) => p.onBuyRoad(depot.id, m.type, m.key)} />}
+          <Shop title="Veículo novo" offers={ROAD_VEHICLES} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
+        </>
+      )}
+    </Window>
   );
 }
 
@@ -287,39 +362,32 @@ export function SidePanels(p: SidePanelsProps) {
 
   if (railDepot) {
     return (
-      <Window tone="train" icon={<TrainShedIcon size={22} />} title={railDepot.name} sub="Compra e manutenção de trens" onLocate={() => p.onVisit('railDepot', railDepot.id)} onClose={p.onClose}>
-        {railDepot.trains.length > 0 && (
-          <Section title="Trens aqui dentro">
-            {railDepot.trains.map((t) => (
-              <div key={t.key} className="shed-row">
-                <TrainFront size={16} />
-                <span><b>{t.name}</b>{t.cars} veículos, até {t.maxKmh} km/h</span>
+      <Window tone="train" icon={<TrainShedIcon size={22} />} title={railDepot.name} sub="Montagem e revisão de trens" onLocate={() => p.onVisit('railDepot', railDepot.id)} onClose={p.onClose}>
+        <button className="ord-add" onClick={() => p.onBuildTrain(railDepot.id)}>
+          <Plus size={16} />
+          <span>Montar um trem novo</span>
+        </button>
+        <Section title="Trens aqui dentro">
+          {railDepot.trains.length === 0 && <p className="muted">Nenhum. Escolha as locomotivas e os vagões, na ordem e na quantidade que quiser.</p>}
+          {railDepot.trains.map((t) => (
+            <div key={t.key} className="shed">
+              <p><b>{t.name}</b><span>{t.cars.length} {t.cars.length === 1 ? 'peça' : 'peças'}, até {t.maxKmh} km/h</span></p>
+              <ConsistStrip cars={t.cars} />
+              <div>
+                <button className="btn" onClick={() => p.onChangeTrain(t.key)}><Hammer size={14} /> Oficina</button>
                 <button className="btn" onClick={() => p.onSelect(t.key)}><ListOrdered size={14} /> Ordens</button>
                 <button className={`btn ${t.stopped ? 'go' : ''}`} onClick={() => p.onToggleStop(t.key)}>
                   {t.stopped ? <><Play size={13} /> Partir</> : <><Pause size={13} /> Parar</>}
                 </button>
               </div>
-            ))}
-          </Section>
-        )}
-        <Shop title="Comprar trem" offers={TRAINS} money={money} onBuy={(kind) => p.onBuyTrain(railDepot.id, kind)} />
+            </div>
+          ))}
+        </Section>
       </Window>
     );
   }
 
-  if (depot) {
-    return (
-      <Window tone="road" icon={<GarageIcon size={22} />} title={depot.name} sub="Ônibus e caminhões" onLocate={() => p.onVisit('depot', depot.id)} onClose={p.onClose}>
-        <Section title="Pontos que dá para alcançar daqui">
-          <p>
-            {fmtInt(depot.busStops.length)} de ônibus, {fmtInt(depot.truckStops.length)} de carga
-            {depot.busStops.length + depot.truckStops.length < 2 && <span className="muted">. Um veículo precisa de pelo menos dois do mesmo tipo.</span>}
-          </p>
-        </Section>
-        <Shop title="Comprar veículo" offers={ROAD_VEHICLES} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
-      </Window>
-    );
-  }
+  if (depot) return <Garage key={depot.id} depot={depot} money={money} p={p} />;
 
   return null;
 }

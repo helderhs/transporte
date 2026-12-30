@@ -145,11 +145,11 @@ export class WorldLife {
   constructor() {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
     const { body, head } = personParts();
-    this.bodies = new LiveBatch([{ geo: body, mat, castShadow: true }], true);
-    this.heads = new LiveBatch([{ geo: head, mat, castShadow: false }], true);
+    this.bodies = new LiveBatch([{ geo: body, mat, castShadow: true, tint: true }]);
+    this.heads = new LiveBatch([{ geo: head, mat, castShadow: false, tint: true }]);
     const crate = colored(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), (y) => (y > 0.5 ? 1.08 : 0.8));
     const sack = colored(new THREE.SphereGeometry(0.5, 8, 6).scale(1, 0.72, 0.8).translate(0, 0.32, 0), (y) => 0.72 + y * 0.45);
-    const pile = (geo: THREE.BufferGeometry) => new LiveBatch([{ geo, mat, castShadow: true }], true);
+    const pile = (geo: THREE.BufferGeometry) => new LiveBatch([{ geo, mat, castShadow: true, tint: true }]);
     this.piles = { heap: pile(colored(makeHeapGeo(), (y) => 0.8 + y * 0.3)), crate: pile(crate), sack: pile(sack), log: pile(logPile()), barrel: pile(barrel()), cow: pile(cow()) };
     this.group.add(this.bodies.group, this.heads.group, ...Object.values(this.piles).map((p) => p.group));
   }

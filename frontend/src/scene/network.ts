@@ -422,17 +422,17 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       if (o === Obj.Station) {
         buildStation3D(group, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), props.lamp);
       } else if (o === Obj.RoadStop) {
-        buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), props.lamp);
+        buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), props.lamp, w.stations[w.station[i]].owner);
       } else if (o === Obj.Depot) {
         const dep = w.depots[w.objData[i]];
         if (dep) {
-          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5));
+          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), 'road', dep.owner);
           cur = [x, y];
           addDepotApron(roads, x, y, dep.dir);
         }
       } else if (o === Obj.RailDepot) {
         const dep = w.railDepots[w.objData[i]];
-        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), w.railOwner[i]);
+        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), 'rail', w.railOwner[i]);
       } else if (o === Obj.Tunnel) {
         buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, mats.stone, w.railOwner[i]);
       } else if (o === Obj.BridgeHead) {
@@ -842,14 +842,15 @@ export function stationModel(isFreight: boolean, paint: THREE.Material, crane = 
   return g;
 }
 
-export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number, baseY: number, lampMats: THREE.Matrix4[]) {
+/** Ponto de ônibus ou terminal de carga, com a cobertura ou a barra na cor da companhia dona. */
+export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number, baseY: number, lampMats: THREE.Matrix4[], owner: number) {
   const isTruck = (data & 1) === 1;
   const axis = (data >> 1) & 1;
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   if (axis === 1) g.rotation.y = -Math.PI / 2;
 
-  const accentMat = new THREE.MeshStandardMaterial({ color: isTruck ? 0xd97338 : 0xf5c04e, roughness: 0.42 });
+  const paint = companyPaint(owner);
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x2c3644, roughness: 0.55, metalness: 0.48 });
   if (isTruck) {
     for (const s of [-0.36, 0.36]) {
@@ -859,12 +860,12 @@ export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y:
       shed.receiveShadow = true;
       g.add(shed);
     }
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.86), accentMat);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.86), paint);
     bar.position.set(0, 0.54, 0);
     g.add(bar);
   } else {
     for (const s of [-0.34, 0.34]) {
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.045, 0.18), accentMat);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.045, 0.18), paint);
       roof.position.set(0, 0.3, s);
       roof.castShadow = true;
       g.add(roof);
@@ -880,16 +881,15 @@ export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y:
   parent.add(g);
 }
 
-/** Garagem ou, com `owner`, depósito ferroviário daquela companhia. */
-export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, owner = 0) {
-  const isRail = owner > 0;
+/** Depósito ferroviário (`rail`) ou garagem (`road`), com a faixa na cor da companhia dona. */
+export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, kind: 'rail' | 'road', owner: number) {
+  const isRail = kind === 'rail';
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
 
   const wallMat = new THREE.MeshStandardMaterial({ color: isRail ? 0xa65842 : 0xd8cbb0, roughness: 0.84 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x414b57, roughness: 0.72 });
-  const stripeMat = isRail ? companyPaint(owner) : new THREE.MeshStandardMaterial({ color: 0xf5c04e, roughness: 0.42 });
   const doorMat = new THREE.MeshStandardMaterial({ color: 0x16191f, roughness: 0.9 });
 
   const bw = isRail ? 0.88 : 0.62;
@@ -903,7 +903,7 @@ export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: num
   body.receiveShadow = true;
   g.add(body);
 
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.02, 0.06, bd + 0.02), stripeMat);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.02, 0.06, bd + 0.02), companyPaint(owner));
   stripe.position.set(ox, bh - 0.06, 0);
   g.add(stripe);
 

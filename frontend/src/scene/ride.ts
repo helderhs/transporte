@@ -158,7 +158,7 @@ export class RideCamera {
     let goal: Shot;
     if (spot === 'cab') goal = this.cab(p);
     else if (spot === 'shed') goal = this.around(this.yaw, 0.34, 4.2, dt);
-    else goal = this.around(this.yaw, 0.52, 2.2 + p.length * 0.8, dt);
+    else goal = this.around(this.yaw, 0.52, 2.2 + Math.min(p.length, 8) * 0.8, dt);
     this.place(dt, goal, camera);
     camera.near = spot === 'cab' ? NEAR : 0.2;
     camera.updateProjectionMatrix();

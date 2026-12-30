@@ -120,10 +120,10 @@ const bridgeSpan = (road: boolean) => () => at0((g) => buildBridgeDeck3D(g, -0.5
 const MODELS: Record<GhostKind, () => THREE.Object3D> = {
   station: () => new THREE.Group().add(stationModel(false, companyPaint(1)), trackModel()),
   freight: () => new THREE.Group().add(stationModel(true, companyPaint(1)), trackModel()),
-  raildepot: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 1)),
-  garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0)),
-  bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [])),
-  truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [])),
+  raildepot: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'rail', 1)),
+  garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'road', 1)),
+  bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [], 1)),
+  truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [], 1)),
   portal: () => {
     const g = new THREE.Group().add(trackModel());
     buildTunnelPortal3D(g, -0.5, -0.5, 1, 0, new THREE.MeshStandardMaterial({ color: 0xcdc5b6 }), 1);
@@ -209,7 +209,7 @@ export class GhostModels {
 
   private batch(geo: THREE.BufferGeometry, mat: THREE.Material, order: number) {
     this.geos.push(geo);
-    const b = new LiveBatch([{ geo, mat, castShadow: false }], true);
+    const b = new LiveBatch([{ geo, mat, castShadow: false, tint: true }]);
     b.group.renderOrder = order;
     this.group.add(b.group);
     return b;

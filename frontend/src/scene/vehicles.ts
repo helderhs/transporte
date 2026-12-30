@@ -2,9 +2,16 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
 import type { CargoId } from '@engine/economy/cargo';
+import { OWN } from './livery';
+import { patchShader } from './wind';
 
 /** Tinta e metal usam a cor por vértice: todas as peças pintadas de um modelo viram um desenho só. */
 const PAINT_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.18 });
+/** A mesma tinta para quem tem dono: o vértice `OWN` leva a cor daquela cópia, então a frota de todas as companhias é um desenho só. */
+const OWN_PAINT_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.18 });
+patchShader(OWN_PAINT_MAT, 'own-paint', (shader) => {
+  shader.vertexShader = shader.vertexShader.replace('#include <color_vertex>', 'vColor = color.r < 0.0 ? instanceColor : color;');
+});
 const METAL_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.7 });
 /** Faróis e lanternas: brilham sozinhos (a cor passa de 1 para o bloom pegar). */
 const LIGHT_MAT = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -49,7 +56,7 @@ interface Axle {
 }
 
 export interface VehicleModel {
-  parts: { geo: THREE.BufferGeometry; mat: THREE.Material; castShadow: boolean }[];
+  parts: { geo: THREE.BufferGeometry; mat: THREE.Material; castShadow: boolean; tint?: boolean }[];
   axles: Axle[];
   /** biela: liga as motrizes e gira com elas */
   rod?: { x: number; len: number; y: number; crank: number; r: number };
@@ -123,11 +130,14 @@ class Kit {
   private geos: Record<Slot, THREE.BufferGeometry[]> = { paint: [], metal: [], light: [], cabin: [], beam: [] };
   readonly axles: Axle[] = [];
   rod?: VehicleModel['rod'];
+  /** tem peça pintada na cor da companhia */
+  private owned = false;
 
   add(slot: Slot, geo: THREE.BufferGeometry, color: Color) {
     const g = geo.index ? geo.toNonIndexed() : geo;
     g.deleteAttribute('uv');
     const c = color instanceof THREE.Color ? color : new THREE.Color(color);
+    if (c === OWN) this.owned = true;
     const col = new Float32Array(g.attributes.position.count * 3);
     for (let i = 0; i < col.length; i += 3) c.toArray(col, i);
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -206,7 +216,8 @@ class Kit {
   build(): VehicleModel {
     const parts: VehicleModel['parts'] = [];
     for (const slot of Object.keys(MATS) as Slot[]) {
-      if (this.geos[slot].length) parts.push({ geo: mergeGeometries(this.geos[slot]), mat: MATS[slot], castShadow: slot === 'paint' });
+      const tint = slot === 'paint' && this.owned;
+      if (this.geos[slot].length) parts.push({ geo: mergeGeometries(this.geos[slot]), mat: tint ? OWN_PAINT_MAT : MATS[slot], castShadow: slot === 'paint', tint });
     }
     return { parts, axles: this.axles, rod: this.rod };
   }
@@ -595,7 +606,7 @@ const roadAxles = (k: Kit, xs: number[], r: number, half: number) => {
   for (const x of xs) k.axles.push({ x, r, half, ground: ROAD_Y });
 };
 
-function bus(k: Kit, body: number) {
+function bus(k: Kit, body: Color) {
   roadAxles(k, [-0.11, 0.115], 0.034, 0.066);
   const p = (hw: number, top: number) => shell(hw, 0.048, top, 0.02);
   k.loft('paint', body, [
@@ -617,7 +628,7 @@ function bus(k: Kit, body: number) {
 }
 
 /** Chassi, cabine com capô e luzes; a carroceria vem de `truckBody`. */
-function truck(k: Kit, cab: number) {
+function truck(k: Kit, cab: Color) {
   roadAxles(k, [-0.125, -0.06, 0.115], 0.034, 0.064);
   k.box('paint', IRON, [0.34, 0.02, 0.09], [0, 0.066, 0]);
   // cabine com capô
@@ -762,7 +773,7 @@ function make(kind: string): VehicleModel {
   if (cargo && (type === 'wagon' || type === 'truck')) {
     if (type === 'wagon') wagon(k, cargo, !empty);
     else {
-      truck(k, 0xf5b93c);
+      truck(k, OWN);
       truckBody(k, cargo, !empty);
     }
     return k.build();
@@ -783,15 +794,16 @@ function make(kind: string): VehicleModel {
     case 'railcar':
       coach(k, 0x2f8260, 0xf4eee2, true);
       break;
+    // ônibus e caminhão do trânsito, sem dono: cinza, para não passar pela cor de uma companhia
     case 'bus':
-      bus(k, 0x4f9a78);
+      bus(k, 0x8b8f8c);
       break;
     case 'bus_co':
-      bus(k, 0xf5b93c);
+      bus(k, OWN);
       break;
     case 'truck':
-      truck(k, 0x3b6ea8);
-      truckBox(k, 0xe4ded0, 0x3b6ea8);
+      truck(k, 0x747a80);
+      truckBox(k, 0xe4ded0, 0x747a80);
       break;
     default:
       townCar(k, Number(kind.split('_')[1]) || 0);

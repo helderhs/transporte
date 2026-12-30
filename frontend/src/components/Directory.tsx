@@ -96,7 +96,7 @@ type FleetKind = 'rail' | 'road';
 const fleetKind = (v: VehicleRowData): FleetKind => (v.type === 'train' ? 'rail' : 'road');
 
 const FLEET_TABS: { id: FleetKind; label: string; icon: ReactNode; empty: string }[] = [
-  { id: 'rail', label: 'Trens', icon: <TrainFront size={16} />, empty: 'Nenhum trem ainda. Construa um depósito (6) para comprar.' },
+  { id: 'rail', label: 'Trens', icon: <TrainFront size={16} />, empty: 'Nenhum trem ainda. Construa um depósito (6) para montar o primeiro.' },
   { id: 'road', label: 'Ônibus e caminhões', icon: <BusFront size={16} />, empty: 'Nenhum ainda. Construa uma garagem (9) para comprar ônibus e caminhões.' },
 ];
 
@@ -119,7 +119,8 @@ function FleetItem(p: { v: VehicleRowData; selected: boolean; onSelect: (key: st
 }
 
 function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void }) {
-  const load = `${fmtInt(v.load)}/${fmtInt(v.capacity)}`;
+  // de um trem misto, somar toneladas com passageiros não diria nada
+  const load = !v.capacity ? 'sem vagões' : v.mixed.length ? `${Math.round((v.load / v.capacity) * 100)}% cheio` : `${fmtInt(v.load)}/${fmtInt(v.capacity)}`;
   if (fleetKind(v) === 'road')
     // um veículo só: o desenho cabe ao lado e a linha fica mais baixa
     return (
@@ -150,8 +151,8 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
         <Pace v={v} />
       </span>
       <span className="fleet-cars">
-        <ConsistStrip cars={v.cars} />
-        <em>{load}</em>
+        <ConsistStrip cars={v.cars} perRow={6} />
+        <em title={v.mixed.map((c) => `${c.name}: ${fmtInt(c.load)} de ${fmtInt(c.capacity)}`).join('\n') || v.cargoName}>{load}</em>
       </span>
     </button>
   );

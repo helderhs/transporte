@@ -361,7 +361,7 @@ export function buildStation(w: World, tiles: { x: number; y: number }[], axis: 
     const mid = tiles[Math.floor(tiles.length / 2)];
     const town = w.nearestTown(mid.x, mid.y);
     id = w.stations.length;
-    w.stations.push({ id, kind: 'rail', name: stationName(w, mid.x, mid.y, 'rail'), townId: town?.id ?? -1, axis, tiles: [] });
+    w.stations.push({ id, owner: w.player, kind: 'rail', name: stationName(w, mid.x, mid.y, 'rail'), townId: town?.id ?? -1, axis, tiles: [] });
   }
   const st = w.stations[id];
   const piece = axis === 0 ? TRACK_X : TRACK_Y;
@@ -508,7 +508,7 @@ export function buildRoadStop(w: World, x: number, y: number, kind: 'bus' | 'tru
   if (id < 0) {
     const town = w.nearestTown(x, y);
     id = w.stations.length;
-    w.stations.push({ id, kind, name: stationName(w, x, y, kind), townId: town?.id ?? -1, axis, tiles: [] });
+    w.stations.push({ id, owner: w.player, kind, name: stationName(w, x, y, kind), townId: town?.id ?? -1, axis, tiles: [] });
   }
   w.obj[i] = Obj.RoadStop;
   w.objData[i] = (kind === 'truck' ? 1 : 0) | (axis << 1);
@@ -565,7 +565,7 @@ export function buildDepot(w: World, x: number, y: number, dir: number): number 
   const id = w.depots.length;
   const town = w.nearestTown(x, y);
   const same = w.depots.filter((d) => !d.removed && w.nearestTown(d.x, d.y) === town).length;
-  w.depots.push({ id, name: `Garagem ${town?.name ?? ''}${same ? ` ${same + 1}` : ''}`.trim(), x, y, dir });
+  w.depots.push({ id, name: `Garagem ${town?.name ?? ''}${same ? ` ${same + 1}` : ''}`.trim(), x, y, dir, owner: w.player });
   w.terrain[i] = Terrain.Paved;
   w.obj[i] = Obj.Depot;
   w.objData[i] = id;

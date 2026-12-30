@@ -16,7 +16,8 @@ const colors = new Map<number, THREE.Color>();
 const materials = new Map<number, THREE.MeshStandardMaterial>();
 const paints = new Map<number, THREE.MeshStandardMaterial>();
 
-function colorOf(company: number) {
+/** A cor de uma companhia. É sempre o mesmo objeto: quem o guarda acompanha a troca de cor. */
+export function companyColor(company: number) {
   let c = colors.get(company);
   if (!c) colors.set(company, (c = new THREE.Color(0x9aa0a6)));
   return c;
@@ -27,7 +28,7 @@ export function companyMaterial(company: number) {
   let m = materials.get(company);
   if (!m) {
     m = markShared(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }));
-    const uCompany = { value: colorOf(company) };
+    const uCompany = { value: companyColor(company) };
     patchShader(m, 'company', (shader) => {
       Object.assign(shader.uniforms, { uCompany, uNightGlow: NIGHT_GLOW });
       shader.fragmentShader = shader.fragmentShader
@@ -52,7 +53,7 @@ export function companyPaint(company: number) {
 }
 
 export function setLiveries(companies: readonly Company[]) {
-  for (const c of companies) colorOf(c.id).setHex(c.color);
+  for (const c of companies) companyColor(c.id).setHex(c.color);
 }
 
 export function setLiveryNight(night: number) {

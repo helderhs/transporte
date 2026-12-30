@@ -115,6 +115,8 @@ kbd {
 .btn:disabled { opacity: 0.4; }
 .btn.go { background: #2e7a48; }
 .btn.go:hover { background: #379357; }
+.btn.main { background: var(--accent); color: var(--accent-ink); }
+.btn.main:hover:not(:disabled) { background: #ffd26a; }
 
 .icon-btn { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 0.3rem; color: var(--muted); }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
@@ -346,14 +348,14 @@ kbd {
   left: var(--gap);
   width: 22rem;
   /* sobra espaço embaixo para a etiqueta do terreno */
-  max-height: calc(100vh - 8.75rem);
+  max-height: calc(100vh - 10.4rem);
   display: flex;
   flex-direction: column;
   animation: rise 0.14s ease-out;
 }
 
 /* com a faixa da ferramenta à vista, a janela para antes dela */
-.app:has(.toolbar) .win { max-height: calc(100vh - 13.2rem); }
+.app:has(.toolbar) .win { max-height: calc(100vh - 13.4rem); }
 .win-head { display: flex; align-items: center; gap: 0.15rem; flex: none; padding: 0.55rem 0.5rem 0.55rem 0.8rem; border-radius: 0.5rem 0.5rem 0 0; background: var(--plate, var(--raised)); }
 .win-head.tone-rail { --plate: var(--rail); }
 .win-head.tone-train { --plate: var(--train); }
@@ -364,6 +366,13 @@ kbd {
 .win-titles { flex: 1; min-width: 0; }
 .win-titles h2 { font-size: 1.125rem; line-height: 1.2; }
 .win-titles p { font-size: 0.875rem; color: rgb(255 255 255 / 0.86); }
+/* o nome que se troca: o fundo passa um pouco das letras, sem tirá-las do alinhamento */
+.win-name { display: flex; align-items: center; gap: 0.4rem; max-width: 100%; margin: 0 0 0 -0.35rem; padding: 0 0.35rem; border-radius: 0.25rem; text-align: left; cursor: text; }
+.win-name h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win-name svg { flex: none; opacity: 0.65; }
+.win-name:hover { background: rgb(0 0 0 / 0.25); }
+.win-name:hover svg { opacity: 1; }
+.win-titles .win-name-input { display: block; width: calc(100% + 0.35rem); height: 1.5rem; margin: -0.2rem 0 0.05rem -0.35rem; padding: 0 0.3rem; outline-offset: -2px; font-size: 1.0625rem; font-weight: 700; }
 .win-head > button { display: grid; place-items: center; flex: none; width: 1.9rem; height: 1.9rem; border-radius: 0.3rem; }
 .win-head > button:hover { background: rgb(0 0 0 / 0.25); }
 .win-head [data-tip]::after { bottom: auto; top: calc(100% + 0.3rem); }
@@ -422,13 +431,106 @@ kbd {
 .act span { flex: 1; color: var(--muted); font-size: 0.875rem; }
 .act span b { display: block; color: var(--text); font-size: 0.875rem; }
 
-.shed-row { display: flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0; }
-.shed-row > span { flex: 1; color: var(--muted); font-size: 0.875rem; }
-.shed-row > span b { display: block; color: var(--text); font-size: 0.875rem; }
+.ord-add + .sec { margin-top: 0.9rem; }
+.shed { padding: 0.55rem 0.65rem; border-radius: 0.375rem; background: var(--raised); }
+.shed + .shed { margin-top: 0.35rem; }
+.shed p { display: flex; justify-content: space-between; align-items: baseline; }
+.shed p span { color: var(--muted); font-size: 0.875rem; }
+.shed .strip { height: 1.6rem; margin: 0.35rem 0 0.5rem; }
+.shed > div { display: flex; gap: 0.35rem; }
+.shed .btn { flex: 1; }
+.shed.is-road p { justify-content: flex-start; align-items: center; gap: 0.6rem; margin-bottom: 0.45rem; }
+.shed.is-road .strip { flex: none; margin: 0; }
+.shed.is-road p span { min-width: 0; line-height: 1.25; }
+.shed.is-road b { display: block; color: var(--text); font-size: 0.9375rem; }
+.shed b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shed p > span { flex: none; }
+.shed.is-road p > span { flex: 1; }
+.shed.is-road small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; }
+.shed.is-road small.warn { color: var(--accent); }
+.shed.is-road .btn { padding: 0.2rem 0.4rem; }
+.shed .btn.sell { flex: none; width: 2rem; color: var(--muted); }
+.shed .btn.sell:hover { background: #59271f; color: var(--text); }
+.shed .btn.sell.armed { flex: 1; background: #c5402d; color: #fff; }
+.win-tabs { margin: 0.6rem 0.8rem 0; }
+.win-tabs button { flex: 1; }
+.win-tabs em { animation: count 0.45s ease-out; }
+@keyframes count { 0% { color: var(--accent); transform: scale(1.6); } }
+.garage-note { margin-bottom: 0.9rem; }
+.copy-shop { display: flex; gap: 0.35rem; }
+.copy-shop select { flex: 1; min-width: 0; }
+
+/* ------------------------------------------------------------ oficina */
+
+.modal.workshop { display: flex; flex-direction: column; width: 74rem; max-width: calc(100vw - 3rem); max-height: calc(100vh - 2rem); padding: 0.9rem 1.1rem 1rem; overflow: hidden; }
+.workshop .modal-head { margin-bottom: 0; }
+.ws { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+/* o trem em montagem: as peças encostam uma na outra e a fila quebra de linha. Altura fixa, para as peças à venda não
+   saírem de baixo do mouse de quem está clicando nelas em série */
+.ws-train { --car: 5rem; flex: none; display: flex; flex-wrap: wrap; align-content: flex-start; row-gap: 0.35rem; height: 8.1rem; margin-top: 0.5rem; padding: 0.7rem 0.9rem; overflow-y: auto; border-radius: 0.4rem; background: var(--sunk); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.ws-train.is-empty { align-content: center; }
+.ws-train.is-long { --car: 3.3rem; row-gap: 0.2rem; }
+.ws-train.is-target { box-shadow: inset 0 0 0 1px var(--accent); }
+.ws-train > p { margin: auto; color: var(--muted); }
+.car-svg { display: block; width: 100%; }
+.ws-car { position: relative; width: var(--car); padding-top: 0.2rem; border-radius: 0.3rem; cursor: grab; touch-action: none; animation: rise 0.16s ease-out; }
+.ws-car > i { display: block; width: 1.4rem; height: 0.2rem; margin: 0.15rem auto 0; border-radius: 0.1rem; }
+.ws-car:hover { background: var(--panel); }
+.ws-car.on { background: var(--hover); box-shadow: inset 0 0 0 2px var(--accent); }
+.ws-car.held { opacity: 0.3; }
+.ws-car.drop-before::before, .ws-car.drop-after::before { content: ''; position: absolute; z-index: 1; top: 0; bottom: 0; left: -0.125rem; width: 0.25rem; border-radius: 0.125rem; background: var(--accent); }
+.ws-car.drop-after::before { left: auto; right: -0.125rem; }
+.ws-ghost { position: fixed; z-index: 60; left: calc(var(--n) * -2.5rem); top: -1.6rem; display: flex; align-items: center; pointer-events: none; filter: drop-shadow(0 0.4rem 0.5rem rgb(0 0 0 / 0.5)); }
+.ws-ghost .car-svg { width: 5rem; }
+.ws-ghost.off { opacity: 0.55; }
+
+.ws-bar { flex: none; display: flex; align-items: center; gap: 0.8rem; min-height: 2.9rem; }
+.ws-acts { display: flex; gap: 0.35rem; margin-left: auto; }
+
+.ws-specs { flex: none; display: grid; grid-template-columns: repeat(4, minmax(9.6rem, 11.4rem)) minmax(18rem, 1fr); height: 4.9rem; gap: 1px; border-radius: 0.4rem; background: var(--line); overflow: hidden; }
+.ws-specs > div { padding: 0.45rem 0.75rem 0.5rem; background: var(--raised); }
+.ws-specs dt { color: var(--muted); font-size: 0.875rem; }
+.ws-specs dd { font-size: 1.125rem; font-weight: 700; line-height: 1.25; }
+.ws-specs small { display: block; color: var(--muted); font-size: 0.75rem; }
+.ws-specs .bad dd, .ws-specs .bad small { color: var(--bad); }
+.ws-specs .ws-loads { overflow-y: auto; scrollbar-width: thin; }
+.ws-loads dd { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; font-size: 0.875rem; font-weight: 600; line-height: 1.4; }
+.ws-loads .cargo-dot { margin-right: 0.35rem; }
+
+.ws-shop { flex: 1; min-height: 9rem; margin-top: 0.8rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.ws-shop header { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.45rem; }
+.ws-shop header h3 { margin: 0 auto 0 0; }
+.ws-shop header .seg button { justify-content: center; min-width: 2.4rem; }
+.ws-shop section { display: grid; grid-template-columns: 7rem 1fr; align-items: start; }
+.ws-shop section + section { margin-top: 0.35rem; }
+.ws-shop h4 { margin: 0; padding-top: 0.45rem; color: var(--muted); font-size: 0.875rem; font-weight: 600; }
+.ws-shop section > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.9rem, 1fr)); gap: 0.35rem; }
+.ws-part { display: grid; grid-template-columns: 3.3rem 1fr; column-gap: 0.5rem; padding: 0.4rem 0.5rem; border-radius: 0.3rem; background: var(--raised); text-align: left; line-height: 1.25; }
+.ws-part:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--accent); }
+.ws-part .car-svg { grid-row: 1; align-self: center; }
+.ws-part em { grid-area: 1 / 2; align-self: center; justify-self: end; color: var(--accent); font-size: 0.875rem; font-weight: 700; }
+.ws-part b, .ws-part span { grid-column: 1 / 3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; }
+.ws-part span { color: var(--muted); }
+
+.ws footer { flex: none; display: flex; align-items: center; gap: 1rem; margin-top: 0.8rem; }
+.ws footer > span { flex: 1; display: flex; gap: 0.8rem; }
+.ws footer em { color: var(--bad); font-weight: 600; }
+.ws-go { min-height: 2.75rem; padding: 0 1.3rem; border-radius: 0.375rem; background: var(--accent); color: var(--accent-ink); font-size: 1rem; font-weight: 700; }
+.ws-go:hover:not(:disabled) { background: #ffd26a; }
+.ws-go:disabled { background: var(--raised); color: var(--muted); }
+.ws-deal { min-height: 2.75rem; padding: 0 1rem; font-size: 1rem; white-space: nowrap; }
+.ws-deal.bad:hover { background: #59271f; }
+.ws-deal.bad.armed { background: #c5402d; color: #fff; }
 
 /* ------------------------------------------------------------ janela do veículo */
 
 .veh-panel .win-body > .strip { width: auto; height: 2.5rem; margin: 0 auto 0.7rem; }
+/* composição em mais de uma linha */
+.veh-panel .win-body > .strip.is-tall { width: 100%; height: auto; }
+.strip-count { fill: var(--text); font: 700 15px Barlow, sans-serif; }
+.veh-change { width: 100%; margin-bottom: 0.7rem; }
+.veh-change small { margin-left: auto; color: var(--muted); font-size: 0.875rem; font-weight: var(--regular); }
 
 .veh-status { display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: var(--raised); font-weight: 600; }
 .veh-status.tone-bad { background: #59271f; }
@@ -440,8 +542,11 @@ kbd {
 .veh-stats span { display: block; font-size: 0.875rem; color: var(--muted); }
 .veh-stats b { font-size: 1rem; }
 .veh-stats small { display: block; font-size: 0.75rem; color: var(--muted); }
-.veh-stats i { display: block; height: 0.3rem; margin-top: 0.25rem; border-radius: 0.15rem; background: var(--sunk); overflow: hidden; }
+.veh-stats i { display: flex; height: 0.3rem; margin-top: 0.25rem; border-radius: 0.15rem; background: var(--sunk); overflow: hidden; }
 .veh-stats em { display: block; height: 100%; }
+.veh-mixed { list-style: none; margin: -0.2rem 0 0.8rem; padding: 0; font-size: 0.875rem; }
+.veh-mixed li { display: flex; align-items: center; gap: 0.45rem; padding: 0.1rem 0; }
+.veh-mixed b { margin-left: auto; font-weight: 600; }
 
 .veh-cmds { display: flex; gap: 0.25rem; margin-bottom: 0.9rem; }
 .veh-cmds button {
@@ -501,6 +606,7 @@ kbd {
 .ord-add span { flex: 1; }
 .ord-add:hover { background: #ffd26a; }
 .ord-add.picking { background: #2e7a48; color: #fff; }
+.ord-copy { width: 100%; margin-top: 0.35rem; }
 
 .adv-toggle { display: flex; align-items: center; gap: 0.3rem; margin-top: 0.6rem; color: var(--muted); font-size: 0.875rem; }
 .adv-toggle:hover { color: var(--text); }
@@ -637,6 +743,7 @@ kbd {
 .ride-bar .btn { display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
 .ride-bar .btn + .btn { margin-left: -0.5rem; }
 .ride-who { display: flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+.ride-who b { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
 .ride-who.kind-rail > svg { color: #7fbaf5; }
 .ride-who.kind-road > svg { color: #f3b04f; }
 .ride-speed { min-width: 5.6rem; padding-left: 0.9rem; border-left: 1px solid var(--hover); color: var(--muted); text-align: right; white-space: nowrap; }

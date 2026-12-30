@@ -1,5 +1,5 @@
-import { LocateFixed, X } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { LocateFixed, Pencil, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 /** Cor da placa no alto da janela: o tipo do que está aberto. */
 export type Tone = 'rail' | 'train' | 'road' | 'town' | 'industry' | 'plain';
@@ -10,9 +10,51 @@ export interface WindowProps {
   title: string;
   sub?: ReactNode;
   className?: string;
+  /** abas: ficam paradas no alto enquanto o conteúdo rola */
+  tabs?: ReactNode;
   onLocate?: () => void;
+  /** o nome vira um botão que deixa escrever outro (em branco = volta ao original) */
+  onRename?: (name: string) => void;
   onClose: () => void;
   children: ReactNode;
+}
+
+const NAME_MAX = 28;
+
+/** Nome que se troca ali mesmo: Enter ou clicar fora grava, Esc desiste. */
+function EditableName({ name, onRename }: { name: string; onRename: (name: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  /** o Esc tira o campo da tela, e isso também conta como sair dele */
+  const cancelled = useRef(false);
+  if (draft === null)
+    return (
+      <button className="win-name" title={`${name}\nClique para mudar o nome`} onClick={() => { cancelled.current = false; setDraft(name); }}>
+        <h2>{name}</h2>
+        <Pencil size={13} />
+      </button>
+    );
+  return (
+    <input
+      className="win-name-input"
+      autoFocus
+      value={draft}
+      maxLength={NAME_MAX}
+      placeholder="Em branco, volta ao original"
+      aria-label="Nome"
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        if (!cancelled.current && draft !== name) onRename(draft);
+        setDraft(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key !== 'Escape') return;
+        cancelled.current = true;
+        setDraft(null);
+      }}
+    />
+  );
 }
 
 /** Janela de informações, no canto esquerdo. */
@@ -22,7 +64,7 @@ export function Window(p: WindowProps) {
       <header className={`win-head tone-${p.tone}`}>
         <span className="win-icon">{p.icon}</span>
         <div className="win-titles">
-          <h2>{p.title}</h2>
+          {p.onRename ? <EditableName name={p.title} onRename={p.onRename} /> : <h2>{p.title}</h2>}
           {p.sub && <p>{p.sub}</p>}
         </div>
         {p.onLocate && (
@@ -34,6 +76,7 @@ export function Window(p: WindowProps) {
           <X size={17} />
         </button>
       </header>
+      {p.tabs}
       <div className="win-body">{p.children}</div>
     </section>
   );

@@ -17,7 +17,8 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
     { done: s.openedVehicle, title: 'Veja um trem trabalhando', text: 'Clique num trem para abrir a janela dele.', action: 'Mostrar' },
     { done: s.busStops >= 2 || s.buses > 0, title: `Ponha dois pontos de ônibus${s.busStops === 1 ? ' (falta um)' : ''}`, text: 'Em ruas retas da mesma cidade, longe um do outro.', action: 'Começar' },
     { done: s.garages > 0 || s.buses > 0, title: 'Construa uma garagem', text: 'Num terreno vazio encostado numa dessas ruas.', action: 'Começar' },
-    { done: s.buses > 0, title: 'Compre um ônibus', text: 'Na janela da garagem. Ele acha os pontos sozinho.', action: 'Abrir garagem' },
+    { done: s.buses > 0, title: 'Compre um ônibus', text: 'Na janela da garagem. Ele fica lá dentro, esperando a rota.', action: 'Abrir garagem' },
+    { done: s.running || s.earned, title: 'Diga por onde ele passa', text: 'Clique nos dois pontos no mapa e depois em Partir, na janela dele.', action: 'Escolher pontos' },
     { done: s.earned, title: 'Receba a primeira passagem', text: 'O pagamento cai quando ele chega ao outro ponto.', action: 'Seguir ônibus' },
   ];
   const current = steps.findIndex((q) => !q.done);
@@ -38,7 +39,7 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
       <i className="steps-bar"><em style={{ width: `${(count / steps.length) * 100}%` }} /></i>
       {open && current < 0 && (
         <div className="steps-end">
-          <p>Agora vale tentar uma ferrovia sua: duas estações (5), trilhos (1) entre elas e um depósito (6) para comprar o trem.</p>
+          <p>Agora vale tentar uma ferrovia sua: duas estações (5), trilhos (1) entre elas e um depósito (6) para montar o trem.</p>
           <button className="btn" onClick={onClose}>Entendi</button>
         </div>
       )}

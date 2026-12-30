@@ -7,16 +7,16 @@ import { findRoute, routeLength, sameSeg } from '../rail/route';
 import { bit, LAYER_DEPOT, LAYER_GROUND, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
-import { CAR_SPECS, CARGO_WEIGHT, carSprite, TRAIN_PRESETS, type Car, type CarSpec } from './catalog';
+import { CAR_SPECS, CARGO_WEIGHT, carSprite, type Car, type CarSpec, type CarSpecId } from './catalog';
 import { nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
 import { releaseAhead, releaseSeg, reservePath } from './pbs';
 import { isPathSignal, segKey, SIG_COMBO, SIG_ENTRY, signalAgainst, signalFacing, signalRed, signalTypeOf } from './signals';
 
 export type { LoadMode, Order, UnloadMode } from './orders';
-export type { TrainKind } from './catalog';
 
 export const CAR_LEN = 0.5;
 export const CAR_SPACING = 0.54;
+const lengthOf = (cars: number) => cars * CAR_SPACING - (CAR_SPACING - CAR_LEN);
 /** distância do centro do veículo até cada truque (par de rodas) */
 const BOGIE = 0.17;
 /** segundos para a locomotiva trocar de ponta quando o trem inverte */
@@ -86,7 +86,8 @@ export interface ArrivalEvent {
 }
 
 export interface TrainNotice {
-  kind: 'breakdown' | 'serviced';
+  /** `parked` = chegou à oficina, como o jogador pediu, e ficou parado lá dentro */
+  kind: 'breakdown' | 'serviced' | 'parked';
   depot?: number;
 }
 
@@ -145,8 +146,10 @@ export class Train {
   breakdowns = 0;
   /** depósito escolhido para a manutenção automática (-1 nenhum) */
   serviceDepot = -1;
-  /** depósito onde o trem está sendo revisado */
+  /** depósito onde o trem está (-1 = fora) */
   inDepotId = -1;
+  /** o jogador chamou para a oficina: ao entrar num depósito, fica parado lá dentro */
+  toShop = false;
   notices: TrainNotice[] = [];
   /** último dia (inteiro) processado por daily() */
   lastDay = -1;
@@ -376,6 +379,12 @@ export class Train {
 
   /** Entrou inteiro no galpão: revisão (confiabilidade volta ao máximo). */
   enterDepot(w: World, day: number) {
+    // a cauda para bem na linha do portão: o tile de fora já não é dele
+    while (this.segs.length > 1 && this.segs[0].layer !== LAYER_DEPOT) {
+      const gone = this.segs.shift()!;
+      this.head -= gone.len;
+      if (this.resv.size) releaseSeg(w, this, gone);
+    }
     const s = this.segs[this.segs.length - 1];
     const d = w.railDepotAt(s.x, s.y);
     this.inDepotId = d?.id ?? -1;
@@ -393,6 +402,30 @@ export class Train {
     this.speed = 0;
     this.route = [];
     this.notices.push({ kind: 'serviced', depot: this.inDepotId });
+    if (this.toShop) {
+      this.toShop = false;
+      this.stopped = true;
+      this.notices.push({ kind: 'parked', depot: this.inDepotId });
+    }
+  }
+
+  /** Troca as peças, parado dentro do depósito. A frente fica sempre do lado do portão. */
+  recompose(w: World, cars: Car[]) {
+    this.consist = cars;
+    this.refreshConsist();
+    this.maxReliability = reliabilityOf(cars);
+    this.reliability = this.maxReliability;
+    this.fitInDepot(w);
+    this.route = [];
+  }
+
+  /** Fica parado no depósito, já virado para sair (a revisão termina na hora). */
+  park() {
+    this.stopped = true;
+    if (this.state !== 'service') return;
+    this.reverse();
+    this.state = 'run';
+    this.timer = 0;
   }
 
   /** Coisas que acontecem uma vez por dia de jogo: desgaste, quebras e manutenção automática. */
@@ -411,19 +444,16 @@ export class Train {
         return;
       }
     }
+    // o depósito escolhido sumiu, ou os trilhos até ele: escolhe outro
+    if (this.serviceDepot >= 0 && (this.lost || w.railDepots[this.serviceDepot]?.removed)) {
+      this.serviceDepot = -1;
+      this.replan(w);
+    }
+    if (this.serviceDepot >= 0) return;
+    if (this.toShop) this.goToShop(w);
     // hora da revisão: procura o depósito mais próximo à frente
-    if (this.serviceDepot < 0 && this.depotTarget < 0 && day - this.lastService >= this.serviceInterval) {
-      const front = this.segs[this.segs.length - 1];
-      let best = -1;
-      let bestLen = SERVICE_SEARCH;
-      for (const d of w.railDepots) {
-        if (d.removed) continue;
-        const r = findRoute(w, front, goalTest(w, { kind: 'depot', id: d.id }), 20000);
-        if (r && routeLength(r) < bestLen) {
-          bestLen = routeLength(r);
-          best = d.id;
-        }
-      }
+    else if (this.depotTarget < 0 && day - this.lastService >= this.serviceInterval) {
+      const best = this.nearestDepot(w, this.segs[this.segs.length - 1], SERVICE_SEARCH);
       if (best >= 0) {
         this.serviceDepot = best;
         this.replan();
@@ -431,8 +461,70 @@ export class Train {
     }
   }
 
+  /** Depósito mais perto de quem anda para a frente a partir deste trecho (-1 = nenhum). */
+  private nearestDepot(w: World, from: Seg, limit = Infinity) {
+    const route = findRoute(w, from, (s) => s.layer === LAYER_GROUND && s.from === w.railDepotAt(s.x, s.y)?.dir);
+    if (!route || routeLength(route) >= limit) return -1;
+    const gate = route[route.length - 1];
+    return w.railDepotAt(gate.x, gate.y)!.id;
+  }
+
+  /**
+   * Larga o que está fazendo e vai para a oficina: o depósito mais perto, dando meia-volta se for preciso, onde fica
+   * parado. Devolve false, e nada muda, quando nenhum depósito está ligado à linha.
+   */
+  goToShop(w: World): boolean {
+    const front = this.segs[this.segs.length - 1];
+    const tail = this.segs[0];
+    // já ia inverter: a cauda é que vai ser a frente
+    const turning = this.state === 'turn' && this.swap <= 0;
+    let depot = -1;
+    let flip = false;
+    // com uma ponta no portão, o depósito é esse mesmo
+    if (front.layer === LAYER_DEPOT) depot = w.railDepotAt(front.x, front.y)?.id ?? -1;
+    else if (tail.layer === LAYER_DEPOT) {
+      depot = w.railDepotAt(tail.x, tail.y)?.id ?? -1;
+      flip = true;
+    } else {
+      for (const back of [turning, !turning]) {
+        depot = this.nearestDepot(w, back ? this.reversedFront() : front);
+        flip = back;
+        if (depot >= 0) break;
+      }
+    }
+    if (depot < 0) return false;
+    if (flip) {
+      this.timer = this.state === 'broken' ? Math.max(0.6, this.timer) : 0.6;
+      this.state = 'turn';
+      this.swap = 0;
+      this.speed = 0;
+    } else if (turning || this.state === 'load') this.state = 'run';
+    this.toShop = true;
+    this.stopped = false;
+    this.legStart = -1;
+    this.serviceDepot = depot;
+    this.replan(w);
+    return true;
+  }
+
+  /** Desiste da oficina e volta para as ordens, dando meia-volta se o destino ficou para trás. */
+  leaveShop(w: World) {
+    this.toShop = false;
+    this.serviceDepot = -1;
+    // ainda na plataforma, retoma a parada que tinha largado
+    this.leftStation = true;
+    this.replan(w);
+    if (this.state !== 'run' && (this.state !== 'turn' || this.swap > 0)) return;
+    const back = shouldReverseForRoute(w, this);
+    if (back && this.state === 'run') {
+      this.timer = 0.6;
+      this.speed = 0;
+    }
+    this.state = back ? 'turn' : 'run';
+  }
+
   get length() {
-    return this.consist.length * CAR_SPACING - (CAR_SPACING - CAR_LEN);
+    return lengthOf(this.consist.length);
   }
 
   chainLen() {
@@ -723,7 +815,8 @@ function shouldReverseForRoute(w: World, t: Train) {
   const test = goalTest(w, goal);
   const front = t.segs[t.segs.length - 1];
   if (findRoute(w, front, test)) return false;
-  return !!findRoute(w, t.reversedFront(), test);
+  const back = t.reversedFront();
+  return test(back) || !!findRoute(w, back, test);
 }
 
 type StopKind = 'station' | 'end' | 'signal' | 'depot' | 'none';
@@ -786,7 +879,6 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
       // saindo da revisão, a meia-volta é lá dentro
       t.reverse();
       releaseAhead(w, t);
-      t.inDepotId = -1;
       t.ahead = [];
     } else t.swap -= dt;
     // parado enquanto a locomotiva troca de ponta
@@ -798,6 +890,16 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
     if (t.timer > 0) return null;
     t.state = 'run';
   }
+
+  if (t.inDepot) {
+    // guardado: não planeja nem reserva caminho lá fora
+    if (t.stopped) {
+      t.speed = 0;
+      // nem se desgasta: a próxima revisão conta a partir da saída
+      t.lastService = eco.day;
+      return null;
+    }
+  } else t.inDepotId = -1;
 
   // já saiu dos tiles da última estação?
   const head = t.segs[t.segs.length - 1];
@@ -988,9 +1090,12 @@ export function closedCrossings(w: World, trains: readonly Train[]): Set<number>
 
 // ------------------------------------------------------------ criação
 
+/** A pior locomotiva dita a confiabilidade do trem. */
+const reliabilityOf = (cars: readonly Car[]) => Math.min(...cars.map((c) => CAR_SPECS[c.spec].reliability));
+
 /** Trem novo dentro do galpão de um depósito, parado e virado para o portão (como no OpenTTD). */
-export function trainInDepot(w: World, depotId: number, cars: Car[], id: number, maxReliability: number, day: number): Train {
-  const t = new Train(id, `Trem ${id}`, cars, depotChain(w, depotId, 2), 2, -1, maxReliability);
+export function trainInDepot(w: World, depotId: number, cars: Car[], id: number, day: number): Train {
+  const t = new Train(id, `Trem ${id}`, cars, depotChain(w, depotId, 2), 2, -1, reliabilityOf(cars));
   t.stopped = true;
   t.lastService = day;
   t.inDepotId = depotId;
@@ -998,4 +1103,54 @@ export function trainInDepot(w: World, depotId: number, cars: Car[], id: number,
   return t;
 }
 
-export { TRAIN_PRESETS };
+// ------------------------------------------------------------ o que uma composição consegue fazer
+
+/** altura do morro de referência (níveis): só a parte do trem que cabe nele pesa na subida */
+export const HILL = 3;
+
+export interface TrainSpecs {
+  /** tiles */
+  length: number;
+  power: number;
+  /** peso com todos os vagões cheios (t) */
+  mass: number;
+  /** a mais lenta das peças manda (tiles/s) */
+  maxSpeed: number;
+  slowest: CarSpecId;
+  /** o que ele sustenta cheio, no plano e subindo `HILL` níveis (tiles/s) */
+  flat: number;
+  climb: number;
+  capacity: Partial<Record<CargoId, number>>;
+}
+
+/** Desempenho de uma composição antes de comprá-la, com as mesmas contas de `Train.accel`. */
+export function trainSpecs(cars: readonly { spec: CarSpecId; cargo: CargoId | null }[]): TrainSpecs {
+  const capacity: TrainSpecs['capacity'] = {};
+  let power = 0;
+  let mass = 0;
+  let slowest = cars[0].spec;
+  for (const c of cars) {
+    const s = CAR_SPECS[c.spec];
+    power += s.power;
+    mass += s.weight;
+    if (s.speed < CAR_SPECS[slowest].speed) slowest = c.spec;
+    const cap = c.cargo ? (s.capacity[c.cargo] ?? 0) : 0;
+    if (c.cargo && cap) {
+      capacity[c.cargo] = (capacity[c.cargo] ?? 0) + cap;
+      mass += cap * CARGO_WEIGHT[c.cargo];
+    }
+  }
+  const length = lengthOf(cars.length);
+  const maxSpeed = power > 0 ? CAR_SPECS[slowest].speed : 0;
+  const hold = (grade: number) => {
+    let lo = Math.min(CRAWL, maxSpeed);
+    let hi = maxSpeed;
+    for (let k = 0; k < 18; k++) {
+      const v = (lo + hi) / 2;
+      if ((power * K_POWER) / Math.max(v, V_MIN) > mass * (ROLL + AIR * v * v) + grade) lo = v;
+      else hi = v;
+    }
+    return hi;
+  };
+  return { length, power, mass, maxSpeed, slowest, flat: hold(0), climb: hold(mass * Math.min(1, HILL / length) * GRAV), capacity };
+}

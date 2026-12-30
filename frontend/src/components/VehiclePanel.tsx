@@ -7,6 +7,7 @@ import {
   Clock,
   CornerDownRight,
   FastForward,
+  Hammer,
   Link2,
   MapPin,
   Milestone,
@@ -20,13 +21,14 @@ import {
   Unlink,
   Navigation,
   Video,
+  Warehouse,
   Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { OrderAction } from '@engine/sim/orderEdit';
 import type { CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
-import { fmtDays, fmtEta, fmtMoney } from '../format';
+import { fmtDays, fmtEta, fmtInt, fmtMoney } from '../format';
 import type { OrderRowData, VehiclePanelData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { Section, Window } from './Window';
@@ -65,7 +67,9 @@ export interface VehiclePanelProps {
   onFollow: (key: string | null) => void;
   onRide: (key: string) => void;
   onLocate: (key: string) => void;
-  onSell: (key: string) => void;
+  onRename: (key: string, name: string) => void;
+  /** chama para a oficina ou a garagem; já lá, abre a janela dela */
+  onCallIn: (key: string) => void;
   onOrder: (key: string, a: OrderAction) => void;
   onPick: (on: boolean) => void;
   onCopyFrom: (key: string, from: string, share: boolean) => void;
@@ -216,19 +220,14 @@ export function VehiclePanel(p: VehiclePanelProps) {
   const { row } = v;
   const [advanced, setAdvanced] = useState(false);
   const [from, setFrom] = useState('');
-  // vender não tem volta: o primeiro clique só arma o botão
-  const [selling, setSelling] = useState(false);
-  useEffect(() => {
-    if (!selling) return;
-    const id = setTimeout(() => setSelling(false), 2500);
-    return () => clearTimeout(id);
-  }, [selling]);
   const edit = (a: OrderAction) => p.onOrder(row.key, a);
   const isTrain = row.type === 'train';
   const Icon = isTrain ? TrainFront : row.type === 'bus' ? BusFront : Truck;
   const pct = row.capacity ? Math.min(100, (row.load / row.capacity) * 100) : 0;
   const late = Math.round(v.lateness * 10) / 10;
   const source = v.others.some((o) => o.key === from) ? from : '';
+  // ônibus e caminhão não saem da garagem sem saber para onde ir
+  const waiting = !isTrain && v.shop === 'here' && !v.orders.length;
 
   return (
     <Window
@@ -238,9 +237,17 @@ export function VehiclePanel(p: VehiclePanelProps) {
       title={row.name}
       sub={`${v.model}, até ${v.maxKmh} km/h`}
       onLocate={() => p.onLocate(row.key)}
+      onRename={(name) => p.onRename(row.key, name)}
       onClose={p.onClose}
     >
-      <ConsistStrip cars={row.cars} loads />
+      <ConsistStrip cars={row.cars} loads rows={3} />
+      {v.shop && (
+        <button className="btn veh-change" onClick={() => p.onCallIn(row.key)} title={v.shop === 'away' ? `${isTrain ? 'O trem vai até o depósito mais próximo' : 'Ele vai até a garagem'} e espera lá dentro` : undefined}>
+          {v.shop === 'going' ? <X size={16} /> : isTrain ? <Hammer size={16} /> : <Warehouse size={16} />}
+          {`${v.shop === 'going' ? 'Cancelar a ida à' : v.shop === 'here' ? 'Abrir a' : 'Levar à'} ${isTrain ? 'oficina' : 'garagem'}`}
+          {v.shop !== 'going' && <small>{isTrain && 'peças, '}duplicar, vender</small>}
+        </button>
+      )}
 
       <div className={`veh-status tone-${row.tone}`}>
         <span className="tone-dot" />
@@ -253,12 +260,12 @@ export function VehiclePanel(p: VehiclePanelProps) {
 
       <div className="veh-stats">
         <div>
-          <span>{row.cargoName}</span>
-          <b>
-            {row.load} de {row.capacity}
-          </b>
+          <span>{row.mixed.length || !row.capacity ? 'Carga' : row.cargoName}</span>
+          <b>{!row.capacity ? 'Sem vagões' : row.mixed.length ? `${Math.round(pct)}% cheio` : `${fmtInt(row.load)} de ${fmtInt(row.capacity)}`}</b>
           <i>
-            <em style={{ width: `${pct}%`, background: row.cargoColor }} />
+            {row.mixed.length
+              ? row.mixed.map((c) => <em key={c.name} style={{ width: `${(c.load / row.capacity) * 100}%`, background: c.color }} />)
+              : <em style={{ width: `${pct}%`, background: row.cargoColor }} />}
           </i>
         </div>
         <div title="Abaixo de 85% o veículo pode quebrar no caminho">
@@ -275,8 +282,16 @@ export function VehiclePanel(p: VehiclePanelProps) {
         </div>
       </div>
 
+      {row.mixed.length > 0 && (
+        <ul className="veh-mixed">
+          {row.mixed.map((c) => (
+            <li key={c.name}><i className="cargo-dot" style={{ background: c.color }} />{c.name}<b>{fmtInt(c.load)} de {fmtInt(c.capacity)}{c.unit.length < 3 && ` ${c.unit}`}</b></li>
+          ))}
+        </ul>
+      )}
+
       <div className="veh-cmds">
-        <button className={row.stopped ? 'go' : ''} onClick={() => p.onToggleStop(row.key)}>
+        <button className={row.stopped ? 'go' : ''} onClick={() => p.onToggleStop(row.key)} disabled={waiting} title={waiting ? 'Escolha antes por onde ele passa' : undefined}>
           {row.stopped ? <Play size={16} /> : <Pause size={16} />}
           {row.stopped ? 'Partir' : 'Parar'}
         </button>
@@ -298,10 +313,6 @@ export function VehiclePanel(p: VehiclePanelProps) {
           <Video size={16} />
           Cabine
         </button>
-        <button className={`bad ${selling ? 'armed' : ''}`} onClick={() => (selling ? p.onSell(row.key) : setSelling(true))}>
-          <Trash2 size={16} />
-          {selling ? 'Confirmar' : 'Vender'}
-        </button>
       </div>
 
       <Section
@@ -318,7 +329,9 @@ export function VehiclePanel(p: VehiclePanelProps) {
         <p className="muted ord-empty">
           {isTrain
             ? 'Sem ordens o trem para em toda estação e escolhe o caminho ao acaso. Adicione pelo menos dois destinos.'
-            : 'Sem ordens ele percorre sozinho todos os pontos que alcançar. Adicione destinos para fixar a rota.'}
+            : waiting
+              ? 'Está na garagem, esperando a rota. Escolha pelo menos dois pontos e clique em Partir.'
+              : 'Sem ordens ele volta para a garagem e espera lá. Adicione pelo menos dois pontos.'}
         </p>
       )}
       {v.orders.length > 0 && (
@@ -334,6 +347,12 @@ export function VehiclePanel(p: VehiclePanelProps) {
         <span>{v.picking ? PICK_HINT[row.type] : 'Adicionar destino no mapa'}</span>
         {v.picking && <kbd>Esc</kbd>}
       </button>
+      {v.orders.length === 0 && v.others.length > 0 && (
+        <select className="ord-copy" value="" onChange={(e) => p.onCopyFrom(row.key, e.target.value, false)} aria-label="Copiar as ordens de outro veículo">
+          <option value="">Ou copiar as ordens de outro…</option>
+          {v.others.map((o) => <option key={o.key} value={o.key}>{o.name}{o.route && `: ${o.route}`}</option>)}
+        </select>
+      )}
 
       <button className="adv-toggle" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
         <ChevronDown size={15} className={advanced ? 'open' : ''} /> Horário, condições e compartilhamento
@@ -367,8 +386,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
                 <option value="">Ordens de outro veículo…</option>
                 {v.others.map((o) => (
                   <option key={o.key} value={o.key}>
-                    {o.name}
-                    {o.shared ? ' (compartilhando)' : ''}
+                    {o.name}{o.route && `: ${o.route}`}{o.shared ? ' (compartilhando)' : ''}
                   </option>
                 ))}
               </select>

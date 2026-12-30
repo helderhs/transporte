@@ -79,17 +79,17 @@ export class LiveBatch {
   private tints: THREE.InstancedBufferAttribute | null = null;
   private n = 0;
 
-  constructor(private parts: readonly { geo: THREE.BufferGeometry; mat: THREE.Material; castShadow: boolean }[], tinted = false) {
-    if (tinted) this.tints = new THREE.InstancedBufferAttribute(new Float32Array(3 * 8).fill(1), 3);
+  constructor(private parts: readonly { geo: THREE.BufferGeometry; mat: THREE.Material; castShadow: boolean; tint?: boolean }[]) {
+    if (parts.some((p) => p.tint)) this.tints = new THREE.InstancedBufferAttribute(new Float32Array(3 * 8).fill(1), 3);
     this.build();
   }
 
   private build() {
     this.poses.setUsage(THREE.DynamicDrawUsage);
-    this.meshes = this.parts.map(({ geo, mat, castShadow }) => {
+    this.meshes = this.parts.map(({ geo, mat, castShadow, tint }) => {
       const m = new THREE.InstancedMesh(geo, mat, 0);
       m.instanceMatrix = this.poses;
-      m.instanceColor = this.tints;
+      m.instanceColor = tint ? this.tints : null;
       m.castShadow = castShadow;
       m.receiveShadow = mat instanceof THREE.MeshStandardMaterial;
       m.frustumCulled = false;

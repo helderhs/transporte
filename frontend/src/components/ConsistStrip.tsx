@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { CARGO, type CargoId } from '@engine/economy/cargo';
+import { ENGINE_IDS } from '@engine/sim/catalog';
 import type { CarView } from '../types';
 
 const W = 46;
@@ -11,6 +12,8 @@ const IRON = '#5b6873';
 const DARK = '#3c4751';
 const GLASS = '#cfe3ee';
 const ROOF = '#7c8893';
+/** a cor da companhia, que ônibus e caminhão levam na rua */
+const OWN = { fill: 'var(--company)' };
 
 const Wheels = ({ at, r = 2.4, fill = '#8b98a3' }: { at: number[]; r?: number; fill?: string }) => (
   <>
@@ -128,7 +131,14 @@ function truckLoad(cargo: CargoId, fill: number): ReactNode {
   return <><Heap fill={fill} color={load} x0={16} x1={43} y={9.5} /><path d="M15 9h29v9H15z" fill={body} /></>;
 }
 
+/** Locomotivas têm frente: de costas, aparecem viradas. */
+const FACING: readonly CarView['spec'][] = ENGINE_IDS;
+
 function draw(c: CarView): ReactNode {
+  return c.flip && FACING.includes(c.spec) ? <g transform={`translate(${W} 0) scale(-1 1)`}>{body(c)}</g> : body(c);
+}
+
+function body(c: CarView): ReactNode {
   switch (c.spec) {
     case 'mogul':
       return steam('#35815a', false);
@@ -233,7 +243,7 @@ function draw(c: CarView): ReactNode {
     case 'bus':
       return (
         <>
-          <rect x="3" y="4" width="40" height="15" rx="2.6" fill="#f5c04e" />
+          <rect x="3" y="4" width="40" height="15" rx="2.6" style={OWN} />
           <Windows from={6} n={5} w={5.6} step={7.2} />
           <rect x="3" y="14" width="40" height="1.5" fill="#fff8" />
           <Wheels at={[11.5, 34.5]} r={3.1} fill={IRON} />
@@ -243,7 +253,7 @@ function draw(c: CarView): ReactNode {
       return (
         <>
           {truckLoad(c.cargo ?? 'goods', c.fill)}
-          <path d="M2 19v-7l4-6h7.5v13z" fill="#f5c04e" />
+          <path d="M2 19v-7l4-6h7.5v13z" style={OWN} />
           <path d="M4.6 11.6 7.4 7.4h3.8v4.2z" fill={GLASS} />
           <rect x="2" y="17.4" width="42" height="1.8" fill={DARK} />
           <Wheels at={[8, 31, 38.5]} r={3} fill={IRON} />
@@ -252,17 +262,70 @@ function draw(c: CarView): ReactNode {
   }
 }
 
-/** Perfil da composição (locomotiva à esquerda). Com `loads`, cada vagão mostra embaixo o quanto está cheio. */
-export function ConsistStrip({ cars, loads = false, className = '' }: { cars: CarView[]; loads?: boolean; className?: string }) {
-  const total = cars.length * (W + GAP) - GAP;
+/** Uma peça só, com o pedaço de trilho e o engate dela: em fila, uma encosta na outra e formam o trem. */
+export const CarDrawing = ({ car, hitched = false }: { car: CarView; hitched?: boolean }) => (
+  <svg className="car-svg" viewBox={`${-GAP / 2} 0 ${W + GAP} ${H}`} aria-hidden="true">
+    <path d={`M${-GAP / 2} ${H - 0.5}h${W + GAP}`} stroke="#fff" strokeOpacity="0.22" />
+    {hitched && <path d="M-1.5 17.8h4" stroke={IRON} strokeWidth="1.4" />}
+    {draw(car)}
+  </svg>
+);
+
+/** largura do "×15" ao lado de uma peça que representa várias */
+const countW = (n: number) => (n > 1 ? 14 + 8.5 * String(n).length : 0);
+
+/** Junta as peças iguais que vão seguidas numa só, com a média da carga. */
+function runs(cars: CarView[]) {
+  const out: { car: CarView; n: number }[] = [];
+  for (const c of cars) {
+    const last = out[out.length - 1];
+    if (last && last.car.spec === c.spec && last.car.cargo === c.cargo && (!FACING.includes(c.spec) || !last.car.flip === !c.flip)) last.car = { ...last.car, fill: (last.car.fill * last.n + c.fill) / ++last.n };
+    else out.push({ car: { ...c }, n: 1 });
+  }
+  return out;
+}
+
+/**
+ * Perfil da composição (locomotiva à esquerda). Com `loads`, cada vagão mostra embaixo o quanto está cheio.
+ * Trem que não cabe em `rows` linhas de `perRow` peças sai resumido: "locomotiva ×3, vagão ×15".
+ */
+export function ConsistStrip({ cars, loads = false, perRow = 7, rows = 1 }: { cars: CarView[]; loads?: boolean; perRow?: number; rows?: number }) {
+  const all = cars.length <= perRow * rows ? cars.map((car) => ({ car, n: 1 })) : runs(cars);
+  const lineW = perRow * (W + GAP) - GAP;
+  const placed: { car: CarView; n: number; x: number; row: number }[] = [];
+  let x = 0;
+  let row = 0;
+  let left = 0;
+  for (const r of all) {
+    const w = W + countW(r.n);
+    if (x > 0 && x + w > lineW + 0.1) {
+      if (row === rows - 1) {
+        left += r.n;
+        continue;
+      }
+      x = 0;
+      row++;
+    }
+    if (left) left += r.n;
+    else placed.push({ ...r, x, row });
+    x += w + GAP;
+  }
+  // nem resumido coube: o fim da última linha diz quantas peças faltam
+  if (left) left += placed.pop()!.n;
   const height = H + (loads ? 5 : 0);
+  const step = height + 4;
+  const n = placed[placed.length - 1].row + 1;
+  const total = n > 1 || left ? lineW : placed.reduce((m, p) => Math.max(m, p.x + W + countW(p.n)), 0);
+  const end = placed[placed.length - 1];
   return (
-    <svg className={`strip ${className}`} viewBox={`0 0 ${total} ${height}`} preserveAspectRatio="xMinYMid meet" aria-hidden="true">
-      <path d={`M0 ${H - 0.5}H${total}`} stroke="#fff" strokeOpacity="0.22" />
-      {cars.map((c, i) => (
-        <g key={i} transform={`translate(${i * (W + GAP)} 0)`}>
-          {i > 0 && <path d={`M${-GAP - 1} 17.8h${GAP + 2}`} stroke={IRON} strokeWidth="1.4" />}
+    <svg className={`strip ${n > 1 ? 'is-tall' : ''}`} viewBox={`0 0 ${total} ${n * step - 4}`} preserveAspectRatio="xMinYMid meet" aria-hidden="true">
+      {left > 0 && <text x={end.x + W + countW(end.n) + 6} y={end.row * step + 16.5} className="strip-count">+{left}</text>}
+      {placed.map(({ car: c, n: count, x: at, row: line }, i) => (
+        <g key={i} transform={`translate(${at} ${line * step})`}>
+          <path d={`M0 ${H - 0.5}h${W + GAP}`} stroke="#fff" strokeOpacity="0.22" />
+          {at > 0 && placed[i - 1].n === 1 && <path d={`M${-GAP - 1} 17.8h${GAP + 2}`} stroke={IRON} strokeWidth="1.4" />}
           {draw(c)}
+          {count > 1 && <text x={W + 2.5} y="16.5" className="strip-count">×{count}</text>}
           {loads && c.cargo && (
             <>
               <rect x="3" y={H + 2} width={W - 6} height="2.6" rx="1.3" fill="#fff" fillOpacity="0.15" />

@@ -5,7 +5,7 @@ import { EDGE_DX, EDGE_DY, Obj, opposite } from '../world/types';
 import type { World } from '../world/World';
 import { nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
 import { OPEN_CARGO, type VehicleKind } from './vehicleKinds';
-import { roadNeighbor, RoadVehicle, type RoadTraffic } from './RoadVehicle';
+import { roadNeighbor, RoadVehicle, trafficKey, type RoadTraffic } from './RoadVehicle';
 
 /** Tipo de veículo rodoviário: ônibus (passageiros) ou caminhão de uma carga. */
 export type RoadCargo = 'bus' | Exclude<CargoId, 'pax' | 'mail'>;
@@ -53,7 +53,7 @@ export interface RoadArrival {
 }
 
 export interface RoadNotice {
-  kind: 'breakdown' | 'serviced';
+  kind: 'breakdown' | 'serviced' | 'parked';
   depot?: number;
 }
 
@@ -175,12 +175,13 @@ export function reachableDepots(w: World, sx: number, sy: number): number[] {
 }
 
 /**
- * Ônibus/caminhão da companhia: percorre automaticamente os pontos alcançáveis, em ciclo, ou segue as ordens.
+ * Ônibus/caminhão da companhia: nasce guardado na garagem e percorre os pontos das ordens, em ciclo.
  * Em cada ponto descarrega o que é aceito (e recebe por isso) e carrega o que estiver esperando.
  * Desgasta, pode quebrar e volta à garagem para a revisão.
  */
 export class CompanyVehicle extends RoadVehicle {
-  state: 'run' | 'load' | 'broken' | 'service' = 'run';
+  /** `service` = dentro da garagem: em revisão enquanto `timer` corre, depois guardado até alguém dar a partida */
+  state: 'run' | 'load' | 'broken' | 'service' = 'service';
   timer = 0;
   profit = 0;
   /** ponto de destino (-1 nenhum) */
@@ -189,11 +190,11 @@ export class CompanyVehicle extends RoadVehicle {
   depotTarget = -1;
   lastStop = -1;
   noRoute = false;
-  /** ordens (vazia = rota automática por todos os pontos alcançáveis) */
+  /** ordens (vazia = fica na garagem; na rua, volta para ela) */
   orders: Order[] = [];
   cur = 0;
   /** parado pelo jogador */
-  stopped = false;
+  stopped = true;
   // ---- horário (timetable)
   autofill = false;
   lateness = 0;
@@ -207,7 +208,10 @@ export class CompanyVehicle extends RoadVehicle {
   breakdowns = 0;
   /** garagem escolhida para a revisão automática (-1 nenhuma) */
   serviceDepot = -1;
-  inDepotId = -1;
+  /** garagem em que está guardado (-1 = na rua) */
+  inDepotId: number;
+  /** chamado para a garagem: ao entrar, fica parado lá dentro */
+  toGarage = false;
   notices: RoadNotice[] = [];
   lastDay = -1;
   readonly hold: Hold;
@@ -218,8 +222,10 @@ export class CompanyVehicle extends RoadVehicle {
 
   constructor(
     id: number,
-    readonly name: string,
+    public name: string,
     readonly type: RoadCargo,
+    /** companhia dona (por enquanto, só dá a cor) */
+    readonly owner: number,
     readonly depotId: number,
     x: number,
     y: number,
@@ -229,6 +235,8 @@ export class CompanyVehicle extends RoadVehicle {
   ) {
     super(id, type === 'bus' ? 'bus_co' : `truck_${type}`, x, y, dir, dir, ROAD_VEHICLE_SPEC[type].speed);
     this.t = 0.5;
+    this.hidden = true;
+    this.inDepotId = depotId;
     const spec = ROAD_VEHICLE_SPEC[type];
     this.hold = makeHold(spec.cargo, spec.capacity);
     this.maxReliability = maxReliability;
@@ -269,45 +277,43 @@ export class CompanyVehicle extends RoadVehicle {
     };
   }
 
+  /** Garagem para onde ir daqui: de preferência a de origem, senão a mais perto (-1 = nenhuma alcançável). */
+  private garageFrom(w: World) {
+    const list = reachableDepots(w, this.x, this.y);
+    return list.includes(this.depotId) ? this.depotId : (list[0] ?? -1);
+  }
+
   private chooseTarget(w: World) {
+    this.target = -1;
+    if (this.toGarage && this.serviceDepot < 0) this.serviceDepot = this.garageFrom(w);
     this.depotTarget = this.serviceDepot;
-    if (this.depotTarget >= 0) {
-      this.target = -1;
+    if (this.depotTarget >= 0) return;
+    if (!this.orders.length) {
+      this.depotTarget = this.garageFrom(w);
+      this.noRoute = this.depotTarget < 0;
       return;
     }
-    if (this.orders.length) {
-      resolveJumps(this, this.condCtx());
-      // com ordens: vai para o ponto (ou garagem) da ordem atual — pula destinos demolidos
-      for (let k = 0; k < this.orders.length; k++) {
-        const o = this.orders[this.cur % this.orders.length];
-        if (o.kind === 'depot') {
-          const d = w.depots[o.target];
-          if (d && !d.removed) {
-            this.target = -1;
-            this.depotTarget = o.target;
-            this.noRoute = !reachableDepots(w, this.x, this.y).includes(o.target);
-            return;
-          }
-        }
-        const st = o.kind === 'station' ? w.stations[o.target] : undefined;
-        if (st && !st.removed) {
-          this.target = o.target;
-          this.noRoute = !reachableStops(w, this.x, this.y, this.stopKind).includes(o.target);
+    resolveJumps(this, this.condCtx());
+    // vai para o ponto (ou garagem) da ordem atual — pula destinos demolidos
+    for (let k = 0; k < this.orders.length; k++) {
+      const o = this.orders[this.cur % this.orders.length];
+      if (o.kind === 'depot') {
+        const d = w.depots[o.target];
+        if (d && !d.removed) {
+          this.depotTarget = o.target;
+          this.noRoute = !reachableDepots(w, this.x, this.y).includes(o.target);
           return;
         }
-        nextOrder(this, this.condCtx());
       }
-      this.target = -1;
-      this.noRoute = true;
-      return;
+      const st = o.kind === 'station' ? w.stations[o.target] : undefined;
+      if (st && !st.removed) {
+        this.target = o.target;
+        this.noRoute = !reachableStops(w, this.x, this.y, this.stopKind).includes(o.target);
+        return;
+      }
+      nextOrder(this, this.condCtx());
     }
-    const stops = reachableStops(w, this.x, this.y, this.stopKind);
-    this.noRoute = stops.length === 0;
-    if (!stops.length) {
-      this.target = -1;
-      return;
-    }
-    this.target = stops.find((s) => s > this.lastStop) ?? stops[0];
+    this.noRoute = true;
   }
 
   /** Só entra no tile de uma garagem se for o destino. */
@@ -324,10 +330,15 @@ export class CompanyVehicle extends RoadVehicle {
     if (this.depotTarget >= 0) {
       const d = w.depots[this.depotTarget];
       if (d && !d.removed) {
+        // acabou de entrar nela: quem cuida do resto é `entered`
+        if (d.x === this.x && d.y === this.y) return this.from;
         const di = w.idx(d.x, d.y);
         const e = roadRoute(w, this.x, this.y, this.from, (i) => i === di, di);
         if (e >= 0) return e;
       }
+      // a garagem sumiu, ou a rua até ela: no próximo tile escolhe outra
+      this.serviceDepot = -1;
+      this.depotTarget = -1;
       this.noRoute = true;
     } else if (this.target >= 0) {
       const target = this.target;
@@ -366,6 +377,11 @@ export class CompanyVehicle extends RoadVehicle {
     this.reliability = this.maxReliability;
     this.lastService = day;
     this.notices.push({ kind: 'serviced', depot: d.id });
+    if (this.toGarage || !this.orders.length) {
+      this.toGarage = false;
+      this.stopped = true;
+      this.notices.push({ kind: 'parked', depot: d.id });
+    }
   }
 
   /** Uma vez por dia: desgaste, quebras e revisão automática. */
@@ -384,26 +400,43 @@ export class CompanyVehicle extends RoadVehicle {
       }
     }
     if (this.serviceDepot < 0 && this.depotTarget < 0 && day - this.lastService >= this.serviceInterval) {
-      const list = reachableDepots(w, this.x, this.y);
-      // de preferência a garagem de origem
-      const best = list.includes(this.depotId) ? this.depotId : list[0];
-      if (best !== undefined) {
-        this.serviceDepot = best;
-        this.depotTarget = best;
-        this.target = -1;
-      }
+      this.sendToDepot(w);
     }
   }
 
-  /** Mandar para a garagem agora (botão de manutenção). */
+  /** Vai para a revisão na garagem. Devolve false, e nada muda, se não alcança nenhuma. */
   sendToDepot(w: World) {
-    const list = reachableDepots(w, this.x, this.y);
-    const best = list.includes(this.depotId) ? this.depotId : list[0];
-    if (best === undefined) return false;
+    const best = this.garageFrom(w);
+    if (best < 0) return false;
     this.serviceDepot = best;
     this.depotTarget = best;
     this.target = -1;
+    this.noRoute = false;
     return true;
+  }
+
+  /** Larga o que está fazendo e vai para a garagem, onde fica guardado. */
+  goToGarage(w: World) {
+    if (!this.sendToDepot(w)) return false;
+    this.toGarage = true;
+    this.stopped = false;
+    this.legStart = -1;
+    if (this.state === 'load') this.state = 'run';
+    return true;
+  }
+
+  /** Desiste da garagem e volta para as ordens. */
+  leaveGarage() {
+    this.toGarage = false;
+    this.serviceDepot = -1;
+    this.replan();
+  }
+
+  /** O portão está livre? Quem sai junto com outros espera a vez, para não andarem um dentro do outro. */
+  private gateClear(w: World, x: number, y: number, dir: number, traffic: RoadTraffic) {
+    const leaving = traffic.at(trafficKey(w, x, y, false)) ?? [];
+    const outside = traffic.at(trafficKey(w, x + EDGE_DX[dir], y + EDGE_DY[dir], false)) ?? [];
+    return !leaving.some((o) => o !== this && !o.hidden) && !outside.some((o) => !o.hidden && o.from === opposite(dir) && o.t < 0.6);
   }
 
   update(w: World, dt: number, rng: Rng, traffic: RoadTraffic, eco?: Economy): RoadArrival | null {
@@ -420,9 +453,15 @@ export class CompanyVehicle extends RoadVehicle {
     }
     if (this.state === 'service') {
       this.timer -= dt;
-      if (this.timer > 0 || this.stopped) return null;
+      if (this.timer > 0) return null;
+      if (this.stopped) {
+        // guardado não se desgasta: a próxima revisão conta a partir da saída
+        this.lastService = day;
+        return null;
+      }
       // sai da garagem pelo portão
       const d = w.depots[this.inDepotId];
+      if (d && !this.gateClear(w, d.x, d.y, d.dir, traffic)) return null;
       this.inDepotId = -1;
       this.hidden = false;
       this.state = 'run';

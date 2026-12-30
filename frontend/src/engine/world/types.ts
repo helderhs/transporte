@@ -124,6 +124,8 @@ export interface Depot {
   y: number;
   /** borda por onde os veículos entram/saem */
   dir: number;
+  /** companhia dona: a rua é de todos, a garagem não */
+  owner: number;
   removed?: boolean;
 }
 
@@ -153,6 +155,8 @@ export interface Catchment {
 
 export interface Station {
   id: number;
+  /** companhia dona: mesmo no meio da rua, que é de todos, o ponto é de quem construiu */
+  owner: number;
   kind: StationKind;
   name: string;
   townId: number;

@@ -1,5 +1,6 @@
 import type { CargoId } from '@engine/economy/cargo';
 import type { CarSpecId } from '@engine/sim/catalog';
+import type { RoadCargo } from '@engine/sim/CompanyVehicle';
 import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
 import type { IndustryKind } from '@engine/world/industry';
 
@@ -23,8 +24,8 @@ export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 /** Abas da lista à direita. */
 export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries';
 
-/** Diálogos no meio da tela; enquanto um está aberto o jogo fica pausado. */
-export type DialogId = 'menu' | 'help' | 'newmap' | 'map';
+/** Diálogos no meio da tela; só o mapa e a oficina deixam o jogo andando atrás. */
+export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop';
 
 /** O que pode ser aberto e localizado no mapa. */
 export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
@@ -49,6 +50,8 @@ export interface CarView {
   cargo: CargoId | null;
   /** quanto da capacidade está ocupada (0–1) */
   fill: number;
+  /** de costas (só aparece nas locomotivas) */
+  flip?: boolean;
 }
 
 export interface CursorTagData {
@@ -71,6 +74,8 @@ export interface VehicleRowData {
   speedKmh: number;
   /** dias até o destino atual (0 = chegando); null = parado ou sem previsão */
   eta: number | null;
+  /** quantas ordens tem */
+  orders: number;
   cargoName: string;
   cargoColor: string;
   load: number;
@@ -80,6 +85,8 @@ export interface VehicleRowData {
   stopped: boolean;
   inDepot?: boolean;
   reliability: number;
+  /** trem misto: quanto leva de cada carga (vazio = uma só, que já está nos campos acima) */
+  mixed: { name: string; color: string; unit: string; load: number; capacity: number }[];
   /** da frente para trás */
   cars: CarView[];
 }
@@ -147,13 +154,16 @@ export interface VehiclePanelData {
   /** dias até a próxima revisão (negativo = vencida) */
   serviceIn: number;
   lost: boolean;
+  /** a oficina (trem) ou a garagem: já está lá, a caminho ou longe (null = não se aplica: trem acidentado) */
+  shop: 'here' | 'going' | 'away' | null;
   orders: OrderRowData[];
   cur: number;
   /** esperando um clique no mapa para adicionar destino */
   picking: boolean;
   /** quantos outros veículos usam a mesma lista de ordens */
   shared: number;
-  others: { key: string; name: string; shared: boolean }[];
+  /** de quem dá para copiar as ordens; `route` = por onde elas passam */
+  others: { key: string; name: string; route: string; shared: boolean }[];
   autofill: boolean;
   lateness: number;
   /** duração do ciclo em dias, quando o horário está completo */
@@ -221,18 +231,30 @@ export interface RailDepotPanelData {
   trains: {
     key: string;
     name: string;
-    cars: number;
+    cars: CarView[];
     maxKmh: number;
     stopped: boolean;
-    inDepot: boolean;
   }[];
+}
+
+/** Oficina aberta: montando um trem novo ou mudando as peças de um que está no depósito. */
+export interface WorkshopData {
+  train: {
+    key: string;
+    name: string;
+    cars: { spec: CarSpecId; cargo: CargoId | null; flip: boolean; /** quanto rende se for vendida agora */ value: number }[];
+  } | null;
 }
 
 export interface DepotPanelData {
   id: number;
   name: string;
-  busStops: string[];
-  truckStops: string[];
+  busStops: number;
+  truckStops: number;
+  /** guardados aqui dentro; `value` = quanto se recebe vendendo, `cost` = quanto custa outro igual */
+  parked: { key: string; name: string; type: RoadCargo; cars: CarView[]; orders: number; route: string; stopped: boolean; value: number; cost: number }[];
+  /** um de cada rota que está na rua e dá para cumprir saindo daqui: serve de modelo para comprar outro igual */
+  models: { key: string; name: string; type: RoadCargo; route: string; cost: number }[];
 }
 
 /** Legenda das alturas: até que nível vai e em qual está o mouse (dois, numa encosta). */
@@ -255,6 +277,8 @@ export interface FirstSteps {
   busStops: number;
   garages: number;
   buses: number;
+  /** algum já saiu da garagem com a rota dele */
+  running: boolean;
   earned: boolean;
 }
 
@@ -300,5 +324,6 @@ export interface GameUIState {
   /** viajando com um veículo: na cabine ou por trás dele */
   ride: { key: string; view: 'cab' | 'chase' } | null;
   dialog: DialogId | null;
+  workshop: WorkshopData | null;
   steps: FirstSteps;
 }

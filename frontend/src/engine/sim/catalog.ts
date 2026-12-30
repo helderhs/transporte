@@ -213,9 +213,6 @@ export const CARGO_WEIGHT: Record<CargoId, number> = {
 /** Preço da reforma (troca de carga) de um vagão. */
 export const REFIT_COST = 400;
 
-/** Máximo de veículos num trem. */
-export const MAX_CARS = 10;
-
 /** Um veículo da composição. */
 export interface Car {
   spec: CarSpecId;
@@ -248,6 +245,54 @@ export function refitCar(car: Car, cargo: CargoId) {
   car.cargo = cargo;
   car.hold = makeHold(cargo, cap);
   return true;
+}
+
+// ------------------------------------------------------------ montagem na oficina
+
+/** Uma peça do trem que está sendo montado (da frente para trás, sem limite de quantidade). */
+export interface Piece {
+  spec: CarSpecId;
+  cargo: CargoId | null;
+  flip: boolean;
+  /** lugar que ela ocupa hoje no trem (null = peça a comprar) */
+  own: number | null;
+}
+
+export const isEngine = (id: CarSpecId) => CAR_SPECS[id].type === 'engine';
+
+export function newPiece(id: CarSpecId, cargo: CargoId | null = defaultCargo(CAR_SPECS[id])): Piece {
+  return { spec: id, cargo, flip: false, own: null };
+}
+
+/** O que falta para a montagem poder andar (null = nada). */
+export function assemblyIssue(pieces: readonly Piece[]): string | null {
+  if (!pieces.some((p) => isEngine(p.spec))) return 'Falta uma locomotiva';
+  if (!isEngine(pieces[0].spec)) return 'Ponha uma locomotiva na frente do trem';
+  return null;
+}
+
+/** Quanto custa ir do trem de hoje até a montagem: peças novas e reformas, menos a venda do que saiu (negativo = o jogador recebe). */
+export function assemblyCost(pieces: readonly Piece[], today: readonly { cargo: CargoId | null; value: number }[] = []) {
+  let cost = 0;
+  const kept = new Set<number>();
+  for (const p of pieces) {
+    if (p.own === null) cost += CAR_SPECS[p.spec].cost;
+    else {
+      kept.add(p.own);
+      if (today[p.own].cargo !== p.cargo) cost += REFIT_COST;
+    }
+  }
+  return today.reduce((sum, c, i) => (kept.has(i) ? sum : sum - c.value), cost);
+}
+
+/** A composição montada. As peças que já eram do trem continuam as mesmas, com a carga a bordo se ela não mudou. */
+export function assemble(pieces: readonly Piece[], today: readonly Car[], day: number): Car[] {
+  return pieces.map((p, i) => {
+    const car = p.own === null ? makeCar(p.spec, day, p.cargo) : today[p.own];
+    if (p.cargo && car.cargo !== p.cargo) refitCar(car, p.cargo);
+    car.flip = i > 0 && p.flip;
+    return car;
+  });
 }
 
 /** Valor de revenda: deprecia ~8% ao ano até 25% do preço. */
@@ -315,6 +360,4 @@ export function presetCars(kind: TrainKind, day: number): Car[] {
   return TRAIN_PRESETS[kind].cars.map(([id, cargo]) => makeCar(id, day, cargo));
 }
 
-export function presetCost(kind: TrainKind) {
-  return TRAIN_PRESETS[kind].cars.reduce((s, [id]) => s + CAR_SPECS[id].cost, 0);
-}
+export const presetPieces = (kind: TrainKind): Piece[] => TRAIN_PRESETS[kind].cars.map(([id, cargo]) => newPiece(id, cargo ?? undefined));

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { LiveBatch } from './instances';
+import { companyColor } from './livery';
 import { ROD_MAT, rodGeometry, vehicleModel, WHEEL_MAT, wheelGeometry } from './vehicles';
 
 /** Daqui em diante as rodas têm menos de 2 px e nem são desenhadas. */
@@ -25,6 +26,17 @@ export class FleetRenderer {
 
   constructor() {
     this.group.add(this.wheels.rail.group, this.wheels.driver.group, this.wheels.road.group, this.rods.group);
+    // a tinta de quem tem dono precisa estar em cena no carregamento, senão compila na primeira compra
+    this.batch('bus_co');
+  }
+
+  private batch(kind: string) {
+    let b = this.kinds.get(kind);
+    if (!b) {
+      this.kinds.set(kind, (b = new LiveBatch(vehicleModel(kind).parts)));
+      this.group.add(b.group);
+    }
+    return b;
   }
 
   begin(camera: THREE.PerspectiveCamera) {
@@ -33,18 +45,13 @@ export class FleetRenderer {
     this.eye.copy(camera.position);
   }
 
-  /** `m` = pose do veículo; `run` = distância já percorrida (gira as rodas). */
-  add(kind: string, m: THREE.Matrix4, run: number) {
+  /** `m` = pose do veículo; `run` = distância já percorrida (gira as rodas); `owner` = companhia que dá a cor (0 = nenhuma). */
+  add(kind: string, m: THREE.Matrix4, run: number, owner: number) {
     // com folga: quem está fora da tela ainda pode jogar sombra para dentro
     this.sphere.center.setFromMatrixPosition(m);
     if (!this.frustum.intersectsSphere(this.sphere)) return;
-    let b = this.kinds.get(kind);
     const model = vehicleModel(kind);
-    if (!b) {
-      this.kinds.set(kind, (b = new LiveBatch(model.parts)));
-      this.group.add(b.group);
-    }
-    b.add(m);
+    this.batch(kind).add(m, owner ? companyColor(owner) : undefined);
     if (this.eye.distanceToSquared(this.sphere.center) > WHEEL_DIST ** 2) return;
     const t = this.local;
     for (const a of model.axles) {

@@ -22,7 +22,7 @@ import {
 import { segPoint, trackZ } from '@engine/rail/graph';
 import { curveAt, segCurve } from '@engine/rail/curve';
 import { crossingHits, resolveCollisions } from '@engine/sim/accidents';
-import { CAR_SPECS, carValue, presetCars, presetCost, type Car, type TrainKind } from '@engine/sim/catalog';
+import { assemble, assemblyCost, assemblyIssue, CAR_SPECS, carValue, isEngine, presetCars, type Car, type Piece } from '@engine/sim/catalog';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
 import { editOrders, sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
@@ -105,6 +105,7 @@ import type {
   OrderRowData,
   PlaceKind,
   RailDepotPanelData,
+  WorkshopData,
   ReliefScaleData,
   StationPanelData,
   ToastItem,
@@ -206,6 +207,38 @@ const TOOL_KEYS: Record<string, Tool> = {
 
 /** Cor da indústria nas listas e no minimapa: a do que ela produz (ou recebe). */
 const industryColor = (i: Industry) => CARGO[INDUSTRY_PRODUCES[i.kind][0] ?? INDUSTRY_ACCEPTS[i.kind][0]].css;
+
+const carViews = (t: Train) => t.consist.map((c): CarView => ({ spec: c.spec, cargo: c.cargo, fill: c.hold ? c.hold.amount / c.hold.capacity : 0, flip: c.flip }));
+
+const roadView = (v: CompanyVehicle): CarView => ({ spec: v.type === 'bus' ? 'bus' : 'truck', cargo: v.hold.cargo, fill: v.hold.amount / v.hold.capacity });
+const roadPrice = (type: RoadCargo) => (type === 'bus' ? COST.bus : COST.truck);
+const roadResale = (type: RoadCargo) => Math.round(roadPrice(type) * 0.5);
+
+/** De vários veículos do mesmo tipo com a mesma rota, só o primeiro. */
+const onePerRoute = <V extends Orderable>(list: readonly V[]) => {
+  const seen = new Set<string>();
+  return list.filter((v) => {
+    const key = `${v instanceof CompanyVehicle ? v.type : ''} ${JSON.stringify(v.orders)}`;
+    return !seen.has(key) && !!seen.add(key);
+  });
+};
+
+/** "Diesel GE U20", ou "3 locomotivas" quando elas não são uma só. */
+const trainModel = (t: Train) => {
+  const n = t.consist.filter((c) => isEngine(c.spec)).length;
+  return n > 1 ? `${n} locomotivas` : (t.leadEngine?.name ?? 'Sem locomotiva');
+};
+
+/** Trem misto: o que leva de cada carga (vazio quando é uma só). */
+const cargoes = (t: Train) => {
+  const list = t.cargos;
+  if (list.length < 2) return [];
+  return list.map((c) => {
+    const holds = t.holds.filter((h) => h.cargo === c);
+    const { name, css: color, unit } = CARGO[c];
+    return { name, color, unit, load: Math.round(holds.reduce((n, h) => n + h.amount, 0)), capacity: holds.reduce((n, h) => n + h.capacity, 0) };
+  });
+};
 
 /** Quanto da produção do mês passado foi levado embora (null = nada foi produzido). */
 const movedPct = (out: { lastMade: number; lastMoved: number }[]) => {
@@ -334,6 +367,8 @@ export class Scene3D {
   private followKey: string | null = null;
   private list: ListTab | null = 'fleet';
   private dialog: DialogId | null = null;
+  /** o que está na oficina: em que depósito, e o trem que está mudando (null = um novo) */
+  private shop: { depotId: number; key: string | null } | null = null;
   /** velocidade a retomar quando o diálogo fechar */
   private resumeSpeed = 1;
   private uiScale = 1;
@@ -921,10 +956,7 @@ export class Scene3D {
     const show = !!at && Math.abs(this.projTmp.z) < 1;
     if (el.hidden === show) el.hidden = !show;
     if (!show) return;
-    if (el.textContent !== v!.name) {
-      el.textContent = v!.name;
-      el.dataset.kind = v instanceof Train ? 'train' : 'road';
-    }
+    if (el.textContent !== v!.name) el.textContent = v!.name;
     const sx = (this.projTmp.x * 0.5 + 0.5) * this.host.clientWidth;
     const sy = (-this.projTmp.y * 0.5 + 0.5) * this.host.clientHeight;
     el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
@@ -1079,6 +1111,17 @@ export class Scene3D {
     }
     if (!this.stationTurned) this.stationAxis = stationAxisFor(this.world, tiles, this.stationAxis);
     return { tiles, axis: this.stationAxis };
+  }
+
+  /** Depósito com trem dentro não sai do lugar: o trem ficaria perdido lá. */
+  private demolishCheck(x: number, y: number) {
+    const w = this.world;
+    const c = checkDemolish(w, x, y);
+    if (!c.ok) return c;
+    const i = w.idx(x, y);
+    if (w.obj[i] === Obj.RailDepot && this.trains.some((t) => t.occupies(x, y, LAYER_DEPOT))) return { ...c, ok: false, reason: 'Há um trem dentro do depósito' };
+    if (w.obj[i] === Obj.Depot && this.fleet.some((v) => v.inDepotId === w.objData[i])) return { ...c, ok: false, reason: 'Há veículos dentro da garagem' };
+    return c;
   }
 
   private areaPlan() {
@@ -1360,7 +1403,7 @@ export class Scene3D {
         let cost = 0;
         let err: string | undefined;
         for (const t of this.areaPlan()) {
-          const c = checkDemolish(w, t.x, t.y);
+          const c = this.demolishCheck(t.x, t.y);
           if (c.noop) continue;
           tiles.push({ x: t.x, y: t.y, color: c.ok ? 0xff7043 : 0x888888, alpha: c.ok ? 0.38 : 0.2 });
           if (c.ok) cost += c.cost;
@@ -1616,7 +1659,7 @@ export class Scene3D {
           changed = true;
           last = m;
           this.openPanel('railDepot', id);
-          this.toast('success', w.railDepots[id].name, 'Ligue um trilho ao portão e compre trens.');
+          this.toast('success', w.railDepots[id].name, 'Ligue um trilho ao portão e monte um trem.');
         }
         break;
       }
@@ -1682,7 +1725,7 @@ export class Scene3D {
 
       case 'demolish': {
         for (const t of this.areaPlan()) {
-          const c = checkDemolish(w, t.x, t.y);
+          const c = this.demolishCheck(t.x, t.y);
           if (!c.ok) {
             err ??= c.reason;
             continue;
@@ -2389,12 +2432,13 @@ export class Scene3D {
 
   /** Menu e diálogos pausam o jogo; fechar devolve a velocidade de antes. */
   setDialog(d: DialogId | null) {
-    const stops = (x: DialogId | null) => x !== null && x !== 'map';
+    const stops = (x: DialogId | null) => x !== null && x !== 'map' && x !== 'workshop';
     if (stops(d) && !stops(this.dialog)) {
       this.resumeSpeed = this.speed;
       this.speed = 0;
     } else if (!stops(d) && stops(this.dialog)) this.speed = this.resumeSpeed;
     this.dialog = d;
+    if (d !== 'workshop') this.shop = null;
     this.keys.clear();
     this.emitUI();
   }
@@ -2470,8 +2514,13 @@ export class Scene3D {
       this.setTool('pan');
       const d = w.depots.findIndex((q) => !q.removed);
       if (d >= 0) this.visit('depot', d);
+    } else if (step === 4) {
+      const v = this.fleet.find((q) => q.orders.length < 2) ?? this.fleet[0];
+      if (!v) return;
+      this.planRoute(`r${v.id}`);
+      this.focusVehicle(`r${v.id}`);
     } else {
-      const v = this.fleet[0];
+      const v = this.fleet.find((q) => q.inDepotId < 0) ?? this.fleet[0];
       if (!v) return;
       this.setTool('pan');
       this.selectVehicle(`r${v.id}`);
@@ -2495,6 +2544,20 @@ export class Scene3D {
     this.routeTimer = 0;
     this.markOrderLabels();
     this.emitUI();
+  }
+
+  /** Nome escolhido pelo jogador: pode repetir o de outro. Em branco, volta ao original. */
+  renameVehicle(key: string, name: string) {
+    const v = this.orderable(key);
+    if (!v) return;
+    v.name = name.replace(/\s+/g, ' ').trim() || `${v instanceof Train ? 'Trem' : ROAD_VEHICLE_SPEC[v.type].label} ${v.id}`;
+    this.emitUI();
+  }
+
+  /** Abre a janela de um veículo já pronta para clicar nos destinos, se ele ainda não tem rota. */
+  planRoute(key: string) {
+    this.selectVehicle(key);
+    if ((this.orderable(key)?.orders.length ?? 2) < 2) this.setOrderPick(true);
   }
 
   private orderable(key: string | null): Orderable | undefined {
@@ -2525,7 +2588,9 @@ export class Scene3D {
   /** Busca o veículo pela chave (para compartilhar/copiar ordens a partir da interface). */
   copyOrdersFrom(key: string, fromKey: string, share: boolean) {
     const from = this.orderable(fromKey);
-    if (from) this.editOrders(key, { type: share ? 'share' : 'copy', from });
+    if (!from) return;
+    this.orderPick = false;
+    this.editOrders(key, { type: share ? 'share' : 'copy', from });
   }
 
   /** Leva a câmera até um ponto do mapa (deslizando, ou na hora ao arrastar no minimapa). */
@@ -2689,42 +2754,109 @@ export class Scene3D {
     this.emitUI();
   }
 
-  buyTrainPreset(depotId: number, kind: TrainKind) {
-    const w = this.world;
-    const d = w.railDepots[depotId];
+  /** Abre a oficina para montar um trem novo neste depósito. */
+  openWorkshop(depotId: number) {
+    const d = this.world.railDepots[depotId];
     if (!d || d.removed) return;
-    const cost = presetCost(kind);
-    if (w.money < cost) {
-      this.toast('error', 'Dinheiro insuficiente');
+    this.shop = { depotId, key: null };
+    this.setDialog('workshop');
+  }
+
+  /** Oficina para um trem que já existe: guardado no depósito, ela abre; na linha, ele vai até um e espera lá dentro. */
+  changeTrain(key: string) {
+    const t = this.orderable(key);
+    if (!(t instanceof Train) || t.state === 'crashed') return;
+    if (t.inDepot && t.inDepotId >= 0) {
+      t.park();
+      this.shop = { depotId: t.inDepotId, key };
+      this.setDialog('workshop');
       return;
     }
-    const id = this.nextTrainId++;
-    const cars = presetCars(kind, this.dayAcc);
-    const t = trainInDepot(w, depotId, cars, id, 90, this.dayAcc);
-    this.trains.push(t);
-    w.money -= cost;
-    this.popupMoney(d.x, d.y, `-${fmtMoney(cost)}`, '#ffd166');
-    this.toast('success', `${t.name} pronto no depósito`, 'Dê ordens ou clique em Partir.');
+    if (t.toShop) t.leaveShop(this.world);
+    else if (t.goToShop(this.world)) this.toast('info', `${t.name} vai para a oficina`, 'Ele espera por você no depósito mais próximo.', 3000);
+    else this.toast('error', `${t.name} não tem como chegar a uma oficina`, 'Construa um depósito (6) ligado a esta linha.', 5000);
     this.emitUI();
   }
 
-  buyRoadVehicle(depotId: number, cargo: RoadCargo) {
+  /**
+   * Fecha o negócio na oficina: aplica as mudanças no trem que está lá ou compra o que foi montado. Com `twinOf`
+   * é sempre um trem novo, que sai com o nome desse outro e, se `withOrders`, com uma cópia das ordens dele.
+   */
+  assembleTrain(pieces: Piece[], twinOf?: string, withOrders = true) {
+    const w = this.world;
+    const shop = this.shop;
+    const d = shop && w.railDepots[shop.depotId];
+    if (!d || d.removed || assemblyIssue(pieces)) return;
+    const key = twinOf ? null : shop.key;
+    const old = this.orderable(key);
+    if (key && !(old instanceof Train && old.inDepot)) return;
+    const today = old instanceof Train ? old.consist : [];
+    const cost = assemblyCost(pieces, today.map((c) => ({ cargo: c.cargo, value: carValue(c, this.dayAcc) })));
+    if (cost > w.money) {
+      this.toast('error', 'Dinheiro insuficiente');
+      return;
+    }
+    const cars = assemble(pieces, today, this.dayAcc);
+    const like = this.orderable(twinOf ?? null);
+    let t: Train;
+    if (old instanceof Train) {
+      t = old;
+      t.park();
+      t.recompose(w, cars);
+    } else {
+      t = trainInDepot(w, d.id, cars, this.nextTrainId++, this.dayAcc);
+      this.trains.push(t);
+      if (like) t.name = like.name;
+      if (like && withOrders) editOrders(w, this.trains, t, { type: 'copy', from: like }, this.dayAcc);
+    }
+    w.money -= cost;
+    if (cost) this.popupMoney(d.x, d.y, `${cost > 0 ? '-' : '+'}${fmtMoney(Math.abs(cost))}`, cost > 0 ? '#ffd166' : '#8fe3a4');
+    if (like && t.orders.length) this.toast('success', `Cópia de ${t.name} pronta, com as mesmas ordens`, 'Na mesma linha, dois trens precisam de sinais (2) para não bater.', 6000);
+    else this.toast('success', `${t.name} ${old ? 'mudou de peças' : 'pronto no depósito'}`, t.orders.length ? 'Clique em Partir para ele voltar à linha.' : 'Dê ordens ou clique em Partir.');
+    this.setDialog(null);
+    // trem novo: a janela do depósito mostra os que estão lá dentro
+    if (!old) this.openPanel('railDepot', d.id);
+  }
+
+  /** Leva um ônibus ou caminhão para a garagem, onde ele espera para ser duplicado ou vendido; de novo, desiste. */
+  callToGarage(key: string) {
+    const v = this.orderable(key);
+    if (!(v instanceof CompanyVehicle)) return;
+    if (v.inDepotId >= 0) {
+      // no meio da revisão: fica, em vez de sair assim que ela acabar
+      if (v.timer > 0) v.stopped = true;
+      this.openPanel('depot', v.inDepotId);
+      return;
+    }
+    if (v.toGarage) v.leaveGarage();
+    else if (v.goToGarage(this.world)) this.toast('info', `${v.name} vai para a garagem`, 'Ele espera por você lá dentro.', 3000);
+    else this.toast('error', `${v.name} não tem como chegar a uma garagem`, 'Construa uma garagem (9) ligada a estas ruas.', 5000);
+    this.emitUI();
+  }
+
+  /** O veículo novo fica guardado na garagem. Com `twinOf`, já vem com o nome e uma cópia das ordens desse outro. */
+  buyRoadVehicle(depotId: number, cargo: RoadCargo, twinOf?: string) {
     const w = this.world;
     const d = w.depots[depotId];
     if (!d || d.removed) return;
-    const cost = cargo === 'bus' ? COST.bus : COST.truck;
+    const cost = roadPrice(cargo);
     if (w.money < cost) {
       this.toast('error', 'Dinheiro insuficiente');
       return;
     }
     const id = this.nextRoadId++;
     const label = ROAD_VEHICLE_SPEC[cargo].label;
-    const v = new CompanyVehicle(id, `${label} ${id}`, cargo, depotId, d.x, d.y, d.dir, ROAD_VEHICLE_SPEC[cargo].reliability, this.dayAcc);
+    const v = new CompanyVehicle(id, `${label} ${id}`, cargo, w.player, depotId, d.x, d.y, d.dir, ROAD_VEHICLE_SPEC[cargo].reliability, this.dayAcc);
     this.fleet.push(v);
     w.money -= cost;
     this.popupMoney(d.x, d.y, `-${fmtMoney(cost)}`, '#ffd166');
-    this.toast('success', `${v.name} em serviço!`, 'Rota automática iniciada.');
-    this.emitUI();
+    const like = this.orderable(twinOf ?? null);
+    if (like) {
+      v.name = like.name;
+      editOrders(w, this.fleet, v, { type: 'copy', from: like }, this.dayAcc);
+      // sem aviso: ele aparece na lista da garagem, e quem compra vários em série não quer uma pilha de recados
+      this.emitUI();
+    } else this.planRoute(`r${id}`);
   }
 
   toggleStop(key: string) {
@@ -2736,7 +2868,13 @@ export class Scene3D {
       if (!t.stopped && t.inDepot) t.replan(this.world);
     } else {
       const v = this.fleet.find((x) => x.id === id);
-      if (v) v.stopped = !v.stopped;
+      if (!v) return;
+      if (v.inDepotId >= 0 && !v.orders.length) {
+        this.planRoute(key);
+        return;
+      }
+      v.stopped = !v.stopped;
+      if (!v.stopped) this.orderPick = false;
     }
     this.emitUI();
   }
@@ -2769,28 +2907,33 @@ export class Scene3D {
     this.emitUI();
   }
 
+  /** Vende um veículo guardado: trem, na oficina do depósito; ônibus e caminhão, na garagem. */
   sellVehicle(key: string) {
     const id = Number(key.slice(1));
     let refund = 0;
     let name = '';
     if (key[0] === 't') {
       const t = this.trains.find((x) => x.id === id);
-      if (!t) return;
+      if (!t?.inDepot || t.state === 'crashed') return;
       releaseAll(this.world, t);
-      // destroço não vale nada
-      refund = t.state === 'crashed' ? 0 : t.consist.reduce((s, c) => s + carValue(c, this.dayAcc), 0);
+      refund = t.consist.reduce((s, c) => s + carValue(c, this.dayAcc), 0);
       name = t.name;
       this.trains = this.trains.filter((x) => x !== t);
     } else {
       const v = this.fleet.find((x) => x.id === id);
-      if (!v) return;
-      refund = Math.round((v.type === 'bus' ? COST.bus : COST.truck) * 0.5);
+      if (!v || v.inDepotId < 0) return;
+      refund = roadResale(v.type);
       name = v.name;
       this.fleet = this.fleet.filter((x) => x !== v);
     }
     this.world.money += refund;
     this.forget(key);
     this.toast('info', `${name} vendido`, `Reembolso: ${fmtMoney(refund)}.`);
+    if (this.shop?.key === key) {
+      const { depotId } = this.shop;
+      this.setDialog(null);
+      this.openPanel('railDepot', depotId);
+    }
     this.emitUI();
   }
 
@@ -2844,17 +2987,26 @@ export class Scene3D {
     if (!g) return { status: 'Em viagem (sem ordens)', tone: 'warn' };
     const dest = (g.kind === 'depot' ? w.railDepots : g.kind === 'waypoint' ? w.waypoints : w.stations)[g.id]?.name ?? '—';
     if (t.lost) return { status: `Perdido: sem caminho até ${dest}`, tone: 'bad' };
-    return { status: `${g.kind === 'depot' ? 'Indo à revisão em' : g.kind === 'waypoint' ? 'Passando por' : 'Indo para'} ${dest}`, tone: 'ok' };
+    return { status: `${g.kind === 'depot' ? (t.toShop ? 'Indo à oficina em' : 'Indo à revisão em') : g.kind === 'waypoint' ? 'Passando por' : 'Indo para'} ${dest}`, tone: 'ok' };
   }
 
   private roadStatus(v: CompanyVehicle): { status: string; tone: VehicleRowData['tone'] } {
     const w = this.world;
-    if (v.state === 'service') return { status: `Em revisão · ${w.depots[v.inDepotId]?.name ?? 'garagem'}`, tone: 'warn' };
+    if (v.state === 'service') {
+      const garage = w.depots[v.inDepotId]?.name ?? 'garagem';
+      if (v.timer > 0) return { status: `Em revisão · ${garage}`, tone: 'warn' };
+      if (!v.stopped) return { status: 'Saindo da garagem', tone: 'ok' };
+      return v.orders.length ? { status: `Parado · ${garage}`, tone: 'idle' } : { status: `Esperando a rota · ${garage}`, tone: 'warn' };
+    }
     if (v.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
     if (v.stopped) return { status: 'Parado', tone: 'idle' };
-    if (v.state === 'load') return { status: v.lastStop < 0 ? 'Saindo da garagem' : `Carregando em ${w.stations[v.lastStop]?.name ?? 'ponto'}`, tone: 'ok' };
-    if (v.noRoute) return { status: v.orders.length ? 'Perdido: sem caminho até o destino' : 'Sem rota: construa pontos', tone: 'bad' };
-    if (v.depotTarget >= 0) return { status: `Indo à revisão em ${w.depots[v.depotTarget]?.name ?? 'garagem'}`, tone: 'ok' };
+    if (v.state === 'load') return { status: `Carregando em ${w.stations[v.lastStop]?.name ?? 'ponto'}`, tone: 'ok' };
+    if (v.noRoute) return { status: v.orders.length ? 'Perdido: sem caminho até o destino' : 'Sem ordens e sem garagem por perto', tone: 'bad' };
+    if (v.depotTarget >= 0) {
+      const garage = w.depots[v.depotTarget]?.name ?? 'garagem';
+      if (!v.orders.length) return { status: `Sem ordens, voltando para ${garage}`, tone: 'warn' };
+      return { status: `${v.toGarage ? 'Indo para' : 'Indo à revisão em'} ${garage}`, tone: 'ok' };
+    }
     if (v.target >= 0) return { status: `Indo para ${w.stations[v.target]?.name ?? '—'}`, tone: 'ok' };
     return { status: 'Em rota', tone: 'ok' };
   }
@@ -2868,25 +3020,47 @@ export class Scene3D {
     return { ...base, name: d?.name ?? '—', missing: !d || !!d.removed };
   }
 
+  /** Por onde as ordens passam, resumido: "Boa Vista → Norte → Sul" (sem "Ponto", "Cargas" e a cidade repetida). */
+  private routeText(orders: readonly Order[]) {
+    const full = orders.filter((o) => o.kind === 'station').map((o) => (this.world.stations[o.target]?.name ?? '—').replace(/^(Ponto|Cargas) /, ''));
+    const names = full.map((n) => (n.startsWith(`${full[0]} `) ? n.slice(full[0].length + 1) : n));
+    return names.length > 3 ? `${names.slice(0, 2).join(' → ')} e mais ${names.length - 2}` : names.join(' → ');
+  }
+
+  /** Dá para cumprir estas ordens saindo de um lugar que alcança os pontos `near`? */
+  private canFollow(orders: readonly Order[], near: readonly number[]) {
+    return orders.every((o) => o.kind !== 'station' || near.includes(o.target));
+  }
+
   private buildVehicleData(rows: VehicleRowData[]): VehiclePanelData | null {
     const v = this.orderable(this.selectedKey);
     const row = rows.find((r) => r.key === this.selectedKey);
     if (!v || !row) return null;
     const isTrain = v instanceof Train;
-    const all: Orderable[] = isTrain ? this.trains : this.fleet.filter((f) => f.stopKind === v.stopKind);
+    const mates: Orderable[] = isTrain ? this.trains : this.fleet.filter((f) => f.stopKind === v.stopKind);
+    let all = mates.filter((o) => o !== v && o.orders.length > 0);
+    if (!isTrain && !v.orders.length) {
+      // sem rota ainda, a lista de quem copiar fica à vista: só quem anda por estas ruas, primeiro os do mesmo tipo
+      const near = reachableStops(this.world, v.x, v.y, v.stopKind);
+      const alike = (f: Orderable) => Number(f instanceof CompanyVehicle && f.type === v.type);
+      all = all.filter((f) => this.canFollow(f.orders, near)).sort((a, b) => alike(b) - alike(a));
+    }
+    // idem: de cada rota, basta um
+    if (!v.orders.length) all = onePerRoute(all);
     return {
       row,
-      model: isTrain ? (v.leadEngine?.name ?? 'Sem locomotiva') : ROAD_VEHICLE_SPEC[v.type].label,
+      model: isTrain ? trainModel(v) : ROAD_VEHICLE_SPEC[v.type].label,
       cars: isTrain ? v.consist.length : 1,
       maxKmh: Math.round((isTrain ? v.maxSpeed : ROAD_VEHICLE_SPEC[v.type].speed) * KMH_PER_TILE),
       breakdowns: v.breakdowns,
       serviceIn: Math.round(v.serviceInterval - (this.dayAcc - v.lastService)),
       lost: isTrain ? v.lost : v.noRoute,
+      shop: isTrain ? (v.state === 'crashed' ? null : v.inDepot ? 'here' : v.toShop ? 'going' : 'away') : v.inDepotId >= 0 ? 'here' : v.toGarage ? 'going' : 'away',
       orders: v.orders.map((o) => this.orderRow(o, isTrain)),
       cur: v.cur,
       picking: this.orderPick,
       shared: v.orders.length ? sharers([...this.trains, ...this.fleet], v).length - 1 : 0,
-      others: all.filter((o) => o !== v && o.orders.length).map((o) => ({ key: `${isTrain ? 't' : 'r'}${o.id}`, name: o.name, shared: o.orders === v.orders })),
+      others: all.map((o) => ({ key: `${isTrain ? 't' : 'r'}${o.id}`, name: o.name, route: this.routeText(o.orders), shared: o.orders === v.orders })),
       autofill: v.autofill,
       lateness: v.lateness,
       cycle:
@@ -2979,6 +3153,7 @@ export class Scene3D {
         ...this.trainStatus(t),
         speedKmh: Math.round(t.speed * KMH_PER_TILE),
         eta: this.arrivals.daysLeft(`t${t.id}`, t, this.dayAcc),
+        orders: t.orders.length,
         cargoName: spec.name,
         cargoColor: spec.css,
         load: Math.round(load.amount),
@@ -2988,7 +3163,8 @@ export class Scene3D {
         stopped: t.stopped,
         inDepot: t.inDepot,
         reliability: Math.round(t.reliability),
-        cars: t.consist.map((c): CarView => ({ spec: c.spec, cargo: c.cargo, fill: c.hold ? c.hold.amount / c.hold.capacity : 0 })),
+        mixed: cargoes(t),
+        cars: carViews(t),
       };
     });
     for (const v of this.fleet) {
@@ -3002,6 +3178,7 @@ export class Scene3D {
         ...this.roadStatus(v),
         speedKmh: v.state === 'run' ? Math.round(v.vel * KMH_PER_TILE) : 0,
         eta: this.arrivals.daysLeft(`r${v.id}`, v, this.dayAcc),
+        orders: v.orders.length,
         cargoName: spec.name,
         cargoColor: spec.css,
         load: Math.round(v.hold.amount),
@@ -3009,8 +3186,10 @@ export class Scene3D {
         unit: spec.unit,
         profit: v.profit,
         stopped: v.stopped,
+        inDepot: v.inDepotId >= 0,
         reliability: Math.round(v.reliability),
-        cars: [{ spec: v.type === 'bus' ? 'bus' : 'truck', cargo: v.hold.cargo, fill: v.hold.amount / v.hold.capacity }],
+        mixed: [],
+        cars: [roadView(v)],
       });
     }
     return out;
@@ -3087,11 +3266,21 @@ export class Scene3D {
         .map((t) => ({
           key: `t${t.id}`,
           name: t.name,
-          cars: t.consist.length,
+          cars: carViews(t),
           maxKmh: Math.round(t.maxSpeed * KMH_PER_TILE),
           stopped: t.stopped,
-          inDepot: t.inDepot,
         })),
+    };
+  }
+
+  private buildWorkshopData(): WorkshopData | null {
+    if (!this.shop) return null;
+    const t = this.orderable(this.shop.key);
+    return {
+      train:
+        t instanceof Train
+          ? { key: `t${t.id}`, name: t.name, cars: t.consist.map((c) => ({ spec: c.spec, cargo: c.cargo, flip: c.flip, value: carValue(c, this.dayAcc) })) }
+          : null,
     };
   }
 
@@ -3099,11 +3288,16 @@ export class Scene3D {
     if (this.openDepotId === null) return null;
     const d = this.world.depots[this.openDepotId];
     if (!d || d.removed) return null;
+    const near = { bus: reachableStops(this.world, d.x, d.y, 'bus'), truck: reachableStops(this.world, d.x, d.y, 'truck') };
+    const card = (v: CompanyVehicle) => ({ key: `r${v.id}`, name: v.name, type: v.type, route: this.routeText(v.orders), cost: roadPrice(v.type) });
     return {
       id: d.id,
       name: d.name,
-      busStops: reachableStops(this.world, d.x, d.y, 'bus').map((id) => this.world.stations[id].name),
-      truckStops: reachableStops(this.world, d.x, d.y, 'truck').map((id) => this.world.stations[id].name),
+      busStops: near.bus.length,
+      truckStops: near.truck.length,
+      parked: this.fleet.filter((v) => v.inDepotId === d.id).map((v) => ({ ...card(v), cars: [roadView(v)], orders: v.orders.length, stopped: v.stopped, value: roadResale(v.type) })),
+      // os que estão aqui dentro têm o próprio botão de duplicar
+      models: onePerRoute(this.fleet.filter((v) => v.inDepotId !== d.id && v.orders.length > 0 && this.canFollow(v.orders, near[v.stopKind]))).map(card),
     };
   }
 
@@ -3146,11 +3340,13 @@ export class Scene3D {
       photo: this.photo,
       ride: this.rideKey ? { key: this.rideKey, view: this.rider.view } : null,
       dialog: this.dialog,
+      workshop: this.buildWorkshopData(),
       steps: {
         openedVehicle: this.openedVehicle,
         busStops: this.world?.stations.filter((s) => s.kind === 'bus' && !s.removed && s.tiles.length).length ?? 0,
         garages: this.world?.depots.filter((d) => !d.removed).length ?? 0,
         buses: this.fleet.length,
+        running: this.fleet.some((v) => v.inDepotId < 0 && v.orders.length > 1),
         earned: this.fleet.some((v) => v.profit > 0),
       },
     });
@@ -3161,8 +3357,8 @@ export class Scene3D {
   private trafficIndex(): RoadTraffic {
     const w = this.world;
     const map = new Map<number, RoadVehicle[]>();
+    // os guardados entram: podem sair no meio do passo, e quem vem atrás precisa enxergá-los
     for (const v of [...this.cars, ...this.fleet]) {
-      if (v.hidden) continue;
       const k = trafficKey(w, v.x, v.y, v.onBridge >= 0);
       const list = map.get(k);
       if (list) list.push(v);
@@ -3172,7 +3368,7 @@ export class Scene3D {
   }
 
   /** Põe o modelo no lugar. `heading` = rumo exato no mapa (radianos): vem da mesma curva em que a via é desenhada. */
-  private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, heading: number, hidden: boolean, dt: number, roll = 0, scale = 1) {
+  private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, heading: number, hidden: boolean, dt: number, { roll = 0, scale = 1, owner = 0 } = {}) {
     let v = this.vehPoses.get(id);
     if (!v) this.vehPoses.set(id, (v = { x, y, z: yWorld, pitch: 0, run: 0, hidden }));
     const dx = x - v.x;
@@ -3191,7 +3387,7 @@ export class Scene3D {
     if (hidden) return;
     this.vehMatrix.makeRotationFromEuler(this.vehEuler.set(roll, -heading, v.pitch, 'YXZ')).setPosition(x, yWorld, y);
     if (scale < 1) this.vehMatrix.scale(this.vehScale.setScalar(scale));
-    this.vehicles.add(kind, this.vehMatrix, v.run);
+    this.vehicles.add(kind, this.vehMatrix, v.run, owner);
   }
 
   private carId(car: Car) {
@@ -3322,6 +3518,12 @@ export class Scene3D {
           const p = this.vehiclePos(`${isTrain ? 't' : 'r'}${v.id}`);
           if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
           this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, p ?? undefined);
+          continue;
+        }
+        if (n.kind === 'parked') {
+          const at = (isTrain ? w.railDepots : w.depots)[n.depot ?? -1];
+          const what = isTrain ? 'Abra o trem para trocar peças, duplicar ou vender.' : v.orders.length ? 'Abra a garagem para duplicar ou vender.' : 'Está sem ordens: diga por onde ele passa.';
+          this.toast('info', `${v.name} chegou à ${isTrain ? 'oficina' : 'garagem'}`, what, 6000, at && { x: at.x, y: at.y });
           continue;
         }
         const cost = isTrain ? COST.service : Math.round(COST.service / 3);
@@ -3468,7 +3670,7 @@ export class Scene3D {
         seen.add(id);
         // destroços: vagões tombados para os dois lados
         const roll = t.state === 'crashed' ? (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22) : 0;
-        this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, p.yaw, p.hidden, dt, roll, p.scale);
+        this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, p.yaw, p.hidden, dt, { roll, scale: p.scale });
       }
     }
     const cam = this.camera.position;
@@ -3479,7 +3681,7 @@ export class Scene3D {
       seen.add(id);
       const z = c.zAt(w, p.x, p.y);
       const far = !own && Math.hypot(p.x - cam.x, cam.y, p.y - cam.z) > CAR_VIEW_DIST;
-      this.syncVehicle(id, c.look, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, !!c.hidden || far, dt);
+      this.syncVehicle(id, c.look, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, !!c.hidden || far, dt, { owner: own ? c.owner : 0 });
     }
     this.vehicles.end();
     for (const id of this.vehPoses.keys()) if (!seen.has(id)) this.vehPoses.delete(id);

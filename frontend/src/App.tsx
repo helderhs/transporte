@@ -13,6 +13,7 @@ import { RideBar } from './components/RideBar';
 import { SidePanels } from './components/SidePanels';
 import { SkyClock } from './components/SkyClock';
 import { VehiclePanel } from './components/VehiclePanel';
+import { Workshop } from './components/Workshop';
 import { fmtDate, fmtMoney, hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
@@ -77,7 +78,8 @@ const INITIAL: GameUIState = {
   photo: false,
   ride: null,
   dialog: null,
-  steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, earned: false },
+  workshop: null,
+  steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, running: false, earned: false },
 };
 
 /** Caixa da companhia; o que entra aparece por um instante logo abaixo. */
@@ -212,8 +214,11 @@ export default function App() {
         onSelect={select}
         onVisit={(k, id) => s()?.visit(k, id)}
         onClose={() => s()?.closePanels()}
-        onBuyTrain={(d, kind) => s()?.buyTrainPreset(d, kind)}
-        onBuyRoad={(d, c) => s()?.buyRoadVehicle(d, c)}
+        onBuildTrain={(d) => s()?.openWorkshop(d)}
+        onChangeTrain={(k) => s()?.changeTrain(k)}
+        onBuyRoad={(d, c, twin) => s()?.buyRoadVehicle(d, c, twin)}
+        onRoute={(k) => s()?.planRoute(k)}
+        onSell={(k) => s()?.sellVehicle(k)}
         onAdCampaign={(id) => s()?.townAdCampaign(id)}
         onFundBuildings={(id) => s()?.townFundBuildings(id)}
       />
@@ -230,7 +235,8 @@ export default function App() {
           onFollow={(k) => s()?.follow(k)}
           onRide={(k) => s()?.ride(k)}
           onLocate={(k) => s()?.focusVehicle(k)}
-          onSell={(k) => s()?.sellVehicle(k)}
+          onRename={(k, name) => s()?.renameVehicle(k, name)}
+          onCallIn={(k) => (k[0] === 't' ? s()?.changeTrain(k) : s()?.callToGarage(k))}
           onOrder={(k, a) => s()?.editOrders(k, a)}
           onPick={(on) => s()?.setOrderPick(on)}
           onCopyFrom={(k, from, share) => s()?.copyOrdersFrom(k, from, share)}
@@ -302,6 +308,9 @@ export default function App() {
         />
       )}
       {ui.dialog === 'map' && <WorldMap getScene={s} scale={prefs.scale} relief={ui.relief} onClose={closeDialog} />}
+      {ui.dialog === 'workshop' && ui.workshop && (
+        <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
+      )}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}
