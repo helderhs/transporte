@@ -238,6 +238,17 @@ kbd {
 .sound-btn[aria-pressed='false'] { color: var(--muted); }
 .sound-btn:hover { background: var(--hover); }
 
+/* num mundo de vários, só quem administra tem os botões; aos outros, a velocidade fica escrita */
+.pace { min-width: 2.4rem; color: var(--muted); font-weight: 700; text-align: center; }
+.clock.paused .pace { color: var(--accent); }
+
+/* aviso que fica enquanto durar: fora do horário, sem conexão */
+.world-note { position: absolute; z-index: 21; top: 4.25rem; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 0.6rem; width: max-content; max-width: min(36rem, calc(100vw - 2 * var(--gap))); padding: 0.55rem 0.9rem; }
+.world-note > svg { flex: none; color: #b9c9f2; }
+.world-note.lost { background: #5a2119; }
+.world-note.lost > svg { color: #ffb3a4; }
+.world-note ~ .toasts { top: 8rem; }
+
 /* ------------------------------------------------------------ listas (direita) */
 
 .dir {
@@ -282,6 +293,19 @@ kbd {
 .dir-rows { overflow-y: auto; min-height: 0; padding: 0 0.5rem 0.5rem; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .dir-empty { padding: 0.6rem 1rem 1rem; color: var(--muted); }
 
+/* com os jogadores são cinco abas na mesma largura: só a aberta diz quantos há */
+.dir-tabs.five button:not(.active) em:not(.alert) { display: none; }
+.dir-tabs.five button { gap: 0.25rem; padding: 0 0.3rem; font-size: 0.8125rem; }
+.g-comp { grid-template-columns: minmax(0, 1fr) 3.2rem 6rem; }
+.comp-color { flex: none; width: 0.85rem; height: 0.85rem; border-radius: 0.2rem; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18); }
+.dir-name small { flex: none; padding: 0 0.35rem; border-radius: 0.2rem; background: var(--hover); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.dir-name small.on { background: #1f4a30; color: #b9f5c9; }
+
+/* o que é de outra companhia */
+.owned { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: var(--sunk); }
+.owned i { flex: none; width: 0.85rem; height: 0.85rem; border-radius: 0.2rem; }
+.veh-running { margin-top: 0.35rem; font-size: 0.875rem; }
+
 /* abas dentro da frota */
 .fleet-tabs { flex: none; display: flex; gap: 2px; margin: 0.15rem 0.5rem 0.2rem; padding: 2px; border-radius: 0.35rem; background: var(--sunk); }
 .fleet-tabs button {
@@ -302,7 +326,7 @@ kbd {
 .fleet-tabs .kind-rail { color: #7fbaf5; }
 .fleet-tabs .kind-road { color: #f3b04f; }
 
-.g-fleet, .g-place, .g-ind { display: grid; column-gap: 0.5rem; align-items: center; }
+.g-fleet, .g-place, .g-ind, .g-comp { display: grid; column-gap: 0.5rem; align-items: center; }
 .g-fleet { grid-template-columns: auto auto 1fr; column-gap: 1rem; justify-items: start; }
 .g-fleet > .num { justify-self: end; }
 .g-place { grid-template-columns: minmax(0, 1fr) 4.6rem 5.2rem; }
@@ -902,10 +926,13 @@ kbd {
 [aria-checked='true'] .switch { background: var(--accent); }
 [aria-checked='true'] .switch::after { transform: translateX(1.05rem); background: var(--accent-ink); }
 
-.swatches { display: flex; justify-content: space-between; padding: 0.3rem 0.15rem; }
+.swatches { display: grid; grid-template-columns: repeat(8, 1.7rem); justify-content: space-between; row-gap: 0.65rem; padding: 0.3rem 0.15rem; }
 .swatches button { width: 1.7rem; height: 1.7rem; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); transition: transform 0.12s; }
-.swatches button:hover { transform: scale(1.12); }
+.swatches button:hover:not(:disabled) { transform: scale(1.12); }
+/* já é de outra companhia */
+.swatches button:disabled { opacity: 0.28; }
 .swatches button[aria-checked='true'] { box-shadow: 0 0 0 0.15rem var(--panel), 0 0 0 0.3rem var(--text); }
+.menu .company-input { width: 100%; height: 2.4rem; padding: 0 0.7rem; font-size: 1rem; font-weight: 600; }
 .swatches-hint { margin-top: 0.25rem; font-size: 0.875rem; }
 
 .menu-seed { margin-top: 0.6rem; font-size: 0.875rem; }
@@ -930,6 +957,8 @@ kbd {
 .loading p { margin-top: 1rem; font-size: 1rem; color: var(--muted); }
 .loading-track { width: 34rem; max-width: 90vw; overflow: hidden; border-bottom: 3px solid #6d7c87; }
 .loading-track .strip { height: 2.5rem; margin-bottom: -2px; transform: translateX(34rem); animation: arrive 3.4s linear infinite; }
+
+.loading .menu-item { justify-content: center; width: auto; margin-top: 1.6rem; padding: 0 1.4rem; }
 
 /* só transform: continua andando mesmo com a thread principal ocupada gerando o mapa */
 @keyframes arrive { to { transform: translateX(-100%); } }

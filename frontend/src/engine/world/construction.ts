@@ -1,6 +1,7 @@
 import { axisPiece, bit, PIECE_EDGES, pieceIsolated, TRACK_X, TRACK_Y } from '../rail/track';
 import { HOUSES } from './houses';
 import { STATION_SUFFIX } from './names';
+import { RATING_BUILD_MIN, RATING_DEMOLISH_MIN, ratingOf, townZone } from './towns';
 import { EDGE_DX, EDGE_DY, NE, NW, Obj, opposite, SE, SW, Terrain, type Bridge, type StationKind } from './types';
 import type { World } from './World';
 
@@ -57,6 +58,15 @@ export const ROAD_ALONG_Y = (1 << NE) | (1 << SW);
 export const ROAD_ALONG_X = (1 << SE) | (1 << NW);
 
 const fail = (reason: string): Check => ({ ok: false, cost: 0, reason });
+
+const NOT_YOURS = 'Isto é de outra companhia';
+const THEIR_RAIL = 'Trilho de outra companhia: passe por cima, com uma ponte, ou por baixo, com um túnel';
+
+/** A prefeitura daqui está brava demais com quem constrói? */
+function townRefuses(w: World, x: number, y: number, limit: number) {
+  const t = townZone(w, x, y);
+  return t && ratingOf(t, w.player) < limit ? t : undefined;
+}
 
 export function clearCost(w: World, i: number) {
   let c = 0;
@@ -159,6 +169,7 @@ export function checkTrack(w: World, x: number, y: number, piece: number): Check
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
   if (w.terrain[i] === Terrain.Water) return fail('Não é possível construir sobre a água');
+  if (w.track[i] && !w.ownsRail(i)) return fail(THEIR_RAIL);
   const o = w.obj[i];
   if (o === Obj.Station || o === Obj.Tunnel || o === Obj.BridgeHead || o === Obj.RailDepot || o === Obj.Waypoint) {
     return w.track[i] & bit(piece) ? { ok: true, cost: 0, noop: true } : fail(blockedByObject(o)!);
@@ -206,6 +217,7 @@ export function checkSignal(w: World, x: number, y: number, piece: number): Chec
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
   if (!(w.track[i] & bit(piece))) return fail('Clique sobre um trilho');
+  if (!w.ownsRail(i)) return fail(NOT_YOURS);
   if (w.obj[i] === Obj.Station) return fail('Não é possível colocar sinal na plataforma');
   if (w.obj[i] === Obj.Tunnel || w.obj[i] === Obj.BridgeHead) return fail('Não é possível colocar sinal na boca do túnel / cabeceira');
   if (w.obj[i] === Obj.RailDepot) return fail('Não é possível colocar sinal no depósito');
@@ -222,9 +234,12 @@ export function checkStationTile(w: World, x: number, y: number, axis: number): 
   const i = w.idx(x, y);
   if (w.terrain[i] === Terrain.Water) return fail('Não é possível construir sobre a água');
   const o = w.obj[i];
+  if (w.track[i] && !w.ownsRail(i)) return fail(THEIR_RAIL);
   if (o === Obj.Station) return { ok: true, cost: 0, noop: true };
   const blocked = blockedByObject(o);
   if (blocked) return fail(blocked);
+  const angry = townRefuses(w, x, y, RATING_BUILD_MIN);
+  if (angry) return fail(`A prefeitura de ${angry.name} não deixa você construir aqui`);
   if (w.road[i]) return fail('Estrada no caminho');
   if (w.bridgeAt[i] >= 0) return fail('Ponte no caminho');
   const t = w.track[i];
@@ -236,13 +251,14 @@ export function checkStationTile(w: World, x: number, y: number, axis: number): 
   return { ok: true, cost: COST.station + clearCost(w, i) + (fnd ? COST.foundation : 0) };
 }
 
-/** Há trilho (ou um portão de depósito) do tile vizinho encostando na borda `e` de (x, y)? */
+/** Há trilho seu (ou um portão de depósito) do tile vizinho encostando na borda `e` de (x, y)? */
 export function railReaches(w: World, x: number, y: number, e: number): boolean {
   const nx = x + EDGE_DX[e];
   const ny = y + EDGE_DY[e];
   if (!w.inside(nx, ny)) return false;
   const n = w.idx(nx, ny);
   const back = opposite(e);
+  if (!w.ownsRail(n)) return false;
   if (w.obj[n] === Obj.RailDepot && w.railDepots[w.objData[n]]?.dir !== back) return false;
   return PIECE_EDGES.some((edges, p) => (w.track[n] & bit(p)) !== 0 && (edges[0] === back || edges[1] === back));
 }
@@ -266,7 +282,7 @@ export function stationAxisFor(w: World, tiles: readonly { x: number; y: number 
       if (!w.inside(nx, ny) || mine.has(w.idx(nx, ny))) continue;
       const along = e === SE || e === NW ? 0 : 1;
       if (railReaches(w, t.x, t.y, e)) joins[along]++;
-      else if (w.track[w.idx(nx, ny)] === bit(along ? TRACK_X : TRACK_Y)) beside[1 - along]++;
+      else if (w.ownsRail(w.idx(nx, ny)) && w.track[w.idx(nx, ny)] === bit(along ? TRACK_X : TRACK_Y)) beside[1 - along]++;
     }
   }
   const xs = tiles.map((t) => t.x);
@@ -276,7 +292,7 @@ export function stationAxisFor(w: World, tiles: readonly { x: number; y: number 
   return last;
 }
 
-/** Estação vizinha (encostada) a algum dos tiles — junta automaticamente, como no OpenTTD. */
+/** Estação sua, vizinha (encostada) a algum dos tiles — junta automaticamente, como no OpenTTD. */
 export function adjacentStation(w: World, tiles: { x: number; y: number }[]): number {
   for (const t of tiles) {
     for (let e = 0; e < 4; e++) {
@@ -285,18 +301,18 @@ export function adjacentStation(w: World, tiles: { x: number; y: number }[]): nu
       if (!w.inside(nx, ny)) continue;
       const sid = w.station[w.idx(nx, ny)];
       const s = w.stations[sid];
-      if (s && !s.removed) return sid;
+      if (s && !s.removed && s.owner === w.player) return sid;
     }
   }
   return -1;
 }
 
-/** Estação mais próxima (até 8 tiles) para juntar à distância (Ctrl+clique). */
+/** Estação sua mais próxima (até 8 tiles) para juntar à distância (Ctrl+clique). */
 export function nearbyStation(w: World, tiles: { x: number; y: number }[], max = 8): number {
   let best = -1;
   let bd = Infinity;
   for (const st of w.stations) {
-    if (st.removed || !st.tiles.length) continue;
+    if (st.removed || !st.tiles.length || st.owner !== w.player) continue;
     for (const a of st.tiles) {
       for (const b of tiles) {
         const d = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -376,6 +392,7 @@ export function checkRoad(w: World, x: number, y: number, add: number): Check {
     }
   }
   if (w.track[i]) {
+    if (!w.ownsRail(i)) return fail(THEIR_RAIL);
     const tr = w.track[i];
     const ok = (tr === bit(TRACK_X) && res === ROAD_ALONG_Y) || (tr === bit(TRACK_Y) && res === ROAD_ALONG_X);
     if (!ok) return fail('A estrada precisa cruzar o trilho reto, em ângulo reto');
@@ -390,7 +407,7 @@ export function applyRoad(w: World, x: number, y: number, add: number) {
   clearTile(w, x, y);
   for (let e = 0; e < 4; e++) if (add & (1 << e) && w.edgeLevel(x, y, e) < 0) w.foundation[i] = 1;
   if (!w.road[i]) {
-    w.roadOwner[i] = 1;
+    w.roadOwner[i] = w.player;
     w.roadTown[i] = 0;
   }
   w.road[i] |= add;
@@ -461,13 +478,15 @@ export function roadDragPlan(w: World, sx: number, sy: number, ex: number, ey: n
 export function checkRoadStop(w: World, x: number, y: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
-  if (w.obj[i] === Obj.RoadStop) return { ok: true, cost: 0, noop: true };
+  if (w.obj[i] === Obj.RoadStop) return w.stations[w.station[i]]?.owner === w.player ? { ok: true, cost: 0, noop: true } : fail(NOT_YOURS);
   if (!w.road[i]) return fail('Construa sobre uma estrada');
   if (w.track[i]) return fail('Não é possível na passagem de nível');
   if (w.obj[i] !== Obj.None) return fail(blockedByObject(w.obj[i]) ?? 'Local ocupado');
   if (w.road[i] !== ROAD_ALONG_X && w.road[i] !== ROAD_ALONG_Y) return fail('A estrada precisa ser reta (sem cruzamento)');
   if (!w.isFlat(x, y)) return fail(NEED_FLAT);
   if (w.bridgeAt[i] >= 0) return fail('Ponte no caminho');
+  const angry = townRefuses(w, x, y, RATING_BUILD_MIN);
+  if (angry) return fail(`A prefeitura de ${angry.name} não deixa você construir aqui`);
   return { ok: true, cost: COST.roadStop };
 }
 
@@ -515,13 +534,13 @@ export function depotDirFor(w: World, x: number, y: number, fu: number, fv: numb
 export function checkDepot(w: World, x: number, y: number, dir: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
-  if (w.obj[i] === Obj.Depot) return { ok: true, cost: 0, noop: true };
+  if (w.obj[i] === Obj.Depot) return w.depots[w.objData[i]]?.owner === w.player ? { ok: true, cost: 0, noop: true } : fail(NOT_YOURS);
   if (w.terrain[i] === Terrain.Water) return fail('Não é possível construir sobre a água');
   const blocked = blockedByObject(w.obj[i]);
   if (blocked) return fail(blocked);
   if (w.road[i] || w.track[i]) return fail('O terreno precisa estar livre');
   if (w.bridgeAt[i] >= 0) return fail('Ponte no caminho');
-  if (dir < 0) return fail('A garagem precisa ficar ao lado de uma estrada');
+  if (dir < 0 || !depotNeighborOk(w, x + EDGE_DX[dir], y + EDGE_DY[dir])) return fail('A garagem precisa ficar ao lado de uma estrada');
   if (w.edgeLevel(x + EDGE_DX[dir], y + EDGE_DY[dir], opposite(dir)) < 0) return fail('A rua ao lado está inclinada demais');
   const fnd = needsFoundation(w, x, y);
   if (fnd && !w.edgesAtTop(x, y, [dir])) return fail(NEED_FOUNDATION);
@@ -540,7 +559,7 @@ export function buildDepot(w: World, x: number, y: number, dir: number): number 
   w.obj[i] = Obj.Depot;
   w.objData[i] = id;
   w.road[i] = 1 << dir;
-  w.roadOwner[i] = 1;
+  w.roadOwner[i] = w.player;
   w.roadTown[i] = 0;
   const nx = x + EDGE_DX[dir];
   const ny = y + EDGE_DY[dir];
@@ -567,11 +586,13 @@ function canHostEnd(w: World, x: number, y: number, dir: number, kind: 'rail' | 
     if (w.bridgeAt[i] >= 0) return 'Ponte no caminho';
     const axis = dir === SE || dir === NW ? ROAD_ALONG_X : ROAD_ALONG_Y;
     if (w.road[i] & ~axis) return 'A estrada na cabeceira precisa ser reta, no sentido da ponte';
+    if (w.road[i] && w.roadOwner[i] && w.roadOwner[i] !== w.player) return 'A estrada é de outra companhia';
     return null;
   }
   if (w.road[i]) return 'Estrada no caminho';
   if (w.bridgeAt[i] >= 0) return 'Ponte no caminho';
   const t = w.track[i];
+  if (t && !w.ownsRail(i)) return 'Trilho de outra companhia no caminho';
   if (t && t !== bit(axisPiece(dir))) return 'Trilho no caminho (só pode haver o trilho reto na direção da obra)';
   if (w.signal[i]) return 'Remova o sinal primeiro';
   return null;
@@ -655,7 +676,7 @@ export function tunnelsNear(w: World, fx: number, fy: number, reach: number): (S
 
 export function buildTunnel(w: World, p: StructurePlan): number {
   const id = w.tunnels.length;
-  w.tunnels.push({ id, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, h: p.h });
+  w.tunnels.push({ id, owner: w.player, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, h: p.h });
   for (const [x, y] of [
     [p.x0, p.y0],
     [p.x1, p.y1],
@@ -768,7 +789,7 @@ export function planBridge(w: World, sx: number, sy: number, ex: number, ey: num
 
 export function buildBridge(w: World, p: StructurePlan, kind: 'rail' | 'road' = 'rail'): number {
   const id = w.bridges.length;
-  w.bridges.push({ id, kind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h });
+  w.bridges.push({ id, owner: w.player, kind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h });
   for (const [x, y] of [
     [p.x0, p.y0],
     [p.x1, p.y1],
@@ -780,7 +801,7 @@ export function buildBridge(w: World, p: StructurePlan, kind: 'rail' | 'road' = 
     w.objData[i] = id;
     if (kind === 'road') {
       if (!w.road[i]) {
-        w.roadOwner[i] = 1;
+        w.roadOwner[i] = w.player;
         w.roadTown[i] = 0;
       }
       w.road[i] = p.dir === SE || p.dir === NW ? ROAD_ALONG_X : ROAD_ALONG_Y;
@@ -840,7 +861,7 @@ function removeStructure(w: World, kind: 'tunnel' | 'bridge', id: number) {
 
 // ------------------------------------------------------------------ depósito ferroviário
 
-/** Portão do depósito: de preferência virado para um trilho vizinho que chega nesta borda; senão, para o mouse. */
+/** Portão do depósito: de preferência virado para um trilho seu, vizinho, que chega nesta borda; senão, para o mouse. */
 export function railDepotDirFor(w: World, x: number, y: number, fu: number, fv: number) {
   const mids = [
     [0.5, 0],
@@ -854,7 +875,7 @@ export function railDepotDirFor(w: World, x: number, y: number, fu: number, fv: 
     const nx = x + EDGE_DX[e];
     const ny = y + EDGE_DY[e];
     let score = (mids[e][0] - fu) ** 2 + (mids[e][1] - fv) ** 2;
-    if (w.inside(nx, ny)) {
+    if (w.inside(nx, ny) && w.ownsRail(w.idx(nx, ny))) {
       const bits = w.track[w.idx(nx, ny)];
       const oe = opposite(e);
       for (let p = 0; p < 6; p++) {
@@ -872,7 +893,7 @@ export function railDepotDirFor(w: World, x: number, y: number, fu: number, fv: 
 export function checkRailDepot(w: World, x: number, y: number, dir: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
-  if (w.obj[i] === Obj.RailDepot) return { ok: true, cost: 0, noop: true };
+  if (w.obj[i] === Obj.RailDepot) return w.ownsRail(i) ? { ok: true, cost: 0, noop: true } : fail(NOT_YOURS);
   if (w.terrain[i] === Terrain.Water) return fail('Não é possível construir sobre a água');
   const blocked = blockedByObject(w.obj[i]);
   if (blocked) return fail(blocked);
@@ -905,6 +926,7 @@ export function buildRailDepot(w: World, x: number, y: number, dir: number): num
 export function checkWaypoint(w: World, x: number, y: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
+  if (w.track[i] && !w.ownsRail(i)) return fail(NOT_YOURS);
   if (w.obj[i] === Obj.Waypoint) return { ok: true, cost: 0, noop: true };
   const t = w.track[i];
   if (t !== bit(TRACK_X) && t !== bit(TRACK_Y)) return fail('Precisa de um trilho reto, sem desvios');
@@ -931,11 +953,28 @@ export function buildWaypoint(w: World, x: number, y: number): number {
 
 // ------------------------------------------------------------------ demolição
 
+/** De quem é o que se demoliria neste tile (0 = de ninguém, ou da cidade). */
+export function ownerAt(w: World, i: number): number {
+  const o = w.obj[i];
+  if (o === Obj.Station || o === Obj.RoadStop) return w.stations[w.station[i]]?.owner ?? 0;
+  if (o === Obj.Depot) return w.depots[w.objData[i]]?.owner ?? 0;
+  if (o === Obj.BridgeHead) return w.bridges[w.objData[i]]?.owner ?? 0;
+  if (o === Obj.Tunnel) return w.tunnels[w.objData[i]]?.owner ?? 0;
+  if (w.track[i]) return w.railOwner[i];
+  return w.road[i] ? w.roadOwner[i] : 0;
+}
+
 export function checkDemolish(w: World, x: number, y: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
   const o = w.obj[i];
   if (o === Obj.Industry) return fail('Indústrias não podem ser demolidas');
+  const owner = ownerAt(w, i);
+  if (owner && owner !== w.player) return fail(NOT_YOURS);
+  if (o === Obj.House) {
+    const angry = townRefuses(w, x, y, RATING_DEMOLISH_MIN);
+    if (angry) return fail(`A prefeitura de ${angry.name} não deixa você demolir casas`);
+  }
   if (o === Obj.Tunnel) return { ok: true, cost: COST.removeTunnel };
   if (o === Obj.RailDepot) return { ok: true, cost: COST.removeRailDepot };
   if (o === Obj.Waypoint) return { ok: true, cost: COST.removeWaypoint };

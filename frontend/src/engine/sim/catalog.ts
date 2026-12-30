@@ -231,10 +231,11 @@ export function defaultCargo(spec: CarSpec): CargoId | null {
   return list[0] ?? null;
 }
 
-export function makeCar(id: CarSpecId, day: number, cargo?: CargoId | null): Car {
+/** `k` = multiplicador do custo de compra neste mundo. */
+export function makeCar(id: CarSpecId, day: number, cargo?: CargoId | null, k = 1): Car {
   const spec = CAR_SPECS[id];
   const c = cargo !== undefined && cargo !== null && spec.capacity[cargo] ? cargo : defaultCargo(spec);
-  return { spec: id, cargo: c, hold: c ? makeHold(c, spec.capacity[c]!) : null, flip: false, built: day, price: spec.cost };
+  return { spec: id, cargo: c, hold: c ? makeHold(c, spec.capacity[c]!) : null, flip: false, built: day, price: Math.round(spec.cost * k) };
 }
 
 /** Troca a carga de um vagão (a carga a bordo se perde). Retorna false se o vagão não aceita a carga. */
@@ -249,7 +250,7 @@ export function refitCar(car: Car, cargo: CargoId) {
 
 // ------------------------------------------------------------ montagem na oficina
 
-/** Uma peça do trem que está sendo montado (da frente para trás, sem limite de quantidade). */
+/** Uma peça do trem que está sendo montado, da frente para trás. */
 export interface Piece {
   spec: CarSpecId;
   cargo: CargoId | null;
@@ -264,31 +265,32 @@ export function newPiece(id: CarSpecId, cargo: CargoId | null = defaultCargo(CAR
   return { spec: id, cargo, flip: false, own: null };
 }
 
-/** O que falta para a montagem poder andar (null = nada). */
-export function assemblyIssue(pieces: readonly Piece[]): string | null {
+/** O que falta para a montagem poder andar (null = nada). `max` = quantas peças um trem pode ter neste mundo. */
+export function assemblyIssue(pieces: readonly Piece[], max = Infinity): string | null {
   if (!pieces.some((p) => isEngine(p.spec))) return 'Falta uma locomotiva';
   if (!isEngine(pieces[0].spec)) return 'Ponha uma locomotiva na frente do trem';
+  if (pieces.length > max) return `Neste mundo um trem tem no máximo ${max} peças, contando as locomotivas`;
   return null;
 }
 
 /** Quanto custa ir do trem de hoje até a montagem: peças novas e reformas, menos a venda do que saiu (negativo = o jogador recebe). */
-export function assemblyCost(pieces: readonly Piece[], today: readonly { cargo: CargoId | null; value: number }[] = []) {
+export function assemblyCost(pieces: readonly Piece[], today: readonly { cargo: CargoId | null; value: number }[] = [], k = 1) {
   let cost = 0;
   const kept = new Set<number>();
   for (const p of pieces) {
-    if (p.own === null) cost += CAR_SPECS[p.spec].cost;
+    if (p.own === null) cost += Math.round(CAR_SPECS[p.spec].cost * k);
     else {
       kept.add(p.own);
-      if (today[p.own].cargo !== p.cargo) cost += REFIT_COST;
+      if (today[p.own].cargo !== p.cargo) cost += Math.round(REFIT_COST * k);
     }
   }
   return today.reduce((sum, c, i) => (kept.has(i) ? sum : sum - c.value), cost);
 }
 
 /** A composição montada. As peças que já eram do trem continuam as mesmas, com a carga a bordo se ela não mudou. */
-export function assemble(pieces: readonly Piece[], today: readonly Car[], day: number): Car[] {
+export function assemble(pieces: readonly Piece[], today: readonly Car[], day: number, k = 1): Car[] {
   return pieces.map((p, i) => {
-    const car = p.own === null ? makeCar(p.spec, day, p.cargo) : today[p.own];
+    const car = p.own === null ? makeCar(p.spec, day, p.cargo, k) : today[p.own];
     if (p.cargo && car.cargo !== p.cargo) refitCar(car, p.cargo);
     car.flip = i > 0 && p.flip;
     return car;

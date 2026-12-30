@@ -72,7 +72,7 @@ export function pieceGeom(p: number): PieceGeom {
   const b = EDGE_MID[e1];
   const du = b[0] - a[0];
   const dv = b[1] - a[1];
-  const len = Math.hypot(du, dv);
+  const len = Math.sqrt(du * du + dv * dv);
   return { a, b, d: [du / len, dv / len], n: [-dv / len, du / len], len };
 }
 

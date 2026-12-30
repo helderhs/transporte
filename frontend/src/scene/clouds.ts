@@ -5,10 +5,11 @@ import { MAP_SIZE_3D } from '@engine/core/constants';
 
 /**
  * Nuvens: flocos macios voltados para a câmera, todos num desenho só. A camada inteira anda com o vento e se repete a cada
- * PERIOD tiles; a sombra é uma textura com a mesma disposição, consultada por todo material iluminado (ver enableCloudShadows).
+ * PERIOD tiles, sempre em volta de onde a câmera olha (num mapa de tamanho normal ela o cobre inteiro e nem se nota); a sombra é uma textura com a mesma disposição, consultada por todo material iluminado (ver enableCloudShadows).
  */
 const MARGIN = 52;
 const PERIOD = MAP_SIZE_3D + MARGIN * 2;
+const HALF = (PERIOD / 2).toFixed(1);
 /** células por lado onde pode nascer uma nuvem */
 const GRID = 8;
 const ALTITUDE = 18;
@@ -182,6 +183,7 @@ export class CloudLayer {
   readonly puffs: THREE.Texture;
   private shadowTex: THREE.Texture;
   private drift = new THREE.Vector2();
+  private focus = new THREE.Vector2();
   private look: CloudLook = { light: 0xffffff, shade: 0xffffff, opacity: 0, shadow: 0 };
   private veil = 1;
   private shadowOffset = new THREE.Vector2();
@@ -210,6 +212,8 @@ export class CloudLayer {
       uniforms: {
         uPuff: { value: this.puffs },
         uDrift: { value: this.drift },
+        uFocus: { value: this.focus },
+        uSize: { value: MAP_SIZE_3D },
         uSun: { value: new THREE.Vector3(0, 1, 0) },
         uLight: { value: new THREE.Color() },
         uShade: { value: new THREE.Color() },
@@ -222,6 +226,8 @@ export class CloudLayer {
         attribute vec4 aPuff;
         attribute vec3 aLook;
         uniform vec2 uDrift;
+        uniform vec2 uFocus;
+        uniform float uSize;
         uniform vec3 uSun;
         uniform float uOpacity;
         varying vec2 vUv;
@@ -231,10 +237,11 @@ export class CloudLayer {
         varying float vTop;
         varying float vDist;
         void main() {
-          vec2 c = mod(aCloud + uDrift, ${PERIOD.toFixed(1)});
-          // some e reaparece nas pontas da camada, fora do mapa
-          vec2 rim = min(c, ${PERIOD.toFixed(1)} - c);
-          vec3 wp = vec3(c.x - ${MARGIN.toFixed(1)}, ${ALTITUDE.toFixed(1)}, c.y - ${MARGIN.toFixed(1)}) + aPuff.xyz;
+          // a repetição desta nuvem mais perto do foco
+          vec2 c = mod(aCloud + uDrift - ${MARGIN.toFixed(1)} - uFocus + ${HALF}, ${PERIOD.toFixed(1)}) - ${HALF} + uFocus;
+          // some e reaparece nas pontas da camada, e não passa das bordas do mapa
+          vec2 rim = min(${HALF} - abs(c - uFocus), min(c, uSize - c) + ${MARGIN.toFixed(1)});
+          vec3 wp = vec3(c.x, ${ALTITUDE.toFixed(1)}, c.y) + aPuff.xyz;
           vec4 mv = viewMatrix * vec4(wp, 1.0);
           vDist = length(mv.xyz);
           // perto da câmera desmancha: de perto se vê o chão (e a sombra), não a nuvem
@@ -297,9 +304,12 @@ export class CloudLayer {
     shared.uCloudDark.value = look.shadow;
   }
 
-  /** `thin`: afina as nuvens (ferramenta na mão) para não esconder a obra. */
-  /** `show`: 1 = céu normal, 0,3 = afinadas (ferramenta na mão), 0 = fora do caminho */
-  update(dt: number, fogDensity: number, show: number) {
+  /** `show`: 1 = céu normal, 0,3 = afinadas (ferramenta na mão), 0 = fora do caminho. `at` = para onde a câmera olha; `size` = lado do mapa. */
+  update(dt: number, fogDensity: number, show: number, at: THREE.Vector3, size: number) {
+    const room = PERIOD / 2 - MARGIN;
+    const along = (v: number) => (size <= room * 2 ? size / 2 : Math.max(room, Math.min(size - room, v)));
+    this.focus.set(along(at.x), along(at.z));
+    this.mat.uniforms.uSize.value = size;
     this.drift.addScaledVector(WIND, dt);
     this.drift.set(this.drift.x % PERIOD, this.drift.y % PERIOD);
     this.veil += (show - this.veil) * Math.min(1, dt * 4);

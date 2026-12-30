@@ -200,7 +200,7 @@ export class Daylight {
   update(dt: number, flow: number) {
     const still = this.fade >= 1;
     this.fade = Math.min(1, this.fade + dt / SWITCH_SECONDS);
-    this.clock = (this.clock + flow) % CYCLE_LEN;
+    this.clock = (this.clock + flow + CYCLE_LEN) % CYCLE_LEN;
     const goal = this.target();
     if (still && goal === this.look) return false;
     this.look = this.fade < 1 ? mixLook(this.from, goal, THREE.MathUtils.smoothstep(this.fade, 0, 1)) : goal;
@@ -218,6 +218,12 @@ export class Daylight {
       t -= fade;
     }
     return DAWN;
+  }
+
+  /** Segundos até a hora que vale para todos num mundo de vários: sai do relógio do computador, então o dia é o mesmo em todas as telas. */
+  get untilShared() {
+    const d = (((Date.now() / 1000 - this.clock) % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
+    return d > CYCLE_LEN / 2 ? d - CYCLE_LEN : d;
   }
 
   /** Hora do dia, de 0 a 24. */

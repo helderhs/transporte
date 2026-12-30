@@ -189,6 +189,8 @@ export class Train {
   /** o jogador chamou para a oficina: ao entrar num depósito, fica parado lá dentro */
   toShop = false;
   notices: TrainNotice[] = [];
+  /** companhia dona */
+  owner = 1;
   /** hora (em dias) do último passo */
   clock = 0;
   /** último dia (inteiro) processado por daily() */
@@ -388,8 +390,9 @@ export class Train {
     this.timer = MIN_DWELL;
     this.loadTick = 0.35;
     this.loadedLast = this.loadMode === 'none' ? 0 : 1;
-    this.profit += res.income;
-    return { train: this, stationId: sid, income: res.income, delivered: res.delivered };
+    const income = Math.round(res.income * eco.w.settings.trainIncome);
+    this.profit += income;
+    return { train: this, stationId: sid, income, delivered: res.delivered };
   }
 
   /** Carrega aos poucos; retorna true quando o trem pode partir. */
@@ -487,7 +490,7 @@ export class Train {
   daily(w: World, day: number, rng: Rng) {
     if (this.inDepot || this.state === 'crashed') return;
     // subir morro puxando peso gasta mais a locomotiva
-    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * (1 + CLIMB_WEAR * Math.min(1, this.climbed)));
+    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * w.settings.trainWear * (1 + CLIMB_WEAR * Math.min(1, this.climbed)));
     this.climbed = 0;
     // quebra: chance cresce conforme a confiabilidade cai (só andando)
     if (this.state === 'run' && this.speed > 0.2 && this.reliability < 85) {
@@ -1043,6 +1046,8 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   if (!t.leftStation && (head.layer !== LAYER_GROUND || w.station[w.idx(head.x, head.y)] !== t.lastStation)) t.leftStation = true;
 
   plan(w, t, rng, trains);
+  // num mundo de trens mais rápidos eles andam como se o tempo passasse mais depressa: arrancada, curvas e freada continuam iguais
+  const dtMove = dt * w.settings.trainSpeed;
   const stop = stopDistance(w, t);
   let target = t.stopped || !t.hasEngine ? 0 : t.maxSpeed;
   target = Math.min(target, curveTarget(t));
@@ -1053,16 +1058,16 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   t.climb = 0;
   if (target > 0 && t.speed <= target) {
     // acelera conforme potência e peso, e perde velocidade na subida mesmo que viesse no máximo; nunca para de vez nela
-    const next = t.speed + t.accel(w) * dt;
+    const next = t.speed + t.accel(w) * dtMove;
     t.work = next < target ? 1 : Math.max(0.45, Math.min(1, 0.45 + t.climb));
     t.speed = Math.min(target, Math.max(Math.min(CRAWL, target), next));
     t.climbed += t.climb * passed;
   } else {
     t.work = target > 0 || t.speed > 0 ? 0.1 : 0;
-    t.speed = Math.max(target, t.speed - DECEL * 1.6 * dt);
+    t.speed = Math.max(target, t.speed - DECEL * 1.6 * dtMove);
   }
 
-  let move = t.speed * dt;
+  let move = t.speed * dtMove;
   let arrived = false;
   if (move >= stop.d) {
     move = Math.max(0, stop.d);
@@ -1233,6 +1238,7 @@ const reliabilityOf = (cars: readonly Car[]) => Math.min(...cars.map((c) => CAR_
 /** Trem novo dentro do galpão de um depósito, parado e virado para o portão (como no OpenTTD). */
 export function trainInDepot(w: World, depotId: number, cars: Car[], id: number, day: number): Train {
   const t = new Train(id, `Trem ${id}`, cars, depotChain(w, depotId, 2), 2, -1, reliabilityOf(cars));
+  t.owner = w.railOwner[w.idx(w.railDepots[depotId].x, w.railDepots[depotId].y)];
   t.stopped = true;
   t.lastService = day;
   t.inDepotId = depotId;

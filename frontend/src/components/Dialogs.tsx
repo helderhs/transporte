@@ -1,4 +1,4 @@
-import { CircleHelp, Dices, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
+import { CircleHelp, Dices, LogOut, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
 import { COMPANY_COLORS } from '@engine/world/company';
 import { useEffect, useState, type ReactNode } from 'react';
 import { hexColor } from '../format';
@@ -97,6 +97,14 @@ export interface MenuDialogProps {
   seed: number;
   prefs: Prefs;
   labels: boolean;
+  /** nome e cor da companhia; `taken` = cores que outras já usam */
+  company: { name: string; color: number; taken: readonly number[] };
+  /** nome do mundo de vários jogadores (null = jogando sozinho) */
+  world: string | null;
+  onColor: (hex: number) => void;
+  onCompanyName: (name: string) => void;
+  /** sair do jogo, para a lista de mundos ou a página inicial */
+  onLeave?: () => void;
   onPrefs: (p: Partial<Prefs>) => void;
   onLabels: () => void;
   onHelp: () => void;
@@ -119,18 +127,26 @@ export function MenuDialog(p: MenuDialogProps) {
     </button>
   );
   return (
-    <Modal title="Jogo pausado" className="menu" onClose={p.onClose}>
+    <Modal title={p.world ?? 'Jogo pausado'} className="menu" onClose={p.onClose}>
       <div className="menu-items">
         {item(<Play size={18} />, 'Continuar', p.onClose, true)}
-        {item(<MapIcon size={18} />, 'Novo mapa', p.onNewMap)}
+        {!p.world && item(<MapIcon size={18} />, 'Novo mapa', p.onNewMap)}
         {item(<CircleHelp size={18} />, 'Controles', p.onHelp)}
         {item(full ? <Minimize size={18} /> : <Maximize size={18} />, full ? 'Sair da tela cheia' : 'Tela cheia', toggleFull)}
+        {p.onLeave && item(<LogOut size={18} />, p.world ? 'Voltar aos mundos' : 'Página inicial', p.onLeave)}
       </div>
+      {p.world && (
+        <>
+          <h3>Nome da companhia</h3>
+          <CompanyName key={p.company.name} name={p.company.name} onName={p.onCompanyName} />
+        </>
+      )}
       <h3 id="company-color">Cor da companhia</h3>
       <div className="swatches" role="radiogroup" aria-labelledby="company-color">
-        {COMPANY_COLORS.map((c) => (
-          <button key={c.hex} role="radio" aria-checked={p.prefs.company === c.hex} aria-label={c.name} title={c.name} style={{ background: hexColor(c.hex) }} onClick={() => p.onPrefs({ company: c.hex })} />
-        ))}
+        {COMPANY_COLORS.map((c) => {
+          const taken = p.company.taken.includes(c.hex);
+          return <button key={c.hex} role="radio" aria-checked={p.company.color === c.hex} aria-label={c.name} title={taken ? `${c.name}: já é de outra companhia` : c.name} disabled={taken} style={{ background: hexColor(c.hex) }} onClick={() => p.onColor(c.hex)} />;
+        })}
       </div>
       <p className="muted swatches-hint">Pinta a cerca da sua ferrovia, as estações, os depósitos e as pontes.</p>
       <h3>Interface</h3>
@@ -140,9 +156,19 @@ export function MenuDialog(p: MenuDialogProps) {
       <Toggle label="Primeiros passos" on={p.prefs.steps} onChange={(steps) => p.onPrefs({ steps })} />
       <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
       <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />
-      <p className="muted menu-seed">Mapa nº {p.seed}</p>
+      {!p.world && <p className="muted menu-seed">Mapa nº {p.seed}</p>}
     </Modal>
   );
+}
+
+function CompanyName({ name, onName }: { name: string; onName: (name: string) => void }) {
+  const [draft, setDraft] = useState(name);
+  const save = () => {
+    const next = draft.trim();
+    if (next && next !== name) onName(next);
+    else setDraft(name);
+  };
+  return <input className="company-input" value={draft} maxLength={28} aria-label="Nome da companhia" onChange={(e) => setDraft(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />;
 }
 
 const randomSeed = () => String(Math.floor(Math.random() * 1e6));
@@ -182,7 +208,7 @@ const LOADING_TRAIN: CarView[] = [
   { spec: 'hopper', cargo: 'grain', fill: 0.9 },
 ];
 
-export function LoadingScreen() {
+export function LoadingScreen({ text = 'Preparando o terreno, as cidades e as linhas' }: { text?: string }) {
   return (
     <div className="loading">
       <Logo size={76} />
@@ -190,7 +216,7 @@ export function LoadingScreen() {
       <div className="loading-track">
         <ConsistStrip cars={LOADING_TRAIN} />
       </div>
-      <p>Preparando o terreno, as cidades e as linhas</p>
+      <p>{text}</p>
     </div>
   );
 }

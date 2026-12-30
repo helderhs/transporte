@@ -327,7 +327,7 @@ export class RoadVehicle {
   }
 
   update(w: World, dt: number, rng: Rng, traffic: RoadTraffic): unknown {
-    this.drive(w, dt, rng, traffic);
+    this.drive(w, dt * w.settings.roadSpeed, rng, traffic);
     return null;
   }
 

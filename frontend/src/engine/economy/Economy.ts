@@ -41,6 +41,15 @@ export class Economy {
   private nextCatch = 0;
   private month = 0;
 
+  /** Os relógios da economia, para gravar o mundo. */
+  get clocks() {
+    return [this.day, this.nextProd, this.nextRating, this.nextCatch, this.month];
+  }
+
+  set clocks(v: number[]) {
+    [this.day, this.nextProd, this.nextRating, this.nextCatch, this.month] = v;
+  }
+
   constructor(readonly w: World) {}
 
   goods(st: Station, c: CargoId): StationCargo {
@@ -146,7 +155,7 @@ export class Economy {
     const w = this.w;
     for (const ind of w.industries) {
       const spec = INDUSTRY[ind.kind];
-      for (const [c, rate] of Object.entries(spec.digs ?? {})) this.output(ind, c as CargoId, (rate * PROD_INTERVAL) / 30);
+      for (const [c, rate] of Object.entries(spec.digs ?? {})) this.output(ind, c as CargoId, (rate * w.settings.production * PROD_INTERVAL) / 30);
       for (const r of spec.recipes ?? []) {
         // transforma aos poucos o que recebeu; com dois ingredientes, manda o que tiver menos
         const stock = (ind.stock ??= {});
@@ -161,8 +170,8 @@ export class Economy {
     for (const st of this.stations()) {
       const c = this.catchment(st);
       if (c.pop <= 0) continue;
-      this.addTo(st, 'pax', c.pop * PAX_PER_POP);
-      this.addTo(st, 'mail', c.pop * MAIL_PER_POP);
+      this.addTo(st, 'pax', c.pop * PAX_PER_POP * w.settings.cityCargo);
+      this.addTo(st, 'mail', c.pop * MAIL_PER_POP * w.settings.cityCargo);
     }
   }
 

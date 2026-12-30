@@ -1,10 +1,11 @@
 import { MAP_SIZE, MAP_SIZE_3D } from '../core/constants';
+import { SOLO, type WorldSettings } from '../game/settings';
 import { fbm, makeNoise2D, type Noise2D } from '../core/noise';
 import { hash2, Rng } from '../core/rng';
 import { axisPiece, makeSeg, type Seg } from '../rail/track';
 import { applyTrack, buildRailDepot, buildStation, piecesForPath } from './construction';
 import { CHURCH_ID, HOUSES, housesForDensity, PARK_ID } from './houses';
-import { TOWN_NAMES } from './names';
+import { townNames } from './names';
 import { findPath } from './pathfind';
 import { applyFixedHeights, cornerDistance, lipschitzDown } from './terrain';
 import {
@@ -39,8 +40,9 @@ export interface GeneratedWorld {
 const ROAD_ALONG_Y = (1 << NE) | (1 << SW);
 const ROAD_ALONG_X = (1 << SE) | (1 << NW);
 
-export function generateWorld(seed: number, size = MAP_SIZE): GeneratedWorld {
-  const w = new World(size, seed);
+/** `demo` = já nasce com duas linhas de trem rodando (o jogo de quem joga sozinho). */
+export function generateWorld(seed: number, size = MAP_SIZE, settings: WorldSettings = { ...SOLO }, demo = true): GeneratedWorld {
+  const w = new World(size, seed, settings);
   const rng = new Rng(seed);
   const N = size;
   const nElev = makeNoise2D(seed + 11);
@@ -83,7 +85,7 @@ export function generateWorld(seed: number, size = MAP_SIZE): GeneratedWorld {
   placeFields(w, rng);
 
   // 3. linhas de demonstração (para o mapa já começar vivo)
-  const spawns = buildDemoLines(w, rng);
+  const spawns = demo ? buildDemoLines(w, rng) : [];
 
   // 4. vegetação
   placeTrees(w, rng, nForest, nSpecies);
@@ -305,17 +307,20 @@ const contentScale = (w: World) => Math.max(1, w.size / MAP_SIZE);
 
 function placeTowns(w: World, rng: Rng) {
   const N = w.size;
-  const names = rng.shuffle([...TOWN_NAMES]);
   const towns: Town[] = [];
+  const more = w.settings.towns;
   const scale = contentScale(w);
-  const count = Math.min(names.length, Math.round(6 * scale));
-  const maxTries = Math.round(1200 * scale);
+  const count = Math.max(2, Math.round(6 * scale * more));
+  const names = townNames(rng, count);
+  const maxTries = Math.round(1200 * scale * Math.max(1, more));
+  // com mais cidades do que o normal, elas ficam mais perto umas das outras
+  const apart = 27 / Math.sqrt(Math.max(1, more));
   for (let tries = 0; tries < maxTries && towns.length < count; tries++) {
     const x = rng.int(12, N - 13);
     const y = rng.int(12, N - 13);
     if (w.isWater(x, y)) continue;
     if (landRatio(w, x, y, 6) < 0.8) continue;
-    if (towns.some((t) => Math.hypot(t.x - x, t.y - y) < 27)) continue;
+    if (towns.some((t) => Math.hypot(t.x - x, t.y - y) < apart)) continue;
     // prefere lugares pouco acidentados (depois o centro é aplainado)
     let lo = 99;
     let hi = 0;
@@ -482,7 +487,8 @@ function placeIndustries(w: World, rng: Rng) {
   const N = w.size;
   // primeiro quem produz sozinho; quem transforma procura lugar a uma distância boa de um deles
   const kinds = [...INDUSTRY_KINDS].sort((a, b) => (INDUSTRY[a].near ? 1 : 0) - (INDUSTRY[b].near ? 1 : 0));
-  const plan = kinds.flatMap((k) => Array.from({ length: Math.max(1, Math.round((INDUSTRY[k].count * N) / MAP_SIZE_3D)) }, () => k));
+  const apart = 12 / Math.sqrt(Math.max(1, w.settings.industries));
+  const plan = kinds.flatMap((k) => Array.from({ length: Math.max(1, Math.round((INDUSTRY[k].count * N * w.settings.industries) / MAP_SIZE_3D)) }, () => k));
   for (const kind of plan) {
     const { layout, near, name, soil, dirt } = INDUSTRY[kind];
     const sources = near ? w.industries.filter((o) => o.kind === near) : [];
@@ -510,7 +516,7 @@ function placeIndustries(w: World, rng: Rng) {
       }
       if (!ok) continue;
       if (w.towns.some((t) => Math.hypot(t.x - x, t.y - y) < t.radius + 6)) continue;
-      if (w.industries.some((o) => Math.hypot(o.x - x, o.y - y) < 12)) continue;
+      if (w.industries.some((o) => Math.hypot(o.x - x, o.y - y) < apart)) continue;
       const id = w.industries.length;
       const town = w.nearestTown(x, y);
       const title = `${name} ${town?.name ?? ''}`.trim();

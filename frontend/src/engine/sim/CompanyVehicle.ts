@@ -146,17 +146,17 @@ function roadFlood(w: World, sx: number, sy: number, visit: (i: number) => boole
   }
 }
 
-/** Pontos (de um tipo) alcançáveis por estrada a partir de um tile. */
-export function reachableStops(w: World, sx: number, sy: number, kind: 'bus' | 'truck'): number[] {
+/** Pontos (de um tipo) alcançáveis por estrada a partir de um tile. `owner` = só os desta companhia. */
+export function reachableStops(w: World, sx: number, sy: number, kind: 'bus' | 'truck', owner = 0): number[] {
   const out = new Set<number>();
   roadFlood(w, sx, sy, (i) => {
-    if (stopKindAt(w, i) === kind && w.station[i] >= 0) out.add(w.station[i]);
+    if (stopKindAt(w, i) === kind && w.station[i] >= 0 && (!owner || w.stations[w.station[i]]?.owner === owner)) out.add(w.station[i]);
   });
   return [...out].sort((a, b) => a - b);
 }
 
-/** Garagens alcançáveis por estrada, da mais próxima para a mais distante. */
-export function reachableDepots(w: World, sx: number, sy: number): number[] {
+/** Garagens de uma companhia alcançáveis por estrada, da mais próxima para a mais distante. */
+export function reachableDepots(w: World, sx: number, sy: number, owner: number): number[] {
   const out: number[] = [];
   roadFlood(w, sx, sy, (i) => {
     const x = i % w.size;
@@ -168,7 +168,7 @@ export function reachableDepots(w: World, sx: number, sy: number): number[] {
       const ni = w.idx(nx, ny);
       if (w.obj[ni] !== Obj.Depot || !w.roadLink(x, y, e, true)) continue;
       const id = w.objData[ni];
-      if (!w.depots[id]?.removed && !out.includes(id)) out.push(id);
+      if (w.depots[id]?.owner === owner && !w.depots[id].removed && !out.includes(id)) out.push(id);
     }
   });
   return out;
@@ -224,7 +224,7 @@ export class CompanyVehicle extends RoadVehicle {
     id: number,
     public name: string,
     readonly type: RoadCargo,
-    /** companhia dona (por enquanto, só dá a cor) */
+    /** companhia dona */
     readonly owner: number,
     readonly depotId: number,
     x: number,
@@ -279,7 +279,7 @@ export class CompanyVehicle extends RoadVehicle {
 
   /** Garagem para onde ir daqui: de preferência a de origem, senão a mais perto (-1 = nenhuma alcançável). */
   private garageFrom(w: World) {
-    const list = reachableDepots(w, this.x, this.y);
+    const list = reachableDepots(w, this.x, this.y, this.owner);
     return list.includes(this.depotId) ? this.depotId : (list[0] ?? -1);
   }
 
@@ -301,7 +301,7 @@ export class CompanyVehicle extends RoadVehicle {
         const d = w.depots[o.target];
         if (d && !d.removed) {
           this.depotTarget = o.target;
-          this.noRoute = !reachableDepots(w, this.x, this.y).includes(o.target);
+          this.noRoute = !reachableDepots(w, this.x, this.y, this.owner).includes(o.target);
           return;
         }
       }
@@ -387,7 +387,7 @@ export class CompanyVehicle extends RoadVehicle {
   /** Uma vez por dia: desgaste, quebras e revisão automática. */
   daily(w: World, day: number, rng: Rng) {
     if (this.state === 'service') return;
-    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY);
+    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * w.settings.roadWear);
     if (this.state === 'run' && this.vel > 0.2 && this.reliability < 85) {
       const p = ((85 - this.reliability) / 85) ** 2 * 0.09;
       if (rng.chance(p)) {
@@ -508,7 +508,7 @@ export class CompanyVehicle extends RoadVehicle {
     }
     const i = w.idx(this.x, this.y);
     const atStop = this.target >= 0 && this.t < 0.5 && this.onBridge < 0 && w.obj[i] === Obj.RoadStop && w.station[i] === this.target;
-    if (this.drive(w, dt, rng, traffic, atStop ? 0.5 : Infinity)) return this.arrive(w, eco);
+    if (this.drive(w, dt * w.settings.roadSpeed, rng, traffic, atStop ? 0.5 : Infinity)) return this.arrive(w, eco);
     return null;
   }
 
@@ -529,7 +529,7 @@ export class CompanyVehicle extends RoadVehicle {
     if (order) ttArrive(this, day);
     let income = 0;
     if (eco && st) {
-      if (order?.unload !== 'none') income = eco.unload([this.hold], sid, order?.unload === 'unload').income;
+      if (order?.unload !== 'none') income = Math.round(eco.unload([this.hold], sid, order?.unload === 'unload').income * w.settings.roadIncome);
       eco.visit(st, [this.hold.cargo], this.speed * 40);
     }
     this.loadMode = order?.load ?? 'normal';

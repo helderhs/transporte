@@ -57,13 +57,13 @@ function pieceDistance(s: Placement, fx: number, fy: number) {
   return Math.hypot(fx - ax - dx * t, fy - ay - dy * t);
 }
 
-/** O trilho mais perto do ponto: o mouse pode estar ao lado dele, até no tile vizinho. */
+/** O trilho seu mais perto do ponto: o mouse pode estar ao lado dele, até no tile vizinho. */
 function trackNear(w: World, fx: number, fy: number, reach = 0.8): Placement | null {
   let best: Placement | null = null;
   let bd = reach;
   for (let y = Math.floor(fy) - 1; y <= Math.floor(fy) + 1; y++) {
     for (let x = Math.floor(fx) - 1; x <= Math.floor(fx) + 1; x++) {
-      if (!w.inside(x, y)) continue;
+      if (!w.inside(x, y) || !w.ownsRail(w.idx(x, y))) continue;
       const bits = w.track[w.idx(x, y)];
       for (let piece = 0; piece < 6; piece++) {
         if (!(bits & bit(piece))) continue;
@@ -281,7 +281,7 @@ function clickPlan(w: World, p: Placement, fx: number, fy: number, kind: SignalK
 /** O que o clique ou o arrasto de (sx, sy) até (fx, fy) faz com os sinais. `lanes` = também nas vias ao lado. */
 export function planSignals(w: World, sx: number, sy: number, fx: number, fy: number, kind: SignalKind, gap: number, lanes: boolean): SignalPlan {
   const from = trackNear(w, sx, sy);
-  if (!from) return { ...NONE, reason: 'Clique perto de um trilho' };
+  if (!from) return { ...NONE, reason: 'Clique perto de um trilho seu' };
   const path = Math.hypot(fx - sx, fy - sy) < 0.45 ? [] : dragPath(w, from, fx, fy);
   if (path.length < 2) return clickPlan(w, from, sx, sy, kind);
 

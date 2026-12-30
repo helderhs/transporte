@@ -1,4 +1,6 @@
-import { CalendarDays, CircleAlert, CircleCheck, Info, Newspaper, Pause, Volume2, VolumeX } from 'lucide-react';
+import { SOLO } from '@engine/game/settings';
+import { COMPANY_COLORS } from '@engine/world/company';
+import { CalendarDays, CircleAlert, CircleCheck, CloudOff, Info, Moon, Newspaper, Pause, Save, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BuildDock } from './components/BuildDock';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
@@ -17,6 +19,7 @@ import { Workshop } from './components/Workshop';
 import { fmtDate, fmtMoney, hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
+import type { Session } from './session/Session';
 import type { GameUIState, LightingMode } from './types';
 
 const SPEEDS = [
@@ -44,7 +47,11 @@ function afterPaint(fn: () => void) {
 const INITIAL: GameUIState = {
   seed: 0,
   day: 0,
-  money: 750000,
+  money: SOLO.money,
+  company: { id: 1, name: '', color: COMPANY_COLORS[0].hex, taken: [] },
+  world: null,
+  rules: SOLO,
+  boss: true,
   speed: 1,
   light: 'auto',
   hour: 6,
@@ -66,7 +73,7 @@ const INITIAL: GameUIState = {
   orbit: false,
   followKey: null,
   list: 'fleet',
-  directory: { counts: { stations: 0, towns: 0, industries: 0 }, stations: [], towns: [], industries: [] },
+  directory: { counts: { stations: 0, towns: 0, industries: 0, companies: 0 }, stations: [], towns: [], industries: [], companies: [] },
   vehicles: [],
   vehicle: null,
   station: null,
@@ -101,10 +108,20 @@ function Cash({ value }: { value: number }) {
   );
 }
 
-export default function App() {
+export interface AppProps {
+  /** entra num mundo de vários jogadores; sem ela, é um mapa só para quem está nesta tela */
+  open?: () => Promise<Session>;
+  onLeave?: () => void;
+}
+
+const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+export default function App({ open, onLeave }: AppProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<Scene3D | null>(null);
   const [loading, setLoading] = useState(true);
+  /** por que não deu para entrar no mundo */
+  const [failed, setFailed] = useState<string | null>(null);
   const [ui, setUi] = useState(INITIAL);
   const [prefs, setPrefs] = usePrefs();
 
@@ -112,15 +129,26 @@ export default function App() {
     // no desenvolvimento, salvar um arquivo monta a cena de novo com o App no lugar: voltando a "carregando", os efeitos
     // abaixo rodam outra vez e a cena nova recebe volume e tamanho da interface (senão ficava muda)
     setLoading(true);
-    const cancel = afterPaint(() => {
-      if (!hostRef.current) return;
-      const scene = new Scene3D(hostRef.current, setUi, prefs.graphics, prefs.company);
-      sceneRef.current = scene;
-      // acesso pelo console e pelos testes automáticos
-      if (import.meta.env.DEV) Object.assign(window, { __scene: scene });
-      scene.ready.then(() => setLoading(false));
-    });
+    setFailed(null);
+    let gone = false;
+    const mount = (session?: Session) =>
+      afterPaint(() => {
+        if (gone || !hostRef.current) return session?.close();
+        const scene = new Scene3D(hostRef.current, setUi, prefs.graphics, prefs.company, session);
+        sceneRef.current = scene;
+        // acesso pelo console e pelos testes automáticos
+        if (import.meta.env.DEV) Object.assign(window, { __scene: scene });
+        scene.ready.then(() => setLoading(false));
+      });
+    let cancel = () => {};
+    if (open)
+      open().then(
+        (session) => (gone ? session.close() : (cancel = mount(session))),
+        (e) => gone || setFailed(e instanceof Error ? e.message : 'Não foi possível entrar neste mundo.'),
+      );
+    else cancel = mount();
     return () => {
+      gone = true;
       cancel();
       sceneRef.current?.dispose();
       sceneRef.current = null;
@@ -131,7 +159,10 @@ export default function App() {
 
   useEffect(() => sceneRef.current?.setGraphics(prefs.graphics), [prefs.graphics]);
 
-  useEffect(() => sceneRef.current?.setCompanyColor(prefs.company), [prefs.company]);
+  // a cor guardada no navegador é a de quem joga sozinho; num mundo de vários, a companhia tem a dela
+  useEffect(() => {
+    if (!open) sceneRef.current?.setCompanyColor(prefs.company);
+  }, [prefs.company]);
 
   useEffect(() => sceneRef.current?.setVolume(prefs.volume), [prefs.volume, loading]);
 
@@ -168,12 +199,14 @@ export default function App() {
     });
   };
 
+  const color = open ? ui.company.color : prefs.company;
+  const world = ui.world;
   const riding = ui.ride && ui.vehicles.find((v) => v.key === ui.ride!.key);
 
   return (
     <div
       className={`app ${ui.photo ? 'photo' : ui.ride ? 'riding' : ''}`}
-      style={{ '--company': hexColor(prefs.company) } as CSSProperties}
+      style={{ '--company': hexColor(color) } as CSSProperties}
       onClickCapture={(e) => {
         if ((e.target as HTMLElement).closest('button')) s()?.audio.play('click');
       }}
@@ -184,7 +217,7 @@ export default function App() {
       <div className="company panel">
         <button className="menu-btn" onClick={() => s()?.setDialog('menu')} title="Menu (Esc)" aria-label="Abrir o menu">
           <Logo size={32} />
-          <span className="company-name">Kargo Lines</span>
+          <span className="company-name">{world ? ui.company.name : 'Kargo Lines'}</span>
         </button>
         <Cash key={ui.seed} value={ui.money} />
         {prefs.fps && <span className="fps">{ui.fps} FPS</span>}
@@ -196,17 +229,36 @@ export default function App() {
           <CalendarDays size={16} />
           {fmtDate(ui.day)}
         </span>
-        <div className="speeds">
-          {SPEEDS.map((sp) => (
-            <button key={sp.v} className={ui.speed === sp.v ? 'active' : ''} aria-pressed={ui.speed === sp.v} onClick={() => s()?.setSpeed(sp.v)} title={sp.label} aria-label={sp.label}>
-              {sp.icon}
-            </button>
-          ))}
-        </div>
+        {ui.boss ? (
+          <div className="speeds">
+            {SPEEDS.map((sp) => (
+              <button key={sp.v} className={ui.speed === sp.v ? 'active' : ''} aria-pressed={ui.speed === sp.v} onClick={() => s()?.setSpeed(sp.v)} title={sp.label} aria-label={sp.label}>
+                {sp.icon}
+              </button>
+            ))}
+            {world && (
+              <button onClick={() => s()?.saveWorld()} title={`Salvar o mundo agora${world.savedAt ? ` (última vez às ${clock.format(world.savedAt)})` : ''}`} aria-label="Salvar o mundo agora">
+                <Save size={16} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <span className="pace" title="Quem administra o mundo é que pausa e acelera">{ui.speed ? `${ui.speed}×` : 'Pausado'}</span>
+        )}
         <button className="sound-btn" aria-pressed={prefs.volume > 0} onClick={toggleSound} title={prefs.volume ? 'Desligar o som (M)' : 'Ligar o som (M)'} aria-label={prefs.volume ? 'Desligar o som' : 'Ligar o som'}>
           {prefs.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
         </button>
       </div>
+
+      {world && (world.link !== 'on' || !world.open) && (
+        <p className={`world-note panel ${world.link === 'lost' ? 'lost' : ''}`} role="status">
+          {world.link !== 'on' ? <CloudOff size={17} /> : <Moon size={17} />}
+          <span>
+            {world.reason ?? (world.link === 'lost' ? 'Sem conexão com o servidor. Tentando de novo…' : world.link === 'loading' ? 'Alcançando o mundo…' : `Fora do horário: o mundo está parado e abre ${world.hours}. Dá para olhar, mas não para construir.`)}
+          </span>
+          {world.reason && <button className="btn" onClick={onLeave}>Voltar aos mundos</button>}
+        </p>
+      )}
 
       <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} />
 
@@ -302,6 +354,11 @@ export default function App() {
           seed={ui.seed}
           prefs={prefs}
           labels={ui.labels}
+          company={{ ...ui.company, color }}
+          world={world?.name ?? null}
+          onColor={(hex) => (world ? s()?.setCompanyColor(hex) : setPrefs({ company: hex }))}
+          onCompanyName={(name) => s()?.renameCompany(name)}
+          onLeave={onLeave}
           onPrefs={setPrefs}
           onLabels={() => s()?.toggleLabels()}
           onHelp={() => s()?.setDialog('help')}
@@ -311,13 +368,20 @@ export default function App() {
       )}
       {ui.dialog === 'map' && <WorldMap getScene={s} scale={prefs.scale} relief={ui.relief} onClose={closeDialog} />}
       {ui.dialog === 'workshop' && ui.workshop && (
-        <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
+        <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} rules={ui.rules} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
       )}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}
       {riding && <RideBar v={riding} view={ui.ride!.view} onView={() => s()?.toggleRideView()} onClose={() => s()?.stopRide()} />}
-      {loading && <LoadingScreen />}
+      {loading && !failed && <LoadingScreen text={open && 'Entrando no mundo e montando o mapa'} />}
+      {failed && (
+        <div className="loading">
+          <h1>Não deu para entrar</h1>
+          <p>{failed}</p>
+          <button className="menu-item primary" onClick={onLeave}>Voltar aos mundos</button>
+        </div>
+      )}
     </div>
   );
 }

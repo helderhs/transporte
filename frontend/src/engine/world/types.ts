@@ -52,6 +52,8 @@ export interface RailDepot {
 /** Túnel: de (x0,y0) até (x1,y1) seguindo `dir`; trilho no nível `h`. */
 export interface Tunnel {
   id: number;
+  /** companhia dona */
+  owner: number;
   x0: number;
   y0: number;
   x1: number;
@@ -64,6 +66,8 @@ export interface Tunnel {
 /** Ponte: o tabuleiro fica no nível base + 1; cada cabeceira sai reta nele ou sobe até ele do nível `base`. */
 export interface Bridge {
   id: number;
+  /** companhia dona */
+  owner: number;
   /** ferroviária (padrão) ou rodoviária */
   kind?: 'rail' | 'road';
   x0: number;

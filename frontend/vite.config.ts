@@ -11,5 +11,7 @@ export default defineConfig({
   },
   server: {
     port: 5181,
+    // o servidor de jogo (../backend), no mesmo endereço das páginas: assim o cookie da conta vale para os dois
+    proxy: { '/api': { target: process.env.KARGO_API ?? 'http://127.0.0.1:3002', ws: true } },
   },
 });

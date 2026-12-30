@@ -177,6 +177,30 @@ export function planLevel(w: World, cx0: number, cy0: number, cx1: number, cy1: 
   return planHeights(w, seeds, new Set(h === 0 ? ground.filter((i) => w.terrain[i] === Terrain.Water) : []));
 }
 
+export type TerraMode = 'raise' | 'lower' | 'level';
+
+/** até onde vai um arrasto, em quadros: a conta cresce com a área, e no servidor todos esperam por ela */
+const DRAG_MAX = 96;
+
+/** O que o clique ou o arrasto da ferramenta de relevo faz, de um ponto do mapa a outro. */
+export function planTerra(w: World, mode: TerraMode, sx: number, sy: number, ex: number, ey: number): TerraPlan {
+  const n1 = w.size + 1;
+  const corner = (v: number) => Math.max(0, Math.min(w.size, Math.round(v)));
+  const tile = (v: number) => Math.max(0, Math.min(w.size - 1, Math.floor(v)));
+  if (Math.abs(ex - sx) > DRAG_MAX || Math.abs(ey - sy) > DRAG_MAX) return failed('Área grande demais: faça em partes');
+  const [cx0, cy0, cx1, cy1] = [corner(sx), corner(sy), corner(ex), corner(ey)];
+  // para a água o que vale são os tiles inteiros, do começo do arrasto até o mouse
+  const [tx0, ty0, tx1, ty1] = [tile(sx), tile(sy), tile(ex), tile(ey)];
+  const ground: number[] = [];
+  if (mode === 'lower' || (mode === 'level' && !w.isWater(tx0, ty0))) {
+    for (let y = Math.min(ty0, ty1); y <= Math.max(ty0, ty1); y++) for (let x = Math.min(tx0, tx1); x <= Math.max(tx0, tx1); x++) ground.push(w.idx(x, y));
+  }
+  if (mode === 'level') return planLevel(w, cx0, cy0, cx1, cy1, w.corner(cx0, cy0), ground);
+  const corners: number[] = [];
+  for (let cy = Math.min(cy0, cy1); cy <= Math.max(cy0, cy1); cy++) for (let cx = Math.min(cx0, cx1); cx <= Math.max(cx0, cx1); cx++) corners.push(cy * n1 + cx);
+  return mode === 'raise' ? planRaise(w, corners, 1) : planLower(w, corners, ground);
+}
+
 export function applyTerra(w: World, plan: TerraPlan) {
   for (const [c, h] of plan.changes) w.heights[c] = h;
   let max = 0;

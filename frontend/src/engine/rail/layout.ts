@@ -106,12 +106,20 @@ export function lineOf(w: World, s: Seg): { line: Line; k: number } {
   const alone = isBarrier(w, s);
   const fore = alone ? { out: [], ring: false } : run(s);
   const back = alone || fore.ring ? [] : run(reverseSeg(s)).out.map(reverseSeg).reverse();
-  const segs = [...back, s, ...fore.out];
+  let segs = [...back, s, ...fore.out];
+  let mine = back.length;
+  if (fore.ring) {
+    // numa volta sem desvios qualquer trecho poderia ser o primeiro: começa sempre pelo mesmo, não por onde se perguntou
+    const keys = segs.map((q) => dirKey(w, q));
+    const first = keys.indexOf(Math.min(...keys));
+    segs = [...segs.slice(first), ...segs.slice(0, first)];
+    mine = (segs.length - first) % segs.length;
+  }
   const at = [0];
   for (const q of segs) at.push(at[at.length - 1] + q.len);
   const line: Line = { segs, keys: segs.map((q) => segKey(w, q)), at, ring: fore.ring, circles: null, askedBy: null };
   segs.forEach((q, k) => c.of.set(dirKey(w, q), { line, k }));
-  return { line, k: back.length };
+  return { line, k: mine };
 }
 
 /** Saindo do trecho `s` só se chega a um depósito ou a um fim de linha, sem nenhum outro desvio? */

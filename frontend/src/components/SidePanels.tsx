@@ -4,16 +4,17 @@ import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
 import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { KMH_PER_TILE } from '@engine/sim/Train';
-import { COST } from '@engine/world/construction';
+import { roadPrice } from '@engine/game/Game';
+import type { WorldSettings } from '@engine/game/settings';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
 import { fmtInt, fmtMoney, ratingColor } from '../format';
-import type { CarView, DepotPanelData, GameUIState, PlaceKind, PlaceRef } from '../types';
+import type { CarView, DepotPanelData, GameUIState, OwnerTag, PlaceKind, PlaceRef } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
 import { useArmed } from './useArmed';
 import { Section, Window } from './Window';
 
-/** Um item à venda, já com tudo o que a ficha mostra (o catálogo não muda durante o jogo). */
+/** Um item à venda, já com tudo o que a ficha mostra. */
 interface Offer<Id extends string> {
   id: Id;
   cargo: CargoId;
@@ -23,11 +24,12 @@ interface Offer<Id extends string> {
   view: CarView[];
 }
 
-const ROAD_VEHICLES = (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id): Offer<RoadCargo> => {
-  const s = ROAD_VEHICLE_SPEC[id];
-  const bus = id === 'bus';
-  return { id, cargo: s.cargo, label: s.label, spec: `${s.capacity} ${CARGO[s.cargo].unit}, até ${Math.round(s.speed * KMH_PER_TILE)} km/h`, cost: bus ? COST.bus : COST.truck, view: [{ spec: bus ? 'bus' : 'truck', cargo: s.cargo, fill: 0.8 }] };
-});
+const roadVehicles = (rules: WorldSettings) =>
+  (Object.keys(ROAD_VEHICLE_SPEC) as RoadCargo[]).map((id): Offer<RoadCargo> => {
+    const s = ROAD_VEHICLE_SPEC[id];
+    const speed = Math.round(s.speed * KMH_PER_TILE * rules.roadSpeed);
+    return { id, cargo: s.cargo, label: s.label, spec: `${s.capacity} ${CARGO[s.cargo].unit}, até ${speed} km/h`, cost: roadPrice(rules, id), view: [{ spec: id === 'bus' ? 'bus' : 'truck', cargo: s.cargo, fill: 0.8 }] };
+  });
 
 const GROUPS: { id: CargoGroup; label: string }[] = [
   { id: 'people', label: 'Pessoas' },
@@ -157,7 +159,7 @@ function Garage({ depot, money, p }: { depot: DepotPanelData; money: number; p: 
         <>
           {depot.busStops < 2 && depot.truckStops < 2 && <p className="muted garage-note">Para ter uma rota, ligue a esta garagem pelo menos dois pontos do mesmo tipo.</p>}
           {depot.models.length > 0 && <CopyShop models={depot.models} money={money} onBuy={(m) => p.onBuyRoad(depot.id, m.type, m.key)} />}
-          <Shop title="Veículo novo" offers={ROAD_VEHICLES} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
+          <Shop title="Veículo novo" offers={roadVehicles(p.ui.rules)} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
         </>
       )}
     </Window>
@@ -180,6 +182,11 @@ const Meter = ({ pct, color, label }: { pct: number; color: string; label: React
     <span><i style={{ width: `${pct}%`, background: color }} /></span>
     <b>{label}</b>
   </div>
+);
+
+/** De quem é o que está aberto, quando não é do jogador. */
+export const Owned = ({ by }: { by: OwnerTag }) => (
+  <p className="owned"><i style={{ background: by.color }} />De {by.name}. Só para olhar.</p>
 );
 
 /** Nomes que abrem a janela correspondente. */
@@ -209,6 +216,7 @@ export function SidePanels(p: SidePanelsProps) {
         onLocate={() => p.onVisit('station', station.id)}
         onClose={p.onClose}
       >
+        {station.owner && <Owned by={station.owner} />}
         <Section title="Carga na estação">
           {station.cargo.length ? (
             <table className="cargo-table">

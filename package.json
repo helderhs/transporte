@@ -1,0 +1,10 @@
+{
+  "name": "kargo-lines",
+  "private": true,
+  "scripts": {
+    "setup": "npm --prefix backend ci && npm --prefix frontend ci",
+    "dev": "npx --yes concurrently@10.1.0 -n \"api,web\" -c \"blue,cyan\" \"npm --prefix backend run dev\" \"npm --prefix frontend run dev -- --strictPort\"",
+    "build": "npm --prefix frontend run build && npm --prefix backend run build",
+    "test": "npm --prefix backend test"
+  }
+}

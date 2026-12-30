@@ -12,7 +12,7 @@ import type { World } from './World';
  * casa pequena por um prédio maior perto do centro. O intervalo encurta com estações atendidas na
  * cidade (veículo passou nos últimos 20 dias), com os produtos que chegam nela e com "financiar construções".
  *
- * Avaliação (−1000..1000, começa em 500): cai ao demolir casas e derrubar árvores na área da cidade;
+ * Avaliação (−1000..1000, começa em 500), uma por companhia: cai ao demolir casas e derrubar árvores na área da cidade;
  * sobe todo mês se a companhia atende a cidade. Abaixo de −200 a prefeitura recusa novas estações.
  */
 
@@ -43,12 +43,13 @@ export function ratingLabel(r: number) {
 
 /** Estado extra de cada cidade (fica no próprio objeto Town). */
 export interface TownState {
-  rating: number;
+  /** avaliação de cada companhia (posição = id dela); quem ainda não aparece está em `RATING_START` */
+  ratings: number[];
   /** dias até a próxima tentativa de crescer */
   growIn: number;
   /** dias restantes de "financiar construções" */
   funded: number;
-  /** estações da companhia atendidas recentemente */
+  /** estações atendidas recentemente, de qualquer companhia */
   served: number;
   /** construções feitas pela cidade */
   built: number;
@@ -60,7 +61,7 @@ export type TownX = Town & TownState;
 
 export function initTown(t: Town): TownX {
   const x = t as TownX;
-  x.rating ??= RATING_START;
+  x.ratings ??= [];
   x.growIn ??= 20;
   x.funded ??= 0;
   x.served ??= 0;
@@ -72,12 +73,17 @@ export function initTown(t: Town): TownX {
 /** Cidade dona da área deste tile (dentro do raio + 2), ou undefined. */
 export function townZone(w: World, x: number, y: number): TownX | undefined {
   const t = w.nearestTown(x, y);
-  if (!t || Math.hypot(t.x - x, t.y - y) > t.radius + 2) return undefined;
+  if (!t || far(t.x - x, t.y - y) > t.radius + 2) return undefined;
   return initTown(t);
 }
 
-export function adjustRating(t: TownX, delta: number) {
-  t.rating = Math.max(RATING_MIN, Math.min(RATING_MAX, Math.round(t.rating + delta)));
+export const ratingOf = (t: TownX, company: number) => t.ratings[company] ?? RATING_START;
+
+/** Muda o que a prefeitura acha da companhia, pesado pelos multiplicadores do mundo. */
+export function adjustRating(w: World, t: TownX, company: number, delta: number) {
+  const k = delta > 0 ? w.settings.ratingGain : w.settings.ratingLoss;
+  for (let i = t.ratings.length; i <= company; i++) t.ratings[i] = RATING_START;
+  t.ratings[company] = Math.max(RATING_MIN, Math.min(RATING_MAX, Math.round(t.ratings[company] + delta * k)));
 }
 
 /** Quanto cada produto entregue apressa a cidade (1 = dobra o ritmo). O cimento vira obra, então vale mais. */
@@ -92,12 +98,15 @@ export const supplyLevel = (t: Town, c: CargoId) => Math.min(1, Math.max(t.got?.
 export const supplyBoost = (t: Town) => 1 + Object.entries(GROWTH_CARGO).reduce((n, [c, k]) => n + k * supplyLevel(t, c as CargoId), 0);
 
 /** Intervalo de crescimento (dias) conforme o atendimento e os produtos entregues. */
-export function growthInterval(t: TownX) {
+export function growthInterval(w: World, t: TownX) {
   let days = (t.served > 0 ? 24 / (1 + t.served * 0.8) : 90) / supplyBoost(t);
   // financiar construções: obras quase sem parar
   if (t.funded > 0) days = Math.min(days / 4, 5);
-  return Math.max(1.5, days);
+  return Math.max(1.5, days) / Math.max(1e-3, w.settings.townGrowth);
 }
+
+/** Distância em linha reta. Sem `Math.hypot`, que arredonda diferente em cada navegador: servidor e jogadores fazem a mesma conta. */
+const far = (dx: number, dy: number) => Math.sqrt(dx * dx + dy * dy);
 
 function isTownRoad(w: World, i: number, t: Town) {
   return w.road[i] !== 0 && w.townAt[i] === t.id;
@@ -113,7 +122,7 @@ function buildable(w: World, x: number, y: number) {
 
 function placeHouse(w: World, t: TownX, x: number, y: number, rng: Rng): number {
   const i = w.idx(x, y);
-  const d = Math.hypot(x - t.x, y - t.y);
+  const d = far(x - t.x, y - t.y);
   const r = d / Math.max(4, t.radius);
   // cidades grandes ficam mais densas no centro
   const big = t.population > 1500 ? 0.15 : 0;
@@ -135,7 +144,7 @@ function extendRoad(w: World, t: TownX, x: number, y: number, e: number): boolea
   const nx = x + EDGE_DX[e];
   const ny = y + EDGE_DY[e];
   if (!buildable(w, nx, ny)) return false;
-  if (Math.hypot(nx - t.x, ny - t.y) > t.radius + 5) return false;
+  if (far(nx - t.x, ny - t.y) > t.radius + 5) return false;
   // rampas só em linha reta: as duas bordas do novo trecho precisam estar niveladas
   if (w.edgeLevel(x, y, e) < 0 || w.edgeLevel(nx, ny, opposite(e)) < 0 || w.edgeLevel(nx, ny, e) < 0) return false;
   const i = w.idx(x, y);
@@ -189,14 +198,14 @@ export function growTown(w: World, t: TownX, rng: Rng): number {
     const x = i % w.size;
     const y = (i / w.size) | 0;
     const mask = w.road[i];
-    const order = [0, 1, 2, 3].sort(() => rng.float(-1, 1));
+    const order = rng.shuffle([0, 1, 2, 3]);
     // 1) casa num terreno livre ao lado da rua
     if (rng.chance(0.7)) {
       for (const e of order) {
         const nx = x + EDGE_DX[e];
         const ny = y + EDGE_DY[e];
         if (mask & (1 << e) || !buildable(w, nx, ny)) continue;
-        if (Math.hypot(nx - t.x, ny - t.y) > t.radius + 2.5) continue;
+        if (far(nx - t.x, ny - t.y) > t.radius + 2.5) continue;
         return placeHouse(w, t, nx, ny, rng);
       }
     }
@@ -223,16 +232,16 @@ export function growTown(w: World, t: TownX, rng: Rng): number {
 
 /** Recalcula o raio da cidade pelas casas mais distantes. */
 export function updateRadius(w: World, t: TownX) {
-  let far = t.baseRadius;
+  let reach = t.baseRadius;
   const R = Math.ceil(t.radius + 6);
   for (let y = t.y - R; y <= t.y + R; y++) {
     for (let x = t.x - R; x <= t.x + R; x++) {
       if (!w.inside(x, y)) continue;
       const i = w.idx(x, y);
-      if (w.obj[i] === Obj.House && w.townAt[i] === t.id) far = Math.max(far, Math.hypot(x - t.x, y - t.y));
+      if (w.obj[i] === Obj.House && w.townAt[i] === t.id) reach = Math.max(reach, far(x - t.x, y - t.y));
     }
   }
-  t.radius = Math.min(24, Math.max(t.baseRadius, Math.round(far)));
+  t.radius = Math.min(24, Math.max(t.baseRadius, Math.round(reach)));
 }
 
 /** População recontada (depois de construir/demolir). */

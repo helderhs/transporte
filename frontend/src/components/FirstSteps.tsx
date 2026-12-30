@@ -20,7 +20,10 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
     { done: s.buses > 0, title: 'Compre um ônibus', text: 'Na janela da garagem. Ele fica lá dentro, esperando a rota.', action: 'Abrir garagem' },
     { done: s.running || s.earned, title: 'Diga por onde ele passa', text: 'Clique nos dois pontos no mapa e depois em Partir, na janela dele.', action: 'Escolher pontos' },
     { done: s.earned, title: 'Receba a primeira passagem', text: 'O pagamento cai quando ele chega ao outro ponto.', action: 'Seguir ônibus' },
-  ];
+  ]
+    .map((q, id) => ({ ...q, id }))
+    // num mundo de vários o jogador começa sem trem nenhum para ver
+    .filter((q) => !ui.world || q.id > 0);
   const current = steps.findIndex((q) => !q.done);
   const count = steps.filter((q) => q.done).length;
 
@@ -53,7 +56,7 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
                 {i === current && (
                   <>
                     <p>{q.text}</p>
-                    <button className="btn" onClick={() => onStart(i)}>{q.action}</button>
+                    <button className="btn" onClick={() => onStart(q.id)}>{q.action}</button>
                   </>
                 )}
               </div>

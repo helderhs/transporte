@@ -5,9 +5,11 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { Rng } from '@engine/core/rng';
 import { CARGO, CARGO_IDS, type CargoId } from '@engine/economy/cargo';
-import { Economy } from '@engine/economy/Economy';
+import type { Economy } from '@engine/economy/Economy';
+import { MAX_PIECES, type Command, type OrderCommand } from '@engine/game/commands';
+import { Game, roadPrice, roadResale, runningCost, SIM_STEP, vehicleKey, type GameEvents, type Outcome } from '@engine/game/Game';
+import { buildPrice, SOLO } from '@engine/game/settings';
 import {
   bit,
   LAYER_BRIDGE,
@@ -19,29 +21,18 @@ import {
   type Placement,
 } from '@engine/rail/track';
 import { nextSegs, segPoint, trackZ } from '@engine/rail/graph';
-import { applySignals, GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
+import { GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
 import { curveAt, segCurve } from '@engine/rail/curve';
-import { crossingHits, resolveCollisions } from '@engine/sim/accidents';
-import { assemble, assemblyCost, assemblyIssue, CAR_SPECS, carValue, isEngine, presetCars, type Car, type Piece } from '@engine/sim/catalog';
+import { CAR_SPECS, carValue, isEngine, type Car, type Piece } from '@engine/sim/catalog';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
-import { editOrders, sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
-import { stationOrder, type Order } from '@engine/sim/orders';
-import { releaseAll, waitsFor } from '@engine/sim/pbs';
-import { RoadVehicle, trafficKey, type RoadTraffic } from '@engine/sim/RoadVehicle';
+import { sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
+import type { Order } from '@engine/sim/orders';
+import type { RoadVehicle } from '@engine/sim/RoadVehicle';
+import { waitsFor } from '@engine/sim/pbs';
 import { closedSignals, railNet, SIG_BOTH } from '@engine/sim/signals';
-import { closedCrossings, crossingAhead, KMH_PER_TILE, Train, trainInDepot, updateTrain } from '@engine/sim/Train';
+import { crossingAhead, KMH_PER_TILE, Train } from '@engine/sim/Train';
 import {
-  applyRoad,
-  applyTrack,
-  buildBridge,
-  buildDepot,
-  buildRoadStop,
-  buildRailDepot,
-  buildStation,
-  buildTunnel,
-  buildWaypoint,
-  checkDemolish,
   checkDepot,
   checkRailDepot,
   checkRoad,
@@ -49,11 +40,10 @@ import {
   checkStationTile,
   checkTrack,
   checkWaypoint,
-  COST,
-  demolish,
   depotDirFor,
   bridgeHeadIssue,
   planBridge,
+  ownerAt,
   planTunnel,
   tunnelsNear,
   railDepotDirFor,
@@ -62,29 +52,11 @@ import {
   roadDragPlan,
   stationAxisFor,
   structureTiles,
-  type Check,
 } from '@engine/world/construction';
 import { COMPANY_COLORS } from '@engine/world/company';
-import { generateWorld } from '@engine/world/generate';
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
-import { applyTerra, planLevel, planLower, planRaise, type TerraPlan } from '@engine/world/terraform';
-import {
-  AD_CAMPAIGN_COST,
-  adjustRating,
-  FUND_BUILDINGS_COST,
-  GROWTH_CARGO,
-  growthInterval,
-  growTown,
-  initTown,
-  RATING_HOUSE_DOWN,
-  RATING_TREE_DOWN,
-  ratingLabel,
-  recountPopulation,
-  townZone,
-  supplyBoost,
-  supplyLevel,
-  updateRadius,
-} from '@engine/world/towns';
+import { planTerra, type TerraPlan } from '@engine/world/terraform';
+import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
 import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, type Industry } from '@engine/world/industry';
 import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
@@ -100,6 +72,7 @@ import type {
   LightingMode,
   ListTab,
   OrderRowData,
+  OwnerTag,
   PlaceKind,
   RailDepotPanelData,
   WorkshopData,
@@ -113,7 +86,7 @@ import type {
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSign, type PreviewSpot, type PreviewTile } from './buildOverlay';
 import type { PreviewArrow, PreviewModel } from './ghost';
-import { MAP_SIZE_3D } from '@engine/core/constants';
+import { Motion, type Body, type Spot } from './motion';
 import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
 import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
@@ -143,6 +116,9 @@ import { Birds } from './birds';
 import { Daylight } from './daylight';
 import { GroundCover } from './ground';
 import { GameAudio } from '../audio';
+import { fmtMoney, hexColor } from '../format';
+import { sampleNetwork } from './sample';
+import { SoloSession, type Applied, type Session } from '../session/Session';
 import { WorldLife } from './life';
 import { SmokeSystem } from './smoke';
 import { SpinnerRenderer } from './spinners';
@@ -152,9 +128,6 @@ import { updateRelief } from './relief';
 import { WIND_TIME } from './wind';
 import { CABIN_MAT, HEADLIGHT_BEAM_MAT } from './vehicles';
 
-const fmtMoney = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
-/** Passo máximo da simulação (s): em 2×/4× roda vários passos curtos em vez de um longo. */
-const SIM_STEP = 0.05;
 /** A névoa vale inteira até esta distância de câmera e vai rareando ao afastar (senão some com o mapa). */
 const FOG_REF_DIST = 46;
 /** De longe a sombra (que só cobre o centro da tela) vai sumindo entre estas distâncias, e o mapa de sombras deixa de ser desenhado. */
@@ -208,8 +181,11 @@ const industryColor = (i: Industry) => CARGO[INDUSTRY_PRODUCES[i.kind][0] ?? IND
 const carViews = (t: Train) => t.consist.map((c): CarView => ({ spec: c.spec, cargo: c.cargo, fill: c.hold ? c.hold.amount / c.hold.capacity : 0, flip: c.flip }));
 
 const roadView = (v: CompanyVehicle): CarView => ({ spec: v.type === 'bus' ? 'bus' : 'truck', cargo: v.hold.cargo, fill: v.hold.amount / v.hold.capacity });
-const roadPrice = (type: RoadCargo) => (type === 'bus' ? COST.bus : COST.truck);
-const roadResale = (type: RoadCargo) => Math.round(roadPrice(type) * 0.5);
+
+/** Estes comandos mexem no mapa: o erro deles é o motivo de não dar para construir ali. */
+const WORKS: ReadonlySet<Command['type']> = new Set<Command['type']>(['track', 'signal', 'bridge', 'tunnel', 'waypoint', 'station', 'railDepot', 'road', 'roadStop', 'garage', 'terra', 'demolish']);
+/** E estes mudam os letreiros. */
+const RENAMES: ReadonlySet<string> = new Set(['station', 'roadStop', 'railDepot', 'garage', 'demolish']);
 
 /** De vários veículos do mesmo tipo com a mesma rota, só o primeiro. */
 const onePerRoute = <V extends Orderable>(list: readonly V[]) => {
@@ -267,13 +243,11 @@ export class Scene3D {
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-  private world!: World;
+  private session!: Session;
   private unsubWorld: (() => void) | null = null;
   private dirtyBounds: TileBounds | null = null;
   /** pontes com obra embaixo desde a última reconstrução */
   private bridgesTouched = new Set<number>();
-  private eco!: Economy;
-  private rng = new Rng((Date.now() & 0xffffff) ^ 0x5bd1e995);
   private terrain!: TerrainResult;
   private networkChunks = new Map<string, NetworkResult>();
   private sceneryChunks = new Map<string, SceneryResult>();
@@ -287,11 +261,13 @@ export class Scene3D {
   private clouds: CloudLayer;
   private smoke: SmokeSystem;
 
-  private trains: Train[] = [];
-  private cars: RoadVehicle[] = [];
-  private fleet: CompanyVehicle[] = [];
-  private nextTrainId = 1;
-  private nextRoadId = 1;
+  /** onde está cada veículo, entre o último passo do mundo e o anterior */
+  private motion = new Motion();
+  /** algo mudou de lugar sem o mundo andar (veículo montado, mundo parado) */
+  private moved = false;
+  private rideNow: RidePose | null = null;
+  /** uma cidade cresceu: os letreiros dela mudam quando o quadro acabar */
+  private labelsDue = false;
   private daylight = new Daylight();
   private ground = new GroundCover();
   private birds = new Birds();
@@ -337,9 +313,6 @@ export class Scene3D {
   private lastT = 0;
   private elapsed = 0;
   private keys = new Set<string>();
-  private dayAcc = 0;
-  private townDay = -1;
-  private townMonth = -1;
   private signalTimer = 0;
   private smokeTimer = 0;
   private uiTimer = 0;
@@ -348,8 +321,6 @@ export class Scene3D {
   private currentFps = 60;
 
   // estado de jogo e UI
-  private seed = 0;
-  private speed = 1;
   private tool: Tool = 'pan';
   private signalKind: SignalKind = 'oneway';
   /** `null` = o jogador ainda não escolheu: acompanha o trem mais comprido */
@@ -385,8 +356,6 @@ export class Scene3D {
   private openRailDepotId: number | null = null;
   private openDepotId: number | null = null;
 
-  /** cor da companhia do jogador */
-  private companyColor: number;
   /** modo foto: só o mapa na tela, e a câmera chega mais perto do chão */
   private photo = false;
   /** veículo em que se está viajando (`t<id>` / `r<id>`) */
@@ -426,8 +395,50 @@ export class Scene3D {
   /** o jogo só começa a rodar (e a tela de carregamento só deve sair) depois disto */
   readonly ready: Promise<void>;
 
-  constructor(private host: HTMLElement, onUI: (s: GameUIState) => void, graphics: GraphicsPref = 'auto', companyColor: number = COMPANY_COLORS[0].hex) {
-    this.companyColor = companyColor;
+  /** O mundo em andamento e o que há nele. Quem muda qualquer coisa aqui é só `session`, cumprindo comandos (`send`). */
+  get game(): Game {
+    return this.session.game;
+  }
+  private get world() {
+    return this.session.game.world;
+  }
+  private get eco() {
+    return this.session.game.eco;
+  }
+  private get trains() {
+    return this.session.game.trains;
+  }
+  private get fleet() {
+    return this.session.game.fleet;
+  }
+  private get cars() {
+    return this.session.game.cars;
+  }
+  private get dayAcc() {
+    return this.session.game.day;
+  }
+  private get speed() {
+    return this.session.speed;
+  }
+  private get seed() {
+    return this.world.seed;
+  }
+  /** Os do jogador desta tela. */
+  private get myTrains() {
+    return this.trains.filter((t) => t.owner === this.session.me);
+  }
+  private get myFleet() {
+    return this.fleet.filter((v) => v.owner === this.session.me);
+  }
+
+  /** `session` = um mundo de vários jogadores; sem ela, um mapa novo só para quem está nesta tela. */
+  constructor(
+    private host: HTMLElement,
+    onUI: (s: GameUIState) => void,
+    graphics: GraphicsPref = 'auto',
+    private companyColor: number = COMPANY_COLORS[0].hex,
+    session?: Session,
+  ) {
     this.onUI = onUI;
     const w = host.clientWidth;
     const h = Math.max(1, host.clientHeight);
@@ -563,8 +574,8 @@ export class Scene3D {
     this.setGraphics(graphics);
     this.daylight.set('auto', true);
 
-    const urlSeed = Number(new URLSearchParams(location.search).get('seed'));
-    this.loadSeed(urlSeed || Math.floor(Math.random() * 1e6));
+    if (session) this.adopt(session, this.homeSpot(session));
+    else this.loadSeed(Number(new URLSearchParams(location.search).get('seed')) || Math.floor(Math.random() * 1e6));
     this.emitUI();
 
     this.ready = this.warmUp();
@@ -579,6 +590,11 @@ export class Scene3D {
     // a pedra do portal só aparece com o primeiro túnel: entra aqui para não compilar no meio da obra
     const box = new THREE.BoxGeometry();
     const early = new THREE.Group().add(new THREE.Mesh(box, networkMaterials(this.tex).stone), new THREE.Mesh(box, this.buildOverlay.mark));
+    // e o mesmo vale para toda obra num mundo em que ninguém construiu ainda
+    const sample = sampleNetwork(this.tex);
+    early.add(sample.group);
+    for (const [kind, list] of Object.entries(sample.props)) this.pools[kind as PropKind].set('canteiro', list);
+    for (const p of Object.values(this.pools)) p.flush();
     this.scene.add(early);
     // com o alvo do pós-processamento ligado, que é onde a cena é desenhada: ele muda o shader
     this.renderer.setRenderTarget(this.composer.renderTarget1);
@@ -587,6 +603,8 @@ export class Scene3D {
     await compiled.catch(() => {});
     box.dispose();
     early.removeFromParent();
+    sample.dispose();
+    for (const p of Object.values(this.pools)) p.set('canteiro', []);
     if (this.disposed) return;
     this.lastT = performance.now();
     this.loop(this.lastT);
@@ -594,75 +612,74 @@ export class Scene3D {
 
   // ------------------------------------------------------------ mundo / rebuild
 
+  /** Mapa novo para jogar sozinho. */
   loadSeed(seed: number) {
-    this.seed = seed;
+    const { game, focus } = Game.create(seed, { ...SOLO }, true);
+    game.world.companies[0].color = this.companyColor;
+    this.adopt(new SoloSession(game), focus);
+    this.toast('news', 'Duas linhas já estão rodando', 'Clique num trem, numa cidade ou numa estação para abrir. Esc abre o menu; ? mostra os controles.', 7000);
+  }
+
+  /** Passa a mostrar este mundo, olhando para `focus`. */
+  private adopt(session: Session, focus: { x: number; y: number }) {
+    if (this.session && this.session !== session) this.session.close();
+    this.session = session;
     this.stopRide(true);
     this.followKey = null;
-    this.dayAcc = 0;
-    this.townDay = -1;
-    this.townMonth = -1;
-    this.nextTrainId = 1;
-    this.nextRoadId = 1;
-    this.toolArea = null;
-    this.closePanels();
-    this.flyTarget = null;
-    this.dragStart = null;
-    this.buildOverlay.clear();
-
-    this.vehPoses.clear();
-    this.life.reset();
-    this.birds.reset();
-    this.trains = [];
-    this.cars = [];
-    this.fleet = [];
-    this.smoke.clear();
-    this.arrivals.clear();
-    this.openedVehicle = false;
-
-    const gen = generateWorld(seed, MAP_SIZE_3D);
-    this.unsubWorld?.();
-    this.world = gen.world;
-    this.world.companies[0].color = this.companyColor;
-    setLiveries(this.world.companies);
-    this.dirtyBounds = null;
-    this.unsubWorld = this.world.onTileChange((x, y) => this.markDirtyTile(x, y));
-    this.eco = new Economy(this.world);
-    for (const t of this.world.towns) initTown(t);
-
-    this.rebuildWorldVisuals();
-
-    for (const sp of gen.spawns) {
-      let total = 0;
-      for (const s of sp.segs) total += s.len;
-      const id = this.nextTrainId++;
-      const t = new Train(id, `Trem ${id}`, presetCars(sp.kind, 0), sp.segs, total, -1);
-      const cargo = t.mainCargo;
-      for (const sid of [sp.lastStation, sp.otherStation]) {
-        const st = this.world.stations[sid];
-        if (!st) continue;
-        const g = this.eco.goods(st, cargo);
-        g.enabled = true;
-        g.lastVisit = 0;
-        if (this.eco.supplies(st, cargo)) g.waiting = Math.round(t.load.capacity * 0.75);
-      }
-      t.orders =
-        sp.kind === 'coal'
-          ? [stationOrder(sp.lastStation, 'full'), stationOrder(sp.otherStation, 'none', 'unload')]
-          : [stationOrder(sp.lastStation), stationOrder(sp.otherStation)];
-      t.lastService = 0;
-      this.trains.push(t);
-    }
-
-    this.spawnCars();
-    const fx = gen.focus.x + 0.5;
-    const fz = gen.focus.y + 0.5;
+    if (session.status) this.daylight.update(0, this.daylight.untilShared);
+    this.showWorld();
+    const fx = focus.x + 0.5;
+    const fz = focus.y + 0.5;
     const fy = this.world.surfaceZ(fx, fz) * ELEV;
     this.controls.target.set(fx, fy, fz);
     this.camera.position.set(fx + 22, fy + 16, fz + 24);
     this.controls.update();
-
-    this.toast('news', 'Duas linhas já estão rodando', 'Clique num trem, numa cidade ou numa estação para abrir. Esc abre o menu; ? mostra os controles.', 7000);
     this.emitUI();
+  }
+
+  /** Monta a cena do mundo da sessão, do zero. A câmera fica onde está. */
+  private showWorld() {
+    const { session } = this;
+    const { game } = session;
+    this.toolArea = null;
+    this.closePanels();
+    this.flyTarget = null;
+    this.dragStart = null;
+    this.hoverTile = null;
+    this.buildOverlay.clear();
+    this.vehPoses.clear();
+    this.motion.clear();
+    this.life.reset();
+    this.birds.reset();
+    this.smoke.clear();
+    this.arrivals.clear();
+    this.openedVehicle = false;
+    session.listener = {
+      stepped: this.look,
+      applied: (a) => this.onApplied(a),
+      replaced: () => {
+        const open = this.selectedKey;
+        const at = this.openSpot();
+        this.showWorld();
+        if (open) this.selectVehicle(open);
+        else if (at && at.kind !== 'vehicle') this.openPanel(at.kind, Number(at.id));
+      },
+      told: (text) => this.toast('info', text, undefined, 5000),
+    };
+    game.world.player = session.me;
+    game.events = this.gameEvents();
+    setLiveries(game.world.companies);
+    this.unsubWorld?.();
+    this.dirtyBounds = null;
+    this.bridgesTouched.clear();
+    this.unsubWorld = game.world.onTileChange((x, y) => this.markDirtyTile(x, y));
+    this.rebuildWorldVisuals();
+  }
+
+  /** Onde a câmera começa num mundo de vários: na primeira estação de quem entra, ou na maior cidade. */
+  private homeSpot({ game: { world: w }, me }: Session): { x: number; y: number } {
+    const mine = w.stations.find((s) => s.owner === me && !s.removed && s.tiles.length)?.tiles[0];
+    return mine ?? [...w.towns].sort((a, b) => b.population - a.population)[0] ?? { x: w.size / 2, y: w.size / 2 };
   }
 
   private markDirtyTile(x: number, y: number) {
@@ -764,8 +781,11 @@ export class Scene3D {
     const d = this.dirtyBounds;
     this.dirtyBounds = null;
     if (!d) return;
-    if (lazy) this.areaQueue.push(d);
-    else this.renewArea(d, false);
+    if (lazy) {
+      this.areaQueue.push(d);
+      // muita coisa mudou de uma vez (a aba ficou escondida): vira uma área só
+      if (this.areaQueue.length > 200) this.areaQueue = [this.areaQueue.reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }))];
+    } else this.renewArea(d, false);
     if (updateLabels) this.buildLabels();
     this.life.invalidate();
     this.signalTimer = 0;
@@ -835,37 +855,6 @@ export class Scene3D {
     this.ground.reset(this.world);
     this.signalTimer = 0;
     this.dirtyBounds = null;
-  }
-
-  private spawnCars() {
-    const w = this.world;
-    const town: number[] = [];
-    const country: number[] = [];
-    for (let i = 0; i < w.size * w.size; i++) {
-      if (!w.road[i] || w.track[i]) continue;
-      (w.roadTown[i] ? town : country).push(i);
-    }
-    const pop = w.towns.reduce((s, t) => s + t.population, 0);
-    const total = Math.min(130, Math.round(pop / 220) + 12);
-    const kinds: [string, number][] = [
-      ['car_0', 1], ['car_1', 1], ['car_2', 0.7], ['car_3', 1], ['car_4', 0.7], ['car_5', 0.5], ['bus', 0.9], ['truck', 0.8],
-    ];
-    for (let k = 0; k < total; k++) {
-      const list = country.length && this.rng.chance(0.22) ? country : town;
-      if (!list.length) break;
-      const i = this.rng.pick(list);
-      const mask = w.road[i];
-      const edges = [0, 1, 2, 3].filter((e) => mask & (1 << e));
-      if (!edges.length) continue;
-      const from = this.rng.pick(edges);
-      const others = edges.filter((e) => e !== from);
-      const to = others.length ? this.rng.pick(others) : from;
-      const kind = this.rng.weighted(kinds);
-      const speed = kind === 'bus' || kind === 'truck' ? 0.9 : this.rng.float(1.05, 1.35);
-      const c = new RoadVehicle(k + 1, kind as never, i % w.size, (i / w.size) | 0, from, to, speed);
-      c.t = this.rng.float(0, 0.9);
-      this.cars.push(c);
-    }
   }
 
   // ------------------------------------------------------------ labels & popups
@@ -1022,8 +1011,8 @@ export class Scene3D {
 
   /** Escreve um valor flutuando sobre o tile (só perto o bastante para ser legível). */
   private popupMoney(tx: number, ty: number, text: string, color: string) {
-    if (text.startsWith('+')) this.audio.play('coin', Math.max(0.25, this.nearness(tx, ty)));
-    if (this.popups.length > 40) return;
+    if (text.startsWith('+') && !document.hidden) this.audio.play('coin', Math.max(0.25, this.nearness(tx, ty)));
+    if (this.popups.length > 40 || document.hidden) return;
     const el = document.createElement('div');
     el.className = 'money-popup';
     el.style.color = color;
@@ -1106,55 +1095,17 @@ export class Scene3D {
     return { tiles, axis: this.stationAxis };
   }
 
-  /** Depósito com trem dentro não sai do lugar: o trem ficaria perdido lá. */
-  private demolishCheck(x: number, y: number) {
-    const w = this.world;
-    const c = checkDemolish(w, x, y);
-    if (!c.ok) return c;
-    const i = w.idx(x, y);
-    if (w.obj[i] === Obj.RailDepot && this.trains.some((t) => t.occupies(x, y, LAYER_DEPOT))) return { ...c, ok: false, reason: 'Há um trem dentro do depósito' };
-    if (w.obj[i] === Obj.Depot && this.fleet.some((v) => v.inDepotId === w.objData[i])) return { ...c, ok: false, reason: 'Há veículos dentro da garagem' };
-    return c;
-  }
-
-  private areaPlan() {
-    const m = this.hoverTile;
-    if (!m) return [];
-    const x0 = this.dragStart ? Math.min(this.dragStart.x, m.x) : m.x;
-    const x1 = this.dragStart ? Math.max(this.dragStart.x, m.x) : m.x;
-    const y0 = this.dragStart ? Math.min(this.dragStart.y, m.y) : m.y;
-    const y1 = this.dragStart ? Math.max(this.dragStart.y, m.y) : m.y;
-    const out: { x: number; y: number }[] = [];
-    for (let y = y0; y <= Math.min(y1, y0 + 14); y++) {
-      for (let x = x0; x <= Math.min(x1, x0 + 14); x++) {
-        if (this.world.inside(x, y)) out.push({ x, y });
-      }
-    }
-    return out;
+  /** O retângulo do arrasto, para o demolidor. */
+  private dragBox(m: { x: number; y: number }) {
+    const from = this.dragStart ?? m;
+    return { x0: Math.min(from.x, m.x), y0: Math.min(from.y, m.y), x1: Math.max(from.x, m.x), y1: Math.max(from.y, m.y) };
   }
 
   private terraPlan(): TerraPlan | null {
     const m = this.hoverTile;
     if (!m) return null;
-    const w = this.world;
-    const n1 = w.size + 1;
-    const cl = (v: number) => Math.max(0, Math.min(w.size, Math.round(v)));
-    const cx1 = cl(m.fx);
-    const cy1 = cl(m.fy);
-    const cx0 = this.dragStart ? cl(this.dragStart.fx) : cx1;
-    const cy0 = this.dragStart ? cl(this.dragStart.fy) : cy1;
-    // para a água o que vale são os tiles inteiros, do começo do arrasto até o mouse
-    const start = this.dragStart ?? m;
-    const ground: number[] = [];
-    if (this.terraMode === 'lower' || (this.terraMode === 'level' && !w.isWater(start.x, start.y))) {
-      for (let y = Math.min(start.y, m.y); y <= Math.max(start.y, m.y); y++) for (let x = Math.min(start.x, m.x); x <= Math.max(start.x, m.x); x++) ground.push(w.idx(x, y));
-    }
-    if (this.terraMode === 'level') return planLevel(w, cx0, cy0, cx1, cy1, w.corner(cx0, cy0), ground);
-    const corners: number[] = [];
-    for (let cy = Math.min(cy0, cy1); cy <= Math.max(cy0, cy1); cy++) {
-      for (let cx = Math.min(cx0, cx1); cx <= Math.max(cx0, cx1); cx++) corners.push(cy * n1 + cx);
-    }
-    return this.terraMode === 'raise' ? planRaise(w, corners, 1) : planLower(w, corners, ground);
+    const from = this.dragStart ?? m;
+    return planTerra(this.world, this.terraMode, from.fx, from.fy, m.fx, m.fy);
   }
 
   /**
@@ -1168,7 +1119,7 @@ export class Scene3D {
 
   /** De quantos em quantos quadros vai um sinal: cabe o trem mais comprido entre dois, até o jogador escolher outro número. */
   private get signalEvery() {
-    return this.signalGap ?? THREE.MathUtils.clamp(Math.ceil(Math.max(0, ...this.trains.map((t) => t.length))), 4, GAP_MAX);
+    return this.signalGap ?? THREE.MathUtils.clamp(Math.ceil(Math.max(0, ...this.myTrains.map((t) => t.length))), 4, GAP_MAX);
   }
 
   private signalPlan(m: { fx: number; fy: number }) {
@@ -1180,19 +1131,20 @@ export class Scene3D {
     if (p.reason) return { text: p.reason, kind: 'error' };
     const both = this.signalKind === 'twoway';
     const count = (n: number) => `${n} ${n === 1 ? 'sinal' : 'sinais'}`;
-    const kind = p.cost > this.world.money ? 'error' : p.cost ? 'cost' : 'info';
+    const cost = buildPrice(this.world.settings, p.cost);
+    const kind = cost > this.world.money ? 'error' : cost ? 'cost' : 'info';
     const alone = !p.noReturn ? undefined : both ? 'Linha única: em fila, um sentido por vez' : 'Sem via de volta: os trens vão e não voltam';
     if (!p.lanes.length) {
       const [s] = p.spots;
       if (!s.now) return { text: 'Tirar o sinal', kind };
-      if (!s.was) return { text: fmtMoney(p.cost), sub: alone ?? (both ? 'Sinal de mão dupla' : 'Sinal de mão única'), kind };
+      if (!s.was) return { text: fmtMoney(cost), sub: alone ?? (both ? 'Sinal de mão dupla' : 'Sinal de mão única'), kind };
       if (s.was === s.now) return { text: 'Já é de mão dupla', kind };
       return { text: both || s.was === SIG_BOTH ? `Trocar para mão ${both ? 'dupla' : 'única'}` : 'Inverter o sentido', kind };
     }
     const where = p.lanes.length > 1 ? ` em ${p.lanes.length} vias` : '';
     if (this.signalKind === 'erase') return { text: `Tirar ${count(p.removed)}${where}`, kind };
     const changed = p.spots.some((s) => s.was !== s.now);
-    return { text: p.cost ? fmtMoney(p.cost) : changed ? 'Refazer sem custo' : 'Já está assim', sub: alone ?? `${count(p.spots.filter((s) => s.now).length)}${where}`, kind };
+    return { text: cost ? fmtMoney(cost) : changed ? 'Refazer sem custo' : 'Já está assim', sub: alone ?? `${count(p.spots.filter((s) => s.now).length)}${where}`, kind };
   }
 
   private updatePreview() {
@@ -1221,8 +1173,9 @@ export class Scene3D {
     let tag: CursorTagData | null = null;
     let area: ReturnType<Economy['catchmentFor']> | null = null;
 
-    const costTag = (cost: number, reason?: string, sub?: string): CursorTagData | null => {
+    const costTag = (base: number, reason?: string, sub?: string): CursorTagData | null => {
       if (reason) return { text: reason, kind: 'error' };
+      const cost = buildPrice(w.settings, base);
       if (cost > 0) return { text: fmtMoney(cost), sub, kind: cost <= w.money ? 'cost' : 'error' };
       return null;
     };
@@ -1289,7 +1242,7 @@ export class Scene3D {
         const road = this.bridgeKind === 'road';
         const same = from.x === m.x && from.y === m.y;
         if (p.ok) {
-          const deck = bridgeDeckVisualY(w, { id: -1, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h }) / ELEV;
+          const deck = bridgeDeckVisualY(w, { id: -1, owner: w.player, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h }) / ELEV;
           const entry = [w.edgeLevel(p.x0, p.y0, opposite(p.dir)), w.edgeLevel(p.x1, p.y1, p.dir)];
           structureTiles(p, p.span).forEach((t, k) => {
             const end = k === 0 ? 0 : k === p.span + 1 ? 1 : -1;
@@ -1438,14 +1391,15 @@ export class Scene3D {
       case 'demolish': {
         let cost = 0;
         let err: string | undefined;
-        for (const t of this.areaPlan()) {
-          const c = this.demolishCheck(t.x, t.y);
+        for (const t of Game.demolishTiles(w, this.dragBox(m))) {
+          const c = this.game.demolishCheck(t.x, t.y);
           if (c.noop) continue;
           tiles.push({ x: t.x, y: t.y, color: c.ok ? 0xff7043 : 0x888888, alpha: c.ok ? 0.38 : 0.2 });
           if (c.ok) cost += c.cost;
           else err ??= c.reason;
         }
-        tag = costTag(cost, err, 'Demolir');
+        // aqui o preço já veio com o multiplicador do mundo
+        tag = err ? costTag(0, err) : cost ? { text: fmtMoney(cost), sub: 'Demolir', kind: cost <= w.money ? 'cost' : 'error' } : null;
         break;
       }
     }
@@ -1506,6 +1460,8 @@ export class Scene3D {
     const i = w.idx(m.x, m.y);
     if (w.station[i] >= 0) return this.describe({ kind: 'station', id: w.station[i] });
     if (w.obj[i] === Obj.Industry) return this.describe({ kind: 'industry', id: w.industryAt[i] });
+    const rival = this.rivalAt(i);
+    if (rival) return { text: this.describeTile(m.x, m.y).title, sub: rival.name, kind: 'info' };
     return this.relief && !w.isWater(m.x, m.y) ? this.heightTag(m.x, m.y) : null;
   }
 
@@ -1523,8 +1479,9 @@ export class Scene3D {
       const key = String(spot.id);
       const v = this.orderable(key);
       if (!v) return null;
-      const eta = this.arrivals.daysLeft(key, v, this.dayAcc);
+      const eta = this.etaOf(v);
       const { status } = v instanceof Train ? this.trainStatus(v) : this.roadStatus(v);
+      if (v.owner !== this.session.me) return { text: v.name, sub: this.game.company(v.owner)?.name, kind: 'info' };
       return { text: v.name, sub: eta === null ? status : `${status}, ${eta ? `chega em ${eta} ${eta === 1 ? 'dia' : 'dias'}` : 'chegando'}`, kind: 'info' };
     }
     const id = Number(spot.id);
@@ -1535,7 +1492,8 @@ export class Scene3D {
         const n = Math.round(st.cargo?.[c]?.waiting ?? 0);
         return n ? [{ name: `${n.toLocaleString('pt-BR')} ${CARGO[c].name.toLowerCase()}`, color: CARGO[c].css }] : [];
       });
-      return { text: st.name, sub: items.length ? undefined : 'Nada esperando', lines: items.length ? [{ label: 'Espera', items }] : undefined, kind: 'info' };
+      const rival = st.owner === this.session.me ? undefined : this.game.company(st.owner)?.name;
+      return { text: st.name, sub: rival ?? (items.length ? undefined : 'Nada esperando'), lines: items.length ? [{ label: 'Espera', items }] : undefined, kind: 'info' };
     }
     if (spot.kind === 'town') {
       const t = w.towns[id];
@@ -1554,242 +1512,173 @@ export class Scene3D {
     };
   }
 
+  // ------------------------------------------------------------ comandos
+
+  /** Pede ao mundo que cumpra um comando. Erro vira aviso; `then` só roda se deu certo. */
+  private send(cmd: Command, then?: (o: Outcome) => void) {
+    this.session.send(cmd, (o) => {
+      if (o.error) {
+        if (WORKS.has(cmd.type)) this.toast('error', 'Não foi possível', o.error, 2800);
+        else this.toast('error', o.error, o.hint, o.hint ? 5000 : 3000);
+      }
+      if (o.ok) then?.(o);
+      this.emitUI();
+    });
+  }
+
+  /** Um comando acabou de valer, dado aqui ou por outra companhia: a tela acompanha. */
+  private onApplied({ cmd, out, mine }: Applied) {
+    if (cmd.type === 'join' || cmd.type === 'company') {
+      setLiveries(this.world.companies);
+      this.minimapWays = null;
+    }
+    if (mine && out.spent && out.at) this.popupMoney(out.at.x, out.at.y, `${out.spent > 0 ? '-' : '+'}${fmtMoney(Math.abs(out.spent))}`, out.spent > 0 ? '#ffd166' : '#8fe3a4');
+    this.moved = true;
+    this.uiTimer = 0;
+    if (!out.map) return;
+    // a obra dos outros pode esperar um quadro ou dois; a de quem está jogando aparece na hora
+    this.flushDirtyChunks(RENAMES.has(cmd.type), !mine);
+    if (mine) this.audio.play(cmd.type === 'demolish' || (cmd.type === 'signal' && cmd.kind === 'erase') ? 'demolish' : 'build');
+    if (this.hoverTile && this.tool !== 'pan') this.updatePreview();
+  }
+
+  /** O que acontece sozinho no mundo e merece ser mostrado. Dinheiro e avisos, só os do jogador. */
+  private gameEvents(): GameEvents {
+    const mine = (owner: number) => owner === this.session.me;
+    return {
+      money: (owner, x, y, amount, why) => {
+        if (!mine(owner) || !amount) return;
+        if (why === 'income') this.popupMoney(x, y, `+${fmtMoney(amount)}`, '#7ce897');
+        else this.popupMoney(x, y, `Revisão -${fmtMoney(-amount)}`, '#ffd166');
+      },
+      crash: (c) => {
+        const w = this.world;
+        this.explosion(c.x, bridgeVisualY(w, c.x, c.y, c.z, c.layer === LAYER_BRIDGE), c.y);
+        const people = `${c.dead} ${c.dead === 1 ? 'pessoa morreu' : 'pessoas morreram'}`;
+        if (mine(c.a.owner)) this.toast('error', 'Acidente ferroviário!', `${c.a.name} e ${c.b.name} colidiram; ${people}. Sinais (2) mantêm os trens separados.`, 9000, { x: c.x, y: c.y });
+      },
+      crossing: (h) => {
+        this.explosion(h.x, h.z * ELEV, h.y);
+        const v = h.vehicle;
+        if (v instanceof CompanyVehicle && mine(v.owner)) this.toast('error', 'Acidente na passagem de nível!', `${v.name} foi atingido pelo ${h.train.name}.`, 9000, { x: h.x, y: h.y });
+      },
+      notice: (v, n) => this.onNotice(v, n),
+      gone: (key) => this.forget(key),
+      grew: () => {
+        this.flushDirtyChunks(false, true);
+        this.labelsDue = true;
+      },
+    };
+  }
+
+  private onNotice(v: Orderable, n: Parameters<NonNullable<GameEvents['notice']>>[1]) {
+    const w = this.world;
+    const isTrain = v instanceof Train;
+    const here = () => this.vehiclePos(vehicleKey(v)) ?? undefined;
+    if (n.kind === 'breakdown') {
+      const p = here();
+      if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
+    }
+    if (v.owner !== this.session.me) return;
+    const names = 'trains' in n ? (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean) : [];
+    switch (n.kind) {
+      case 'breakdown':
+        this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, here());
+        return;
+      case 'unsignalled': {
+        const at = w.railDepots[isTrain ? v.inDepotId : -1];
+        const text = 'Já há um trem nesta linha. Com sinais (2), vários andam juntos.';
+        // vários de uma vez (cópias): basta um aviso
+        if (!this.toasts.some((t) => t.text === text)) this.toast('info', `${v.name} espera no depósito`, text, 8000, at && { x: at.x, y: at.y });
+        return;
+      }
+      case 'tooLong':
+        if (isTrain) this.toast('error', `${v.name} é comprido demais para voltar em ${w.stations[v.tooLong]?.name ?? 'uma estação'}`, 'A cauda dele fica além do desvio. Faça o desvio mais longe da plataforma, ou tire vagões.', 9000, here());
+        return;
+      case 'stuck':
+        this.toast('error', 'Trens travados', `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]} estão um na frente do outro. Inverta um deles ou faça um desvio com sinais, para se cruzarem.`, 9000, here());
+        return;
+      case 'noLoop':
+        this.toast('error', 'Trens sem lugar para se cruzar', `${names.join(' e ')} se encontram de frente e voltam. Ligue mais uma plataforma à linha ou faça um desvio com sinais no caminho.`, 9000, here());
+        return;
+      case 'parked': {
+        const at = (isTrain ? w.railDepots : w.depots)[n.depot ?? -1];
+        const what = isTrain ? 'Abra o trem para trocar peças, duplicar ou vender.' : v.orders.length ? 'Abra a garagem para duplicar ou vender.' : 'Está sem ordens: diga por onde ele passa.';
+        this.toast('info', `${v.name} chegou à ${isTrain ? 'oficina' : 'garagem'}`, what, 6000, at && { x: at.x, y: at.y });
+      }
+    }
+  }
+
+  /** Solta o arrasto (ou o clique) da ferramenta na mão: vira um comando. */
   private commitTool() {
     const w = this.world;
     const m = this.hoverTile;
     if (!m) return;
-
-    let spent = 0;
-    let err: string | undefined;
-    let changed = false;
-    let last: { x: number; y: number } | null = null;
-
-    const pay = (c: Check) => {
-      if (w.money < c.cost) {
-        err = 'Dinheiro insuficiente';
-        return false;
-      }
-      w.money -= c.cost;
-      spent += c.cost;
-      return true;
-    };
-
-    const cutTree = (x: number, y: number) => {
-      if (w.obj[w.idx(x, y)] !== Obj.Trees) return;
-      const tz = townZone(w, x, y);
-      if (tz) adjustRating(tz, RATING_TREE_DOWN);
-    };
+    const from = this.dragStart ?? m;
+    const no = (reason?: string) => this.toast('error', 'Não foi possível', reason, 2800);
+    const i = w.idx(m.x, m.y);
 
     switch (this.tool) {
-      case 'rail': {
-        for (const p of this.railPlan()) {
-          const c = checkTrack(w, p.x, p.y, p.piece);
-          if (!c.ok) {
-            err ??= c.reason;
-            continue;
-          }
-          if (c.noop) continue;
-          if (!pay(c)) break;
-          cutTree(p.x, p.y);
-          applyTrack(w, p.x, p.y, p.piece);
-          last = p;
-          changed = true;
-        }
-        break;
+      case 'rail':
+        return this.send({ type: 'track', pieces: this.railPlan().slice(0, MAX_PIECES).map(({ x, y, piece }) => ({ x, y, piece })) });
+
+      case 'road': {
+        const pieces = this.roadPlan().slice(0, MAX_PIECES);
+        if (pieces.length) this.send({ type: 'road', pieces });
+        return;
       }
 
-      case 'signal': {
-        const p = this.signalPlan(m);
-        if (p.reason) err = p.reason;
-        else if (p.spots.some((s) => s.was !== s.now) && pay({ ok: true, cost: p.cost })) {
-          applySignals(w, p);
-          changed = true;
-          last = m;
-        }
-        break;
-      }
+      case 'signal':
+        return this.send({ type: 'signal', sx: from.fx, sy: from.fy, ex: m.fx, ey: m.fy, kind: this.signalKind, every: this.signalEvery, lanes: this.signalLanes });
 
       case 'bridge': {
-        const from = this.dragStart ?? m;
-        const p = planBridge(w, from.x, from.y, m.x, m.y, this.bridgeKind);
-        if (!p.ok) err = p.reason;
-        else if (pay({ ok: true, cost: p.cost })) {
-          buildBridge(w, p, this.bridgeKind);
-          changed = true;
-          last = { x: p.x0, y: p.y0 };
-          this.toast('success', 'Ponte construída!', `${p.span + 2} tiles.`);
-        }
-        break;
+        const kind = this.bridgeKind;
+        const p = planBridge(w, from.x, from.y, m.x, m.y, kind);
+        return this.send({ type: 'bridge', x0: from.x, y0: from.y, x1: m.x, y1: m.y, kind }, () => this.toast('success', 'Ponte construída!', `${p.span + 2} tiles.`));
       }
 
       case 'tunnel': {
         const { plan: p } = this.tunnelPlan(m);
-        if (!p.ok) err = p.reason;
-        else if (pay({ ok: true, cost: p.cost })) {
-          buildTunnel(w, p);
-          changed = true;
-          last = { x: p.x0, y: p.y0 };
-          this.toast('success', 'Túnel construído!', `${p.span + 2} tiles.`);
-        }
-        break;
+        if (!p.ok) return no(p.reason);
+        return this.send({ type: 'tunnel', x: p.x0, y: p.y0 }, () => this.toast('success', 'Túnel construído!', `${p.span + 2} tiles.`));
       }
 
       case 'station': {
-        if (this.stationMode === 'waypoint') {
-          const c = checkWaypoint(w, m.x, m.y);
-          if (!c.ok) err = c.reason;
-          else if (!c.noop && pay(c)) {
-            const id = buildWaypoint(w, m.x, m.y);
-            changed = true;
-            last = m;
-            this.toast('success', w.waypoints[id].name, 'Ponto de passagem criado.');
-          }
-        } else {
-          const { tiles, axis } = this.stationPlan();
-          const ok: { x: number; y: number }[] = [];
-          let total = 0;
-          for (const t of tiles) {
-            const c = checkStationTile(w, t.x, t.y, axis);
-            if (!c.ok) {
-              err ??= c.reason;
-              continue;
-            }
-            if (c.noop) continue;
-            if (w.money < total + c.cost) {
-              err = 'Dinheiro insuficiente';
-              break;
-            }
-            total += c.cost;
-            ok.push(t);
-          }
-          if (ok.length) {
-            for (const t of ok) cutTree(t.x, t.y);
-            const id = buildStation(w, ok, axis);
-            w.money -= total;
-            spent += total;
-            changed = true;
-            last = ok[ok.length - 1];
-            this.toast('success', `Estação ${w.stations[id].name}`, 'Pronta. Agora ligue os trilhos e dê ordens a um trem.');
-          }
-        }
-        break;
+        if (this.stationMode === 'waypoint') return this.send({ type: 'waypoint', x: m.x, y: m.y }, (o) => this.toast('success', w.waypoints[o.id!].name, 'Ponto de passagem criado.'));
+        const { tiles, axis } = this.stationPlan();
+        return this.send({ type: 'station', tiles, axis }, (o) => this.toast('success', `Estação ${o.name}`, 'Pronta. Agora ligue os trilhos e dê ordens a um trem.'));
       }
 
-      case 'raildepot': {
-        const i = w.idx(m.x, m.y);
-        if (w.obj[i] === Obj.RailDepot) {
-          this.openPanel('railDepot', w.objData[i]);
-          return;
-        }
-        const dir = railDepotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y);
-        const c = checkRailDepot(w, m.x, m.y, dir);
-        if (!c.ok) err = c.reason;
-        else if (pay(c)) {
-          cutTree(m.x, m.y);
-          const id = buildRailDepot(w, m.x, m.y, dir);
-          changed = true;
-          last = m;
-          this.openPanel('railDepot', id);
-          this.toast('success', w.railDepots[id].name, 'Ligue um trilho ao portão e monte um trem.');
-        }
-        break;
-      }
+      case 'raildepot':
+        if (w.obj[i] === Obj.RailDepot && w.ownsRail(i)) return this.openPanel('railDepot', w.objData[i]);
+        return this.send({ type: 'railDepot', x: m.x, y: m.y, dir: railDepotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y) }, (o) => {
+          this.openPanel('railDepot', o.id!);
+          this.toast('success', this.world.railDepots[o.id!].name, 'Ligue um trilho ao portão e monte um trem.');
+        });
 
-      case 'road': {
-        for (const p of this.roadPlan()) {
-          const c = checkRoad(w, p.x, p.y, p.add);
-          if (!c.ok) {
-            err ??= c.reason;
-            continue;
-          }
-          if (c.noop) continue;
-          if (!pay(c)) break;
-          cutTree(p.x, p.y);
-          applyRoad(w, p.x, p.y, p.add);
-          changed = true;
-          last = p;
-        }
-        break;
-      }
-
-      case 'roadstop': {
-        const c = checkRoadStop(w, m.x, m.y);
-        if (!c.ok) err = c.reason;
-        else if (!c.noop && pay(c)) {
-          const id = buildRoadStop(w, m.x, m.y, this.roadStopKind);
-          changed = true;
-          last = m;
-          this.toast('success', w.stations[id].name, 'Ponto incluído na rede rodoviária.');
-        }
-        break;
-      }
+      case 'roadstop':
+        return this.send({ type: 'roadStop', x: m.x, y: m.y, kind: this.roadStopKind }, (o) => this.toast('success', this.world.stations[o.id!].name, 'Ponto incluído na rede rodoviária.'));
 
       case 'depot': {
-        const i = w.idx(m.x, m.y);
-        if (w.obj[i] === Obj.Depot) {
-          this.openPanel('depot', w.objData[i]);
-          return;
-        }
+        if (w.obj[i] === Obj.Depot && w.depots[w.objData[i]]?.owner === w.player) return this.openPanel('depot', w.objData[i]);
         const dir = depotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y);
-        const c = checkDepot(w, m.x, m.y, dir);
-        if (!c.ok) err = c.reason;
-        else if (pay(c)) {
-          cutTree(m.x, m.y);
-          const id = buildDepot(w, m.x, m.y, dir);
-          changed = true;
-          last = m;
-          this.openPanel('depot', id);
-        }
-        break;
+        if (dir < 0) return no(checkDepot(w, m.x, m.y, dir).reason);
+        return this.send({ type: 'garage', x: m.x, y: m.y, dir }, (o) => this.openPanel('depot', o.id!));
       }
 
-      case 'terraform': {
-        const p = this.terraPlan();
-        if (p && !p.ok) err = p.reason;
-        else if (p && p.tiles.size && pay({ ok: true, cost: p.cost })) {
-          applyTerra(w, p);
-          changed = true;
-          last = m;
-        }
-        break;
-      }
+      case 'terraform':
+        return this.send({ type: 'terra', mode: this.terraMode, sx: from.fx, sy: from.fy, ex: m.fx, ey: m.fy });
 
-      case 'demolish': {
-        for (const t of this.areaPlan()) {
-          const c = this.demolishCheck(t.x, t.y);
-          if (!c.ok) {
-            err ??= c.reason;
-            continue;
-          }
-          if (c.noop) continue;
-          if (!pay(c)) break;
-          const i = w.idx(t.x, t.y);
-          if (w.obj[i] === Obj.House) {
-            const tz = townZone(w, t.x, t.y);
-            if (tz) adjustRating(tz, RATING_HOUSE_DOWN);
-          }
-          cutTree(t.x, t.y);
-          demolish(w, t.x, t.y);
-          if (!w.road[i]) this.cars = this.cars.filter((car) => car.x !== t.x || car.y !== t.y);
-          changed = true;
-          last = t;
-        }
-        break;
-      }
+      case 'demolish':
+        return this.send({ type: 'demolish', ...this.dragBox(m) });
     }
+  }
 
-    if (spent > 0 && last) this.popupMoney(last.x, last.y, `-${fmtMoney(spent)}`, '#ffd166');
-    if (err) this.toast('error', 'Não foi possível', err, 2800);
-    if (changed) {
-      this.audio.play(this.tool === 'demolish' || (this.tool === 'signal' && this.signalKind === 'erase') ? 'demolish' : 'build');
-      const labelChanged =
-        this.tool === 'station' || this.tool === 'roadstop' || this.tool === 'demolish' || this.tool === 'raildepot' || this.tool === 'depot';
-      if (this.dirtyBounds) this.flushDirtyChunks(labelChanged);
-      else this.rebuildWorldVisuals();
-      for (const t of this.trains) t.replan(w);
-      this.eco.invalidate();
-      this.emitUI();
-    }
+  /** Companhia dona do que há neste tile, se não é a do jogador. */
+  private rivalAt(i: number) {
+    const w = this.world;
+    const owner = ownerAt(w, i);
+    return owner && owner !== w.player ? this.game.company(owner) : undefined;
   }
 
   /** Tiles da construção clicável sob o cursor (vazio se não há nada para abrir ali). */
@@ -1803,7 +1692,7 @@ export class Scene3D {
       if (!ind) return [];
       return Array.from({ length: ind.w * ind.h }, (_, k) => ({ x: ind.x + (k % ind.w), y: ind.y + Math.floor(k / ind.w) }));
     }
-    if (o === Obj.RailDepot || o === Obj.Depot || o === Obj.House) return [{ x, y }];
+    if (o === Obj.House || ((o === Obj.RailDepot || o === Obj.Depot) && !this.rivalAt(i))) return [{ x, y }];
     return [];
   }
 
@@ -1813,6 +1702,8 @@ export class Scene3D {
     if (!v) return null;
     const w = this.world;
     const i = w.idx(x, y);
+    // cada um só para no que é seu
+    if (this.rivalAt(i)) return null;
     const o = w.obj[i];
     const isTrain = v instanceof Train;
     // o tipo da parada vem do tile: uma estação pode misturar plataformas e pontos
@@ -1894,10 +1785,9 @@ export class Scene3D {
       this.openPanel('industry', w.industryAt[i]);
     } else if (o === Obj.Station || o === Obj.RoadStop) {
       this.openPanel('station', w.station[i]);
-    } else if (o === Obj.RailDepot) {
-      this.openPanel('railDepot', w.objData[i]);
-    } else if (o === Obj.Depot) {
-      this.openPanel('depot', w.objData[i]);
+    } else if (o === Obj.RailDepot || o === Obj.Depot) {
+      // depósito e garagem dos outros são só para olhar por fora
+      if (!this.rivalAt(i)) this.openPanel(o === Obj.Depot ? 'depot' : 'railDepot', w.objData[i]);
     } else if (o === Obj.House || (w.road[i] && w.roadTown[i])) {
       const tid = w.townAt[i] >= 0 ? w.townAt[i] : w.nearestTown(m.x, m.y)?.id;
       if (tid !== undefined && tid >= 0) this.openPanel('town', tid);
@@ -1909,6 +1799,7 @@ export class Scene3D {
   private describeTile(x: number, y: number): HoverTileData {
     const w = this.world;
     const i = w.idx(x, y);
+    const rival = this.rivalAt(i)?.name;
     const o = w.obj[i];
     let title = 'Campo';
     let sub: string | undefined;
@@ -1922,7 +1813,7 @@ export class Scene3D {
     } else if (o === Obj.Industry) title = w.industries[w.industryAt[i]]?.name ?? 'Indústria';
     else if (w.track[i]) {
       title = w.road[i] ? 'Passagem de nível' : 'Ferrovia';
-      sub = w.companies.find((c) => c.id === w.railOwner[i])?.name;
+      sub = this.game.company(w.railOwner[i])?.name;
     } else if (w.road[i]) title = w.roadTown[i] ? 'Rua urbana' : 'Estrada';
     else if (o === Obj.Trees) title = 'Floresta';
     else if (w.terrain[i] === Terrain.Water) title = 'Água';
@@ -1934,7 +1825,7 @@ export class Scene3D {
 
     return {
       title,
-      sub,
+      sub: sub ?? rival,
       altitude: w.tileBase(x, y) * 25,
       slope: !w.isFlat(x, y),
       coords: `${x}, ${y}`,
@@ -2114,7 +2005,7 @@ export class Scene3D {
     else if (k === 'r') this.rotateStationAxis();
     else if (k === ' ') {
       e.preventDefault();
-      this.setSpeed(this.speed === 0 ? 1 : 0);
+      if (!this.session.status || this.session.status.admin) this.setSpeed(this.speed === 0 ? 1 : 0);
     } else if (k === 'escape') {
       if (this.dragStart) {
         this.dragStart = null;
@@ -2236,11 +2127,16 @@ export class Scene3D {
   }
 
   setCompanyColor(hex: number) {
-    if (hex === this.companyColor) return;
-    this.companyColor = hex;
-    this.world.companies.find((c) => c.id === this.world.player)!.color = hex;
-    setLiveries(this.world.companies);
-    this.minimapWays = null;
+    if (hex !== this.game.company(this.session.me)?.color) this.send({ type: 'company', color: hex });
+  }
+
+  renameCompany(name: string) {
+    this.send({ type: 'company', name });
+  }
+
+  /** Grava o mundo agora (quem administra). */
+  saveWorld() {
+    this.session.save?.();
   }
 
   setVolume(v: number) {
@@ -2277,6 +2173,7 @@ export class Scene3D {
     this.controls.enabled = false;
     this.helpers.visible = false;
     this.rideKey = key;
+    this.moved = true;
     this.rider.start(this.camera, 'cab');
     this.renderer.domElement.style.cursor = 'grab';
     this.emitUI();
@@ -2320,7 +2217,17 @@ export class Scene3D {
     if (home.follow && this.orderable(home.follow)) this.follow(home.follow);
   }
 
-  /** Onde está o veículo da viagem neste quadro. */
+  /** Onde a viagem está neste quadro, entre o último passo do mundo e o anterior. */
+  private rideShown(key: string): RidePose | null {
+    const v = this.orderable(key);
+    const now = this.rideNow;
+    if (!v || !now) return null;
+    const front = this.motion.at('@front') ?? now.front;
+    const pitch = this.vehPoses.get(v instanceof Train ? `${key}_${this.carId(v.consist[0])}` : key)?.pitch ?? 0;
+    return { ...now, front: { x: front.x, y: front.y, z: front.z, yaw: front.yaw, pitch }, mid: this.motion.at('@mid') ?? now.mid };
+  }
+
+  /** Onde está o veículo da viagem neste passo do mundo. */
   private ridePose(key: string): RidePose | null {
     const w = this.world;
     const v = this.orderable(key);
@@ -2331,11 +2238,11 @@ export class Scene3D {
       const p = v.pose();
       const y = bridgeVisualY(w, p.x, p.y, v.zAt(w, p.x, p.y), v.onBridge >= 0) + ROAD_LIFT;
       const at = { x: p.x, y, z: p.y, yaw: p.yaw };
-      return { front: { ...at, pitch: this.vehPoses.get(key)?.pitch ?? 0 }, mid: at, length: 0.6, train: false, shed: v.hidden ? shedAt(w.depots[v.inDepotId >= 0 ? v.inDepotId : v.depotId]) : null, crashed: false, tunnel: null };
+      return { front: { ...at, pitch: 0 }, mid: at, length: 0.6, train: false, shed: v.hidden ? shedAt(w.depots[v.inDepotId >= 0 ? v.inDepotId : v.depotId]) : null, crashed: false, tunnel: null };
     }
     const lead = v.poses(w)[0];
     const yaw = lead.yaw + (v.consist[0].flip ? Math.PI : 0);
-    const front = { x: lead.x, y: bridgeVisualY(w, lead.x, lead.y, lead.z, lead.layer === LAYER_BRIDGE) + TRAIN_LIFT, z: lead.y, yaw, pitch: this.vehPoses.get(`${key}_${this.carId(v.consist[0])}`)?.pitch ?? 0 };
+    const front = { x: lead.x, y: bridgeVisualY(w, lead.x, lead.y, lead.z, lead.layer === LAYER_BRIDGE) + TRAIN_LIFT, z: lead.y, yaw, pitch: 0 };
     // a parte que está para fora do galpão
     let from = v.head - v.length;
     let to = v.head;
@@ -2363,7 +2270,7 @@ export class Scene3D {
   private rideCamera(dt: number) {
     const home = this.rideHome;
     if (this.rideKey) {
-      const pose = this.ridePose(this.rideKey);
+      const pose = this.rideShown(this.rideKey);
       if (!pose) this.stopRide();
       else {
         this.rider.update(dt, pose, this.camera);
@@ -2403,7 +2310,7 @@ export class Scene3D {
   }
 
   setSpeed(v: number) {
-    this.speed = v;
+    this.session.setSpeed(v);
     this.emitUI();
   }
 
@@ -2463,13 +2370,13 @@ export class Scene3D {
     this.emitUI();
   }
 
-  /** Menu e diálogos pausam o jogo; fechar devolve a velocidade de antes. */
+  /** Menu e diálogos pausam o jogo de quem joga sozinho; fechar devolve a velocidade de antes. Um mundo de vários não para por isso. */
   setDialog(d: DialogId | null) {
-    const stops = (x: DialogId | null) => x !== null && x !== 'map' && x !== 'workshop';
+    const stops = (x: DialogId | null) => !this.session.status && x !== null && x !== 'map' && x !== 'workshop';
     if (stops(d) && !stops(this.dialog)) {
       this.resumeSpeed = this.speed;
-      this.speed = 0;
-    } else if (!stops(d) && stops(this.dialog)) this.speed = this.resumeSpeed;
+      this.session.setSpeed(0);
+    } else if (!stops(d) && stops(this.dialog)) this.session.setSpeed(this.resumeSpeed);
     this.dialog = d;
     if (d !== 'workshop') this.shop = null;
     this.keys.clear();
@@ -2525,7 +2432,7 @@ export class Scene3D {
   startStep(step: number) {
     const w = this.world;
     if (step === 0) {
-      const t = this.trains[0];
+      const t = this.myTrains[0];
       if (!t) return;
       this.selectVehicle(`t${t.id}`);
       this.focusVehicle(`t${t.id}`);
@@ -2541,19 +2448,19 @@ export class Scene3D {
     } else if (step === 2) {
       this.closePanels();
       this.setTool('depot');
-      const stop = w.stations.filter((s) => s.kind === 'bus' && !s.removed).pop()?.tiles[0];
+      const stop = w.stations.filter((s) => s.kind === 'bus' && !s.removed && s.owner === w.player).pop()?.tiles[0];
       if (stop) this.flyTo(stop.x + 0.5, stop.y + 0.5);
     } else if (step === 3) {
       this.setTool('pan');
-      const d = w.depots.findIndex((q) => !q.removed);
+      const d = w.depots.findIndex((q) => !q.removed && q.owner === w.player);
       if (d >= 0) this.visit('depot', d);
     } else if (step === 4) {
-      const v = this.fleet.find((q) => q.orders.length < 2) ?? this.fleet[0];
+      const v = this.myFleet.find((q) => q.orders.length < 2) ?? this.myFleet[0];
       if (!v) return;
       this.planRoute(`r${v.id}`);
       this.focusVehicle(`r${v.id}`);
     } else {
-      const v = this.fleet.find((q) => q.inDepotId < 0) ?? this.fleet[0];
+      const v = this.myFleet.find((q) => q.inDepotId < 0) ?? this.myFleet[0];
       if (!v) return;
       this.setTool('pan');
       this.selectVehicle(`r${v.id}`);
@@ -2581,10 +2488,7 @@ export class Scene3D {
 
   /** Nome escolhido pelo jogador: pode repetir o de outro. Em branco, volta ao original. */
   renameVehicle(key: string, name: string) {
-    const v = this.orderable(key);
-    if (!v) return;
-    v.name = name.replace(/\s+/g, ' ').trim() || `${v instanceof Train ? 'Trem' : ROAD_VEHICLE_SPEC[v.type].label} ${v.id}`;
-    this.emitUI();
+    this.send({ type: 'rename', key, name });
   }
 
   /** Abre a janela de um veículo já pronta para clicar nos destinos, se ele ainda não tem rota. */
@@ -2594,13 +2498,11 @@ export class Scene3D {
   }
 
   private orderable(key: string | null): Orderable | undefined {
-    if (!key) return undefined;
-    const id = Number(key.slice(1));
-    return key[0] === 't' ? this.trains.find((t) => t.id === id) : this.fleet.find((v) => v.id === id);
+    return this.game.find(key);
   }
 
   setOrderPick(on: boolean) {
-    if (on && !this.selectedKey) return;
+    if (on && this.orderable(this.selectedKey)?.owner !== this.session.me) return;
     if (on && this.tool !== 'pan') this.setTool('pan');
     this.orderPick = on;
     this.updatePreview();
@@ -2609,21 +2511,34 @@ export class Scene3D {
   }
 
   editOrders(key: string, a: OrderAction) {
-    const v = this.orderable(key);
-    if (!v) return;
-    const ok = editOrders(this.world, [...this.trains, ...this.fleet], v, a, this.dayAcc);
-    if (!ok && a.type === 'add') this.toast('error', 'Ordem repetida', 'Esse destino já é o último da lista.', 2500);
-    this.routeTimer = 0;
-    this.markOrderLabels();
-    this.emitUI();
+    let action: OrderCommand;
+    if (a.type === 'share' || a.type === 'copy') action = { type: a.type, from: vehicleKey(a.from) };
+    // campo apagado: sem espera mínima. Os dias da tela são os do calendário
+    else if (a.type === 'set' && 'wait' in a.patch) action = { ...a, patch: { ...a.patch, wait: a.patch.wait === undefined ? null : a.patch.wait / this.pace } };
+    else action = a as OrderCommand;
+    this.send({ type: 'orders', key, action }, () => {
+      this.routeTimer = 0;
+      this.markOrderLabels();
+    });
   }
 
-  /** Busca o veículo pela chave (para compartilhar/copiar ordens a partir da interface). */
-  copyOrdersFrom(key: string, fromKey: string, share: boolean) {
-    const from = this.orderable(fromKey);
-    if (!from) return;
+  /** Usa ou copia as ordens de outro veículo. */
+  copyOrdersFrom(key: string, from: string, share: boolean) {
     this.orderPick = false;
-    this.editOrders(key, { type: share ? 'share' : 'copy', from });
+    this.send({ type: 'orders', key, action: { type: share ? 'share' : 'copy', from } }, () => {
+      this.routeTimer = 0;
+      this.markOrderLabels();
+    });
+  }
+
+  /** Quantos dias do calendário passam em cada dia do mundo. */
+  private get pace() {
+    return this.world.settings.calendar;
+  }
+
+  /** Dias do mundo mostrados como dias do calendário. */
+  private shownDays(days: number) {
+    return Math.round(days * this.pace);
   }
 
   /** Leva a câmera até um ponto do mapa (deslizando, ou na hora ao arrastar no minimapa). */
@@ -2655,7 +2570,13 @@ export class Scene3D {
     if (p) this.flyTo(p.x, p.y);
   }
 
+  /** Onde o veículo aparece neste quadro. */
   private vehiclePos(key: string): { x: number; y: number; yWorld: number } | null {
+    const p = this.orderable(key) && this.motion.at(`@${key}`);
+    return p ? { x: p.x, y: p.z, yWorld: p.y } : this.placeOf(key);
+  }
+
+  private placeOf(key: string): { x: number; y: number; yWorld: number } | null {
     const w = this.world;
     const v = this.orderable(key);
     if (!v) return null;
@@ -2719,9 +2640,9 @@ export class Scene3D {
       frustum.push([o.x + d.x * r, o.z + d.z * r]);
     }
     const vehicles: MapData['vehicles'] = [];
-    for (const v of [...this.trains, ...this.fleet]) {
+    for (const v of [...this.myTrains, ...this.myFleet]) {
       const train = v instanceof Train;
-      const key = `${train ? 't' : 'r'}${v.id}`;
+      const key = vehicleKey(v);
       const p = this.vehiclePos(key)!;
       const alert = v.state === 'broken' || (train && (v.state === 'crashed' || v.lost));
       const ahead = train ? v.sampleAt(w, v.head - 0.1) : null;
@@ -2751,7 +2672,7 @@ export class Scene3D {
         takes: INDUSTRY_ACCEPTS[i.kind],
       })),
       stations: w.stations
-        .filter((s) => !s.removed && s.tiles.length)
+        .filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me)
         .map((s) => {
           const mean = (f: (t: { x: number; y: number }) => number) => s.tiles.reduce((a, t) => a + f(t), 0) / s.tiles.length + 0.5;
           return { id: s.id, name: s.name, x: mean((t) => t.x), y: mean((t) => t.y), rail: s.kind === 'rail' };
@@ -2770,10 +2691,10 @@ export class Scene3D {
   }
 
   focusNextTrain() {
-    if (!this.trains.length) return;
+    const mine = this.myTrains;
+    if (!mine.length) return;
     const cur = this.followKey?.startsWith('t') ? Number(this.followKey.slice(1)) : -1;
-    const idx = (this.trains.findIndex((t) => t.id === cur) + 1) % this.trains.length;
-    this.follow(`t${this.trains[idx].id}`);
+    this.follow(vehicleKey(mine[(mine.findIndex((t) => t.id === cur) + 1) % mine.length]));
   }
 
   focusOverview() {
@@ -2797,18 +2718,14 @@ export class Scene3D {
 
   /** Oficina para um trem que já existe: guardado no depósito, ela abre; na linha, ele vai até um e espera lá dentro. */
   changeTrain(key: string) {
-    const t = this.orderable(key);
-    if (!(t instanceof Train) || t.state === 'crashed') return;
-    if (t.inDepot && t.inDepotId >= 0) {
-      t.park();
-      this.shop = { depotId: t.inDepotId, key };
-      this.setDialog('workshop');
-      return;
-    }
-    if (t.toShop) t.leaveShop(this.world);
-    else if (t.goToShop(this.world)) this.toast('info', `${t.name} vai para a oficina`, 'Ele espera por você no depósito mais próximo.', 3000);
-    else this.toast('error', `${t.name} não tem como chegar a uma oficina`, 'Construa um depósito (6) ligado a esta linha.', 5000);
-    this.emitUI();
+    this.send({ type: 'call', key }, () => {
+      const t = this.orderable(key);
+      if (!(t instanceof Train)) return;
+      if (t.inDepot && t.inDepotId >= 0) {
+        this.shop = { depotId: t.inDepotId, key };
+        this.setDialog('workshop');
+      } else if (t.toShop) this.toast('info', `${t.name} vai para a oficina`, 'Ele espera por você no depósito mais próximo.', 3000);
+    });
   }
 
   /**
@@ -2816,158 +2733,69 @@ export class Scene3D {
    * é sempre um trem novo, que sai com o nome desse outro e, se `withOrders`, com uma cópia das ordens dele.
    */
   assembleTrain(pieces: Piece[], twinOf?: string, withOrders = true) {
-    const w = this.world;
-    const shop = this.shop;
-    const d = shop && w.railDepots[shop.depotId];
-    if (!d || d.removed || assemblyIssue(pieces)) return;
-    const key = twinOf ? null : shop.key;
-    const old = this.orderable(key);
-    if (key && !(old instanceof Train && old.inDepot)) return;
-    const today = old instanceof Train ? old.consist : [];
-    const cost = assemblyCost(pieces, today.map((c) => ({ cargo: c.cargo, value: carValue(c, this.dayAcc) })));
-    if (cost > w.money) {
-      this.toast('error', 'Dinheiro insuficiente');
-      return;
-    }
-    const cars = assemble(pieces, today, this.dayAcc);
-    const like = this.orderable(twinOf ?? null);
-    let t: Train;
-    if (old instanceof Train) {
-      t = old;
-      t.park();
-      t.recompose(w, cars);
-    } else {
-      t = trainInDepot(w, d.id, cars, this.nextTrainId++, this.dayAcc);
-      this.trains.push(t);
-      if (like) t.name = like.name;
-      if (like && withOrders) editOrders(w, this.trains, t, { type: 'copy', from: like }, this.dayAcc);
-    }
-    w.money -= cost;
-    if (cost) this.popupMoney(d.x, d.y, `${cost > 0 ? '-' : '+'}${fmtMoney(Math.abs(cost))}`, cost > 0 ? '#ffd166' : '#8fe3a4');
-    if (like && t.orders.length) this.toast('success', `Cópia de ${t.name} pronta, com as mesmas ordens`, 'Para os dois andarem na mesma linha, coloque sinais (2).', 6000);
-    else this.toast('success', `${t.name} ${old ? 'mudou de peças' : 'pronto no depósito'}`, t.orders.length ? 'Clique em Partir para ele voltar à linha.' : 'Dê ordens ou clique em Partir.');
-    this.setDialog(null);
-    // trem novo: a janela do depósito mostra os que estão lá dentro
-    if (!old) this.openPanel('railDepot', d.id);
+    const { shop } = this;
+    if (!shop) return;
+    const old = twinOf ? null : shop.key;
+    this.send({ type: 'assemble', depot: shop.depotId, pieces, train: old ?? undefined, twin: twinOf, orders: withOrders }, (o) => {
+      const t = this.orderable(o.key!);
+      if (!t) return;
+      if (twinOf && t.orders.length) this.toast('success', `Cópia de ${t.name} pronta, com as mesmas ordens`, 'Para os dois andarem na mesma linha, coloque sinais (2).', 6000);
+      else this.toast('success', `${t.name} ${old ? 'mudou de peças' : 'pronto no depósito'}`, t.orders.length ? 'Clique em Partir para ele voltar à linha.' : 'Dê ordens ou clique em Partir.');
+      this.setDialog(null);
+      // trem novo: a janela do depósito mostra os que estão lá dentro
+      if (!old) this.openPanel('railDepot', shop.depotId);
+    });
   }
 
   /** Leva um ônibus ou caminhão para a garagem, onde ele espera para ser duplicado ou vendido; de novo, desiste. */
   callToGarage(key: string) {
-    const v = this.orderable(key);
-    if (!(v instanceof CompanyVehicle)) return;
-    if (v.inDepotId >= 0) {
-      // no meio da revisão: fica, em vez de sair assim que ela acabar
-      if (v.timer > 0) v.stopped = true;
-      this.openPanel('depot', v.inDepotId);
-      return;
-    }
-    if (v.toGarage) v.leaveGarage();
-    else if (v.goToGarage(this.world)) this.toast('info', `${v.name} vai para a garagem`, 'Ele espera por você lá dentro.', 3000);
-    else this.toast('error', `${v.name} não tem como chegar a uma garagem`, 'Construa uma garagem (9) ligada a estas ruas.', 5000);
-    this.emitUI();
+    this.send({ type: 'call', key }, () => {
+      const v = this.orderable(key);
+      if (!(v instanceof CompanyVehicle)) return;
+      if (v.inDepotId >= 0) this.openPanel('depot', v.inDepotId);
+      else if (v.toGarage) this.toast('info', `${v.name} vai para a garagem`, 'Ele espera por você lá dentro.', 3000);
+    });
   }
 
   /** O veículo novo fica guardado na garagem. Com `twinOf`, já vem com o nome e uma cópia das ordens desse outro. */
   buyRoadVehicle(depotId: number, cargo: RoadCargo, twinOf?: string) {
-    const w = this.world;
-    const d = w.depots[depotId];
-    if (!d || d.removed) return;
-    const cost = roadPrice(cargo);
-    if (w.money < cost) {
-      this.toast('error', 'Dinheiro insuficiente');
-      return;
-    }
-    const id = this.nextRoadId++;
-    const label = ROAD_VEHICLE_SPEC[cargo].label;
-    const v = new CompanyVehicle(id, `${label} ${id}`, cargo, w.player, depotId, d.x, d.y, d.dir, ROAD_VEHICLE_SPEC[cargo].reliability, this.dayAcc);
-    this.fleet.push(v);
-    w.money -= cost;
-    this.popupMoney(d.x, d.y, `-${fmtMoney(cost)}`, '#ffd166');
-    const like = this.orderable(twinOf ?? null);
-    if (like) {
-      v.name = like.name;
-      editOrders(w, this.fleet, v, { type: 'copy', from: like }, this.dayAcc);
-      // sem aviso: ele aparece na lista da garagem, e quem compra vários em série não quer uma pilha de recados
-      this.emitUI();
-    } else this.planRoute(`r${id}`);
+    this.send({ type: 'buyRoad', depot: depotId, cargo, twin: twinOf }, (o) => {
+      // cópia não abre nada nem avisa: ela aparece na lista da garagem, e quem compra vários em série não quer uma pilha de recados
+      if (!twinOf) this.planRoute(o.key!);
+    });
   }
 
   toggleStop(key: string) {
-    const id = Number(key.slice(1));
-    if (key[0] === 't') {
-      const t = this.trains.find((x) => x.id === id);
-      if (!t) return;
-      t.stopped = !t.stopped;
-      if (!t.stopped && t.inDepot) t.replan(this.world);
-    } else {
-      const v = this.fleet.find((x) => x.id === id);
-      if (!v) return;
-      if (v.inDepotId >= 0 && !v.orders.length) {
-        this.planRoute(key);
-        return;
-      }
-      v.stopped = !v.stopped;
-      if (!v.stopped) this.orderPick = false;
+    const v = this.orderable(key);
+    if (!v) return;
+    if (v instanceof CompanyVehicle && v.inDepotId >= 0 && !v.orders.length) {
+      this.planRoute(key);
+      return;
     }
-    this.emitUI();
+    if (v.stopped && this.selectedKey === key) this.orderPick = false;
+    this.send({ type: 'stop', key, on: !v.stopped });
   }
 
   reverseTrain(key: string) {
-    const t = this.trains.find((x) => x.id === Number(key.slice(1)));
-    if (!t || t.inDepot || t.state === 'service') return;
-    if (t.state === 'load') t.departed(this.dayAcc);
-    t.speed = 0;
-    t.state = 'turn';
-    t.timer = 0.6;
-    t.leftStation = true;
-    this.emitUI();
+    this.send({ type: 'reverse', key });
   }
 
   sendToDepot(key: string) {
-    const id = Number(key.slice(1));
-    if (key[0] === 't') {
-      const t = this.trains.find((x) => x.id === id);
-      if (!t) return;
-      t.lastService = -1e9;
-      t.lastDay = -1;
-      this.toast('info', `${t.name} vai para a manutenção`, 'Ele procura o depósito alcançável mais próximo.', 2500);
-    } else {
-      const v = this.fleet.find((x) => x.id === id);
-      if (!v) return;
-      if (v.sendToDepot(this.world)) this.toast('info', `${v.name} vai para a garagem`, 'Revisão na garagem alcançável mais próxima.', 2500);
-      else this.toast('error', 'Sem garagem', 'Nenhuma garagem alcançável por estrada.', 2500);
-    }
-    this.emitUI();
+    this.send({ type: 'service', key }, (o) => {
+      if (key[0] === 't') this.toast('info', `${o.name} vai para a manutenção`, 'Ele procura o depósito alcançável mais próximo.', 2500);
+      else this.toast('info', `${o.name} vai para a garagem`, 'Revisão na garagem alcançável mais próxima.', 2500);
+    });
   }
 
   /** Vende um veículo guardado: trem, na oficina do depósito; ônibus e caminhão, na garagem. */
   sellVehicle(key: string) {
-    const id = Number(key.slice(1));
-    let refund = 0;
-    let name = '';
-    if (key[0] === 't') {
-      const t = this.trains.find((x) => x.id === id);
-      if (!t?.inDepot || t.state === 'crashed') return;
-      releaseAll(this.world, t);
-      refund = t.consist.reduce((s, c) => s + carValue(c, this.dayAcc), 0);
-      name = t.name;
-      this.trains = this.trains.filter((x) => x !== t);
-    } else {
-      const v = this.fleet.find((x) => x.id === id);
-      if (!v || v.inDepotId < 0) return;
-      refund = roadResale(v.type);
-      name = v.name;
-      this.fleet = this.fleet.filter((x) => x !== v);
-    }
-    this.world.money += refund;
-    this.forget(key);
-    this.toast('info', `${name} vendido`, `Reembolso: ${fmtMoney(refund)}.`);
-    if (this.shop?.key === key) {
+    this.send({ type: 'sell', key }, (o) => {
+      this.toast('info', `${o.name} vendido`, `Reembolso: ${fmtMoney(-o.spent)}.`);
+      if (this.shop?.key !== key) return;
       const { depotId } = this.shop;
       this.setDialog(null);
       this.openPanel('railDepot', depotId);
-    }
-    this.emitUI();
+    });
   }
 
   /** Veículo deixou de existir: solta a câmera e fecha a janela dele. */
@@ -2979,27 +2807,11 @@ export class Scene3D {
   }
 
   townAdCampaign(id: number) {
-    const t0 = this.world.towns[id];
-    if (!t0 || this.world.money < AD_CAMPAIGN_COST) return;
-    const t = initTown(t0);
-    this.world.money -= AD_CAMPAIGN_COST;
-    adjustRating(t, 120);
-    this.popupMoney(t.x, t.y, `-${fmtMoney(AD_CAMPAIGN_COST)}`, '#ffd166');
-    this.toast('news', `Campanha em ${t.name}`, 'A avaliação da prefeitura subiu.');
-    this.emitUI();
+    this.send({ type: 'campaign', town: id }, (o) => this.toast('news', `Campanha em ${o.name}`, 'A avaliação da prefeitura subiu.'));
   }
 
   townFundBuildings(id: number) {
-    const t0 = this.world.towns[id];
-    if (!t0 || this.world.money < FUND_BUILDINGS_COST) return;
-    const t = initTown(t0);
-    this.world.money -= FUND_BUILDINGS_COST;
-    t.funded = 90;
-    t.growIn = Math.min(t.growIn, 3);
-    adjustRating(t, 40);
-    this.popupMoney(t.x, t.y, `-${fmtMoney(FUND_BUILDINGS_COST)}`, '#ffd166');
-    this.toast('news', `Obras financiadas em ${t.name}!`, 'A cidade cresce mais rápido por 3 meses.');
-    this.emitUI();
+    this.send({ type: 'fund', town: id }, (o) => this.toast('news', `Obras financiadas em ${o.name}!`, 'A cidade cresce mais rápido por 3 meses.'));
   }
 
   // ------------------------------------------------------------ build UI snapshot
@@ -3060,7 +2872,7 @@ export class Scene3D {
 
   private orderRow(o: Order, isTrain: boolean): OrderRowData {
     const w = this.world;
-    const base = { kind: o.kind, target: o.target, load: o.load, unload: o.unload, via: !!o.via, wait: o.wait, travel: o.travel, cond: o.cond, cmp: o.cmp, value: o.value };
+    const base = { kind: o.kind, target: o.target, load: o.load, unload: o.unload, via: !!o.via, wait: o.wait && this.shownDays(o.wait), travel: o.travel && this.shownDays(o.travel), cond: o.cond, cmp: o.cmp, value: o.value };
     if (o.kind === 'jump') return { ...base, name: '', missing: false };
     const list = o.kind === 'waypoint' ? w.waypoints : o.kind === 'depot' ? (isTrain ? w.railDepots : w.depots) : w.stations;
     const d = list[o.target];
@@ -3079,16 +2891,34 @@ export class Scene3D {
     return orders.every((o) => o.kind !== 'station' || near.includes(o.target));
   }
 
+  /** De quem é, se não é de quem joga nesta tela. */
+  private ownerTag(owner: number): OwnerTag | null {
+    const c = owner === this.session.me ? undefined : this.game.company(owner);
+    return c ? { name: c.name, color: hexColor(c.color) } : null;
+  }
+
+  /** Dias do calendário até o destino (null = ainda sem previsão). */
+  private etaOf(v: Orderable) {
+    const days = this.arrivals.daysLeft(vehicleKey(v), v, this.dayAcc);
+    return days === null ? null : this.shownDays(days);
+  }
+
+  /** Velocidade mostrada de um veículo, já com o multiplicador do mundo. */
+  private kmh(v: Orderable, tiles: number) {
+    const { trainSpeed, roadSpeed } = this.world.settings;
+    return Math.round(tiles * KMH_PER_TILE * (v instanceof Train ? trainSpeed : roadSpeed));
+  }
+
   private buildVehicleData(rows: VehicleRowData[]): VehiclePanelData | null {
     const v = this.orderable(this.selectedKey);
-    const row = rows.find((r) => r.key === this.selectedKey);
-    if (!v || !row) return null;
+    if (!v) return null;
+    const row = rows.find((r) => r.key === this.selectedKey) ?? this.vehicleRow(v);
     const isTrain = v instanceof Train;
-    const mates: Orderable[] = isTrain ? this.trains : this.fleet.filter((f) => f.stopKind === v.stopKind);
+    const mates: Orderable[] = isTrain ? this.myTrains : this.myFleet.filter((f) => f.stopKind === v.stopKind);
     let all = mates.filter((o) => o !== v && o.orders.length > 0);
     if (!isTrain && !v.orders.length) {
       // sem rota ainda, a lista de quem copiar fica à vista: só quem anda por estas ruas, primeiro os do mesmo tipo
-      const near = reachableStops(this.world, v.x, v.y, v.stopKind);
+      const near = reachableStops(this.world, v.x, v.y, v.stopKind, v.owner);
       const alike = (f: Orderable) => Number(f instanceof CompanyVehicle && f.type === v.type);
       all = all.filter((f) => this.canFollow(f.orders, near)).sort((a, b) => alike(b) - alike(a));
     }
@@ -3096,23 +2926,25 @@ export class Scene3D {
     if (!v.orders.length) all = onePerRoute(all);
     return {
       row,
+      owner: this.ownerTag(v.owner),
+      running: runningCost(this.world, v) / this.pace,
       model: isTrain ? trainModel(v) : ROAD_VEHICLE_SPEC[v.type].label,
       cars: isTrain ? v.consist.length : 1,
-      maxKmh: Math.round((isTrain ? v.maxSpeed : ROAD_VEHICLE_SPEC[v.type].speed) * KMH_PER_TILE),
+      maxKmh: this.kmh(v, isTrain ? v.maxSpeed : ROAD_VEHICLE_SPEC[v.type].speed),
       breakdowns: v.breakdowns,
-      serviceIn: Math.round(v.serviceInterval - (this.dayAcc - v.lastService)),
+      serviceIn: this.shownDays(v.serviceInterval - (this.dayAcc - v.lastService)),
       lost: isTrain ? v.lost : v.noRoute,
       shop: isTrain ? (v.state === 'crashed' ? null : v.inDepot ? 'here' : v.toShop ? 'going' : 'away') : v.inDepotId >= 0 ? 'here' : v.toGarage ? 'going' : 'away',
       orders: v.orders.map((o) => this.orderRow(o, isTrain)),
       cur: v.cur,
       picking: this.orderPick,
       shared: v.orders.length ? sharers([...this.trains, ...this.fleet], v).length - 1 : 0,
-      others: all.map((o) => ({ key: `${isTrain ? 't' : 'r'}${o.id}`, name: o.name, route: this.routeText(o.orders), shared: o.orders === v.orders })),
+      others: all.map((o) => ({ key: vehicleKey(o), name: o.name, route: this.routeText(o.orders), shared: o.orders === v.orders })),
       autofill: v.autofill,
-      lateness: v.lateness,
+      lateness: v.lateness * this.pace,
       cycle:
         v.orders.length && v.orders.every((o) => o.kind === 'jump' || o.travel !== undefined)
-          ? Math.round(v.orders.reduce((a, o) => a + (o.travel ?? 0) + (o.wait ?? 0), 0))
+          ? this.shownDays(v.orders.reduce((a, o) => a + (o.travel ?? 0) + (o.wait ?? 0), 0))
           : null,
     };
   }
@@ -3148,7 +2980,7 @@ export class Scene3D {
       }),
       missing: short.length ? [...new Set(short)].map((c) => CARGO[c].name.toLowerCase()).join(' e ') : null,
       stations: this.world.stations
-        .filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id))
+        .filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me && this.eco.catchment(s).industries.includes(ind.id))
         .map((s) => ({ id: s.id, name: s.name })),
     };
   }
@@ -3156,9 +2988,22 @@ export class Scene3D {
   /** Só a aba aberta é montada; as outras informam apenas a quantidade. */
   private buildDirectory(): DirectoryData {
     const w = this.world;
-    const stations = w?.stations.filter((s) => !s.removed && s.tiles.length) ?? [];
+    const stations = w.stations.filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me);
+    const { status } = this.session;
     return {
-      counts: { stations: stations.length, towns: w?.towns.length ?? 0, industries: w?.industries.length ?? 0 },
+      counts: { stations: stations.length, towns: w.towns.length, industries: w.industries.length, companies: status ? w.companies.length : 0 },
+      companies:
+        this.list !== 'companies' || !status
+          ? []
+          : w.companies.map((c) => ({
+              id: c.id,
+              name: c.name,
+              color: hexColor(c.color),
+              me: c.id === this.session.me,
+              online: status.online.includes(c.id),
+              trains: this.trains.filter((t) => t.owner === c.id).length,
+              road: this.fleet.filter((v) => v.owner === c.id).length,
+            })),
       stations:
         this.list !== 'stations'
           ? []
@@ -3178,7 +3023,8 @@ export class Scene3D {
           ? []
           : w.towns.map((t0) => {
               const t = initTown(t0);
-              return { id: t.id, name: t.name, population: t.population, rating: t.rating, ratingLabel: ratingLabel(t.rating) };
+              const rating = ratingOf(t, this.session.me);
+              return { id: t.id, name: t.name, population: t.population, rating, ratingLabel: ratingLabel(rating) };
             }),
       industries:
         this.list !== 'industries'
@@ -3187,59 +3033,49 @@ export class Scene3D {
     };
   }
 
-  private buildVehicles(): VehicleRowData[] {
-    const out: VehicleRowData[] = this.trains.map((t) => {
-      const spec = CARGO[t.mainCargo];
-      const load = t.load;
+  private vehicleRow(v: Orderable): VehicleRowData {
+    const key = vehicleKey(v);
+    const spec = CARGO[v instanceof Train ? v.mainCargo : v.hold.cargo];
+    const common = {
+      key,
+      id: v.id,
+      name: v.name,
+      eta: this.etaOf(v),
+      orders: v.orders.length,
+      cargoName: spec.name,
+      cargoColor: spec.css,
+      unit: spec.unit,
+      profit: v.profit,
+      stopped: v.stopped,
+      reliability: Math.round(v.reliability),
+    };
+    if (v instanceof Train) {
+      const load = v.load;
       return {
-        key: `t${t.id}`,
-        id: t.id,
+        ...common,
+        ...this.trainStatus(v),
         type: 'train',
-        name: t.name,
-        subtitle: `${t.leadEngine?.name ?? 'Trem'} · ${t.consist.length} veíc.`,
-        ...this.trainStatus(t),
-        speedKmh: Math.round(t.speed * KMH_PER_TILE),
-        eta: this.arrivals.daysLeft(`t${t.id}`, t, this.dayAcc),
-        orders: t.orders.length,
-        cargoName: spec.name,
-        cargoColor: spec.css,
+        subtitle: `${v.leadEngine?.name ?? 'Trem'} · ${v.consist.length} veíc.`,
+        speedKmh: this.kmh(v, v.speed),
         load: Math.round(load.amount),
         capacity: load.capacity,
-        unit: spec.unit,
-        profit: t.profit,
-        stopped: t.stopped,
-        inDepot: t.inDepot,
-        reliability: Math.round(t.reliability),
-        mixed: cargoes(t),
-        cars: carViews(t),
+        inDepot: v.inDepot,
+        mixed: cargoes(v),
+        cars: carViews(v),
       };
-    });
-    for (const v of this.fleet) {
-      const spec = CARGO[v.hold.cargo];
-      out.push({
-        key: `r${v.id}`,
-        id: v.id,
-        type: v.type === 'bus' ? 'bus' : 'truck',
-        name: v.name,
-        subtitle: this.world.depots[v.depotId]?.name ?? '',
-        ...this.roadStatus(v),
-        speedKmh: v.state === 'run' ? Math.round(v.vel * KMH_PER_TILE) : 0,
-        eta: this.arrivals.daysLeft(`r${v.id}`, v, this.dayAcc),
-        orders: v.orders.length,
-        cargoName: spec.name,
-        cargoColor: spec.css,
-        load: Math.round(v.hold.amount),
-        capacity: v.hold.capacity,
-        unit: spec.unit,
-        profit: v.profit,
-        stopped: v.stopped,
-        inDepot: v.inDepotId >= 0,
-        reliability: Math.round(v.reliability),
-        mixed: [],
-        cars: [roadView(v)],
-      });
     }
-    return out;
+    return {
+      ...common,
+      ...this.roadStatus(v),
+      type: v.type === 'bus' ? 'bus' : 'truck',
+      subtitle: this.world.depots[v.depotId]?.name ?? '',
+      speedKmh: v.state === 'run' ? this.kmh(v, v.vel) : 0,
+      load: Math.round(v.hold.amount),
+      capacity: v.hold.capacity,
+      inDepot: v.inDepotId >= 0,
+      mixed: [],
+      cars: [roadView(v)],
+    };
   }
 
   private buildStationData(): StationPanelData | null {
@@ -3263,6 +3099,7 @@ export class Scene3D {
     return {
       id: st.id,
       name: st.name,
+      owner: this.ownerTag(st.owner),
       kind: st.kind,
       radius: c.radius,
       pop: c.pop,
@@ -3270,7 +3107,7 @@ export class Scene3D {
       accepts: c.accepts.map((k) => CARGO[k as keyof typeof CARGO]?.name ?? k),
       vehicles: [...this.trains, ...this.fleet]
         .filter((v) => v.orders.some((o) => o.kind === 'station' && o.target === st.id))
-        .map((v) => ({ key: `${v instanceof Train ? 't' : 'r'}${v.id}`, name: v.name })),
+        .map((v) => ({ key: vehicleKey(v), name: v.name })),
       cargo,
     };
   }
@@ -3280,6 +3117,7 @@ export class Scene3D {
     const t0 = this.world.towns[this.openTownId];
     if (!t0) return null;
     const t = initTown(t0);
+    const rating = ratingOf(t, this.session.me);
     let houses = 0;
     const R = Math.ceil(t.radius + 6);
     for (let y = t.y - R; y <= t.y + R; y++)
@@ -3289,15 +3127,15 @@ export class Scene3D {
       name: t.name,
       population: t.population,
       houses,
-      rating: t.rating,
-      ratingLabel: ratingLabel(t.rating),
+      rating,
+      ratingLabel: ratingLabel(rating),
       served: t.served,
-      growEvery: Math.round(growthInterval(t)),
+      growEvery: this.shownDays(growthInterval(this.world, t)),
       boost: supplyBoost(t),
       supplies: (Object.entries(GROWTH_CARGO) as [CargoId, number][]).map(([c, k]) => ({ id: c, name: CARGO[c].name, color: CARGO[c].css, level: supplyLevel(t, c), gain: k * supplyLevel(t, c) })),
       funded: t.funded,
       built: t.built,
-      stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.townId === t.id).map((s) => ({ id: s.id, name: s.name })),
+      stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.townId === t.id && s.owner === this.session.me).map((s) => ({ id: s.id, name: s.name })),
     };
   }
 
@@ -3314,7 +3152,7 @@ export class Scene3D {
           key: `t${t.id}`,
           name: t.name,
           cars: carViews(t),
-          maxKmh: Math.round(t.maxSpeed * KMH_PER_TILE),
+          maxKmh: this.kmh(t, t.maxSpeed),
           stopped: t.stopped,
         })),
     };
@@ -3335,31 +3173,40 @@ export class Scene3D {
     if (this.openDepotId === null) return null;
     const d = this.world.depots[this.openDepotId];
     if (!d || d.removed) return null;
-    const near = { bus: reachableStops(this.world, d.x, d.y, 'bus'), truck: reachableStops(this.world, d.x, d.y, 'truck') };
-    const card = (v: CompanyVehicle) => ({ key: `r${v.id}`, name: v.name, type: v.type, route: this.routeText(v.orders), cost: roadPrice(v.type) });
+    const w = this.world;
+    const near = { bus: reachableStops(w, d.x, d.y, 'bus', d.owner), truck: reachableStops(w, d.x, d.y, 'truck', d.owner) };
+    const card = (v: CompanyVehicle) => ({ key: `r${v.id}`, name: v.name, type: v.type, route: this.routeText(v.orders), cost: roadPrice(w.settings, v.type) });
     return {
       id: d.id,
       name: d.name,
       busStops: near.bus.length,
       truckStops: near.truck.length,
-      parked: this.fleet.filter((v) => v.inDepotId === d.id).map((v) => ({ ...card(v), cars: [roadView(v)], orders: v.orders.length, stopped: v.stopped, value: roadResale(v.type) })),
+      parked: this.fleet.filter((v) => v.inDepotId === d.id).map((v) => ({ ...card(v), cars: [roadView(v)], orders: v.orders.length, stopped: v.stopped, value: roadResale(w.settings, v.type) })),
       // os que estão aqui dentro têm o próprio botão de duplicar
-      models: onePerRoute(this.fleet.filter((v) => v.inDepotId !== d.id && v.orders.length > 0 && this.canFollow(v.orders, near[v.stopKind]))).map(card),
+      models: onePerRoute(this.myFleet.filter((v) => v.inDepotId !== d.id && v.orders.length > 0 && this.canFollow(v.orders, near[v.stopKind]))).map(card),
     };
   }
 
   private emitUI() {
-    const vehicles = this.world ? this.buildVehicles() : [];
+    const { me, status } = this.session;
+    const trains = this.myTrains;
+    const fleet = this.myFleet;
+    const vehicles = [...trains, ...fleet].map((v) => this.vehicleRow(v));
+    const own = this.game.company(me)!;
     this.onUI({
       seed: this.seed,
-      day: Math.floor(this.dayAcc),
-      money: this.world?.money ?? 0,
+      day: Math.floor(this.game.date),
+      money: own.money,
+      company: { id: own.id, name: own.name, color: own.color, taken: status ? this.world.companies.filter((c) => c !== own).map((c) => c.color) : [] },
+      world: status,
+      rules: this.world.settings,
+      boss: !status || status.admin,
       speed: this.speed,
       light: this.daylight.mode,
       hour: this.daylight.hour,
       fps: this.currentFps,
-      trainCount: this.trains.length,
-      roadCount: this.fleet.length,
+      trainCount: trains.length,
+      roadCount: fleet.length,
       tool: this.tool,
       signalKind: this.signalKind,
       signalGap: this.signalEvery,
@@ -3378,11 +3225,11 @@ export class Scene3D {
       directory: this.buildDirectory(),
       vehicles,
       vehicle: this.buildVehicleData(vehicles),
-      station: this.world ? this.buildStationData() : null,
-      industry: this.world ? this.buildIndustryData() : null,
-      town: this.world ? this.buildTownData() : null,
-      railDepot: this.world ? this.buildRailDepotData() : null,
-      depot: this.world ? this.buildDepotData() : null,
+      station: this.buildStationData(),
+      industry: this.buildIndustryData(),
+      town: this.buildTownData(),
+      railDepot: this.buildRailDepotData(),
+      depot: this.buildDepotData(),
       hover: this.hoverData,
       cursorTag: this.cursorTag,
       toasts: this.toasts,
@@ -3392,32 +3239,62 @@ export class Scene3D {
       workshop: this.buildWorkshopData(),
       steps: {
         openedVehicle: this.openedVehicle,
-        busStops: this.world?.stations.filter((s) => s.kind === 'bus' && !s.removed && s.tiles.length).length ?? 0,
-        garages: this.world?.depots.filter((d) => !d.removed).length ?? 0,
-        buses: this.fleet.length,
-        running: this.fleet.some((v) => v.inDepotId < 0 && v.orders.length > 1),
-        earned: this.fleet.some((v) => v.profit > 0),
+        busStops: this.world.stations.filter((s) => s.kind === 'bus' && !s.removed && s.tiles.length && s.owner === me).length,
+        garages: this.world.depots.filter((d) => !d.removed && d.owner === me).length,
+        buses: fleet.length,
+        running: fleet.some((v) => v.inDepotId < 0 && v.orders.length > 1),
+        earned: fleet.some((v) => v.profit > 0),
       },
     });
   }
 
   // ------------------------------------------------------------ loop
 
-  private trafficIndex(): RoadTraffic {
+  /** Anda sem esperar o relógio (testes). */
+  private stepSim(dt?: number) {
+    this.game.step(dt);
+  }
+
+  /** Anota onde tudo está neste passo do mundo; o desenho vai de um passo ao outro. */
+  private look = () => {
+    if (this.motion.last === this.game.tick && !this.moved) return;
+    this.moved = false;
+    this.motion.record(this.game.tick, (into) => this.readBodies(into));
+  };
+
+  private readBodies(into: Map<string, Body>) {
     const w = this.world;
-    const map = new Map<number, RoadVehicle[]>();
-    // os guardados entram: podem sair no meio do passo, e quem vem atrás precisa enxergá-los
-    for (const v of [...this.cars, ...this.fleet]) {
-      const k = trafficKey(w, v.x, v.y, v.onBridge >= 0);
-      const list = map.get(k);
-      if (list) list.push(v);
-      else map.set(k, [v]);
+    for (const t of this.trains) {
+      const poses = t.poses(w);
+      for (let k = 0; k < poses.length; k++) {
+        const p = poses[k];
+        const n = this.carId(t.consist[k]);
+        // destroços: vagões tombados para os dois lados
+        const roll = t.state === 'crashed' ? (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22) : 0;
+        into.set(`t${t.id}_${n}`, { kind: p.kind, x: p.x, y: bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, z: p.y, yaw: p.yaw, hidden: p.hidden, scale: p.scale, roll, owner: 0 });
+      }
     }
-    return { at: (k) => map.get(k) };
+    const road = (id: string, c: RoadVehicle, owner: number) => {
+      const p = c.pose();
+      into.set(id, { kind: c.look, x: p.x, y: bridgeVisualY(w, p.x, p.y, c.zAt(w, p.x, p.y), c.onBridge >= 0) + ROAD_LIFT, z: p.y, yaw: p.yaw, hidden: !!c.hidden, scale: 1, roll: 0, owner });
+    };
+    for (const c of this.cars) road(`c${c.id}`, c, 0);
+    for (const v of this.fleet) road(`r${v.id}`, v, v.owner);
+    // pontos que a câmera e a plaquinha acompanham: sem modelo
+    const point = (id: string, at: Spot) => into.set(id, { kind: '', x: at.x, y: at.y, z: at.z, yaw: at.yaw, hidden: true, scale: 1, roll: 0, owner: 0 });
+    for (const key of new Set([this.followKey, this.selectedKey, this.rideKey])) {
+      const p = key && this.placeOf(key);
+      if (p) point(`@${key}`, { x: p.x, y: p.yWorld, z: p.y, yaw: 0 });
+    }
+    this.rideNow = this.rideKey ? this.ridePose(this.rideKey) : null;
+    if (this.rideNow) {
+      point('@front', this.rideNow.front);
+      point('@mid', this.rideNow.mid);
+    }
   }
 
   /** Põe o modelo no lugar. `heading` = rumo exato no mapa (radianos): vem da mesma curva em que a via é desenhada. */
-  private syncVehicle(id: string, kind: string, x: number, y: number, yWorld: number, heading: number, hidden: boolean, dt: number, { roll = 0, scale = 1, owner = 0 } = {}) {
+  private syncVehicle(id: string, { kind, x, z: y, y: yWorld, yaw: heading, roll, scale, owner }: Body, hidden: boolean, dt: number) {
     let v = this.vehPoses.get(id);
     if (!v) this.vehPoses.set(id, (v = { x, y, z: yWorld, pitch: 0, run: 0, hidden }));
     const dx = x - v.x;
@@ -3445,79 +3322,6 @@ export class Scene3D {
     return n;
   }
 
-  private tickTowns() {
-    const w = this.world;
-    const day = Math.floor(this.dayAcc);
-    if (day === this.townDay) return;
-    this.townDay = day;
-    const month = Math.floor(day / 30);
-    const newMonth = month !== this.townMonth;
-    this.townMonth = month;
-    let grew = false;
-    for (const t0 of w.towns) {
-      const t = initTown(t0);
-      if (newMonth) {
-        let served = 0;
-        let present = 0;
-        for (const st of w.stations) {
-          if (st.removed || !st.tiles.length || st.townId !== t.id) continue;
-          present++;
-          if (Object.values(st.cargo ?? {}).some((g) => g.enabled && this.eco.day - g.lastVisit < 20)) served++;
-        }
-        t.served = served;
-        t.gotLast = t.got;
-        t.got = {};
-        if (!present) adjustRating(t, Math.sign(500 - t.rating) * Math.min(8, Math.abs(500 - t.rating)));
-        else adjustRating(t, served ? Math.min(40, 12 * served) : -15);
-      }
-      if (t.funded > 0) t.funded--;
-      // passou a ser melhor atendida: não espera o prazo antigo
-      t.growIn = Math.min(t.growIn - 1, growthInterval(t) * 1.3);
-      if (t.growIn > 0) continue;
-      t.growIn = growthInterval(t) * this.rng.float(0.7, 1.3);
-      if (growTown(w, t, this.rng) > 0) {
-        t.built++;
-        recountPopulation(w, t);
-        updateRadius(w, t);
-        this.flushDirtyChunks(false, true);
-        grew = true;
-      }
-    }
-    if (grew) {
-      this.buildLabels();
-      this.eco.invalidate();
-    }
-  }
-
-  /** Um passo da simulação: trens, trânsito, acidentes, economia e cidades. */
-  private stepSim(dt: number) {
-    const w = this.world;
-    for (const t of this.trains) {
-      const ev = updateTrain(w, t, dt, this.rng, this.trains, this.eco);
-      if (!ev || ev.income <= 0) continue;
-      w.money += ev.income;
-      const tiles = w.stations[ev.stationId]?.tiles ?? [];
-      const mid = tiles[Math.floor(tiles.length / 2)];
-      if (mid) this.popupMoney(mid.x, mid.y, `+${fmtMoney(ev.income)}`, '#7ce897');
-    }
-    this.trainCrashes();
-    w.closedCrossings = closedCrossings(w, this.trains);
-    const traffic = this.trafficIndex();
-    for (const c of this.cars) c.update(w, dt, this.rng, traffic);
-    for (const v of this.fleet) {
-      const ev = v.update(w, dt, this.rng, traffic, this.eco);
-      if (!ev || ev.income <= 0) continue;
-      w.money += ev.income;
-      const tile = w.stations[ev.stationId]?.tiles[0];
-      if (tile) this.popupMoney(tile.x, tile.y, `+${fmtMoney(ev.income)}`, '#7ce897');
-    }
-    this.crossingCrashes();
-    this.drainNotices();
-    this.dayAcc += dt * 0.5;
-    this.eco.tick(this.dayAcc);
-    this.tickTowns();
-  }
-
   private explosion(x: number, yWorld: number, z: number) {
     this.audio.play('crash', this.nearness(x, z));
     for (let k = 0; k < 16; k++) {
@@ -3525,85 +3329,6 @@ export class Scene3D {
       const ox = (Math.random() - 0.5) * 0.5;
       const oz = (Math.random() - 0.5) * 0.5;
       this.smoke.emit(x + ox, yWorld + 0.12 + Math.random() * 0.2, z + oz, fire ? 0.5 : 0.8, fire ? 0xff8a2a : 0x2c2a29, fire ? 1.1 : 3.6, fire ? 0.9 : 0.5, fire);
-    }
-  }
-
-  private trainCrashes() {
-    const w = this.world;
-    const people = (n: number) => `${n} ${n === 1 ? 'pessoa morreu' : 'pessoas morreram'}`;
-    for (const c of resolveCollisions(w, this.trains)) {
-      this.explosion(c.x, bridgeVisualY(w, c.x, c.y, c.z, c.layer === LAYER_BRIDGE), c.y);
-      this.toast('error', 'Acidente ferroviário!', `${c.a.name} e ${c.b.name} colidiram; ${people(c.dead)}. Sinais (2) mantêm os trens separados.`, 9000, { x: c.x, y: c.y });
-    }
-    const gone = this.trains.filter((t) => t.state === 'crashed' && t.timer <= 0);
-    if (!gone.length) return;
-    this.trains = this.trains.filter((t) => !gone.includes(t));
-    for (const t of gone) {
-      releaseAll(this.world, t);
-      this.forget(`t${t.id}`);
-    }
-  }
-
-  private crossingCrashes() {
-    const w = this.world;
-    for (const h of crossingHits(w, this.trains, [...this.cars, ...this.fleet])) {
-      this.explosion(h.x, h.z * ELEV, h.y);
-      const v = h.vehicle;
-      if (!(v instanceof CompanyVehicle)) {
-        this.cars = this.cars.filter((c) => c !== v);
-        continue;
-      }
-      this.fleet = this.fleet.filter((c) => c !== v);
-      this.forget(`r${v.id}`);
-      this.toast('error', 'Acidente na passagem de nível!', `${v.name} foi atingido pelo ${h.train.name}.`, 9000, { x: h.x, y: h.y });
-    }
-  }
-
-  /** Quebras e revisões avisadas pelos veículos viram notícia, fumaça e cobrança. */
-  private drainNotices() {
-    const w = this.world;
-    for (const v of [...this.trains, ...this.fleet]) {
-      while (v.notices.length) {
-        const n = v.notices.shift()!;
-        const isTrain = v instanceof Train;
-        if (n.kind === 'breakdown') {
-          const p = this.vehiclePos(`${isTrain ? 't' : 'r'}${v.id}`);
-          if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
-          this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, p ?? undefined);
-          continue;
-        }
-        if (n.kind === 'unsignalled') {
-          const at = w.railDepots[isTrain ? v.inDepotId : -1];
-          const text = 'Já há um trem nesta linha. Com sinais (2), vários andam juntos.';
-          // vários de uma vez (cópias): basta um aviso
-          if (!this.toasts.some((t) => t.text === text)) this.toast('info', `${v.name} espera no depósito`, text, 8000, at && { x: at.x, y: at.y });
-          continue;
-        }
-        if (n.kind === 'tooLong' && isTrain) {
-          this.toast('error', `${v.name} é comprido demais para voltar em ${w.stations[v.tooLong]?.name ?? 'uma estação'}`, 'A cauda dele fica além do desvio. Faça o desvio mais longe da plataforma, ou tire vagões.', 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
-          continue;
-        }
-        if (n.kind === 'stuck') {
-          const names = (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean);
-          this.toast('error', 'Trens travados', `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]} estão um na frente do outro. Inverta um deles ou faça um desvio com sinais, para se cruzarem.`, 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
-          continue;
-        }
-        if (n.kind === 'noLoop') {
-          const names = (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean);
-          this.toast('error', 'Trens sem lugar para se cruzar', `${names.join(' e ')} se encontram de frente e voltam. Ligue mais uma plataforma à linha ou faça um desvio com sinais no caminho.`, 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
-          continue;
-        }
-        if (n.kind === 'parked') {
-          const at = (isTrain ? w.railDepots : w.depots)[n.depot ?? -1];
-          const what = isTrain ? 'Abra o trem para trocar peças, duplicar ou vender.' : v.orders.length ? 'Abra a garagem para duplicar ou vender.' : 'Está sem ordens: diga por onde ele passa.';
-          this.toast('info', `${v.name} chegou à ${isTrain ? 'oficina' : 'garagem'}`, what, 6000, at && { x: at.x, y: at.y });
-          continue;
-        }
-        const cost = isTrain ? COST.service : Math.round(COST.service / 3);
-        w.money -= cost;
-        const d = (isTrain ? w.railDepots : w.depots)[n.depot ?? -1];
-        if (d) this.popupMoney(d.x, d.y, `Revisão -${fmtMoney(cost)}`, '#ffd166');
-      }
     }
   }
 
@@ -3731,33 +3456,16 @@ export class Scene3D {
 
   /** Põe cada modelo onde o veículo está e tira de cena os que não existem mais. */
   private syncVehicles(dt: number) {
-    const w = this.world;
-    const seen = new Set<string>();
     this.vehicles.begin(this.camera);
-    for (const t of this.trains) {
-      const poses = t.poses(w);
-      for (let k = 0; k < poses.length; k++) {
-        const p = poses[k];
-        const n = this.carId(t.consist[k]);
-        const id = `t${t.id}_${n}`;
-        seen.add(id);
-        // destroços: vagões tombados para os dois lados
-        const roll = t.state === 'crashed' ? (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22) : 0;
-        this.syncVehicle(id, p.kind, p.x, p.y, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, p.yaw, p.hidden, dt, { roll, scale: p.scale });
-      }
-    }
     const cam = this.camera.position;
-    for (const c of [...this.cars, ...this.fleet]) {
-      const p = c.pose();
-      const own = c instanceof CompanyVehicle;
-      const id = own ? `r${c.id}` : `c${c.id}`;
-      seen.add(id);
-      const z = c.zAt(w, p.x, p.y);
-      const far = !own && Math.hypot(p.x - cam.x, cam.y, p.y - cam.z) > CAR_VIEW_DIST;
-      this.syncVehicle(id, c.look, p.x, p.y, bridgeVisualY(w, p.x, p.y, z, c.onBridge >= 0) + ROAD_LIFT, p.yaw, !!c.hidden || far, dt, { owner: own ? c.owner : 0 });
+    for (const id of this.motion.ids) {
+      const b = this.motion.at(id)!;
+      if (!b.kind) continue;
+      const far = id[0] === 'c' && Math.hypot(b.x - cam.x, cam.y, b.z - cam.z) > CAR_VIEW_DIST;
+      this.syncVehicle(id, b, b.hidden || far, dt);
     }
     this.vehicles.end();
-    for (const id of this.vehPoses.keys()) if (!seen.has(id)) this.vehPoses.delete(id);
+    for (const id of this.vehPoses.keys()) if (!this.motion.has(id)) this.vehPoses.delete(id);
   }
 
   private loop = (now: number) => {
@@ -3782,19 +3490,23 @@ export class Scene3D {
       this.fpsFrames = 0;
     }
 
+    const clock = this.session.advance(dt);
+    this.look();
+    this.motion.seek(clock);
+    // só agora: o mundo pode ter sido trocado por uma cópia nova do servidor
     const w = this.world;
-    if (simDt > 0) {
-      const steps = Math.ceil(simDt / SIM_STEP);
-      for (let k = 0; k < steps; k++) this.stepSim(simDt / steps);
-    }
 
     this.drainRebuildQueue();
+    if (this.labelsDue) {
+      this.labelsDue = false;
+      this.buildLabels();
+    }
 
     this.syncVehicles(dt);
     const lifeDt = dt * Math.min(this.speed, 1.6);
     this.lifeClock += lifeDt;
     // manhã, tarde e noite duram um minuto de relógio cada, em qualquer velocidade; só a pausa segura o dia
-    if (this.daylight.update(dt, this.speed ? Math.min(real, 0.5) : 0)) this.applyLook();
+    if (this.daylight.update(dt, !this.speed ? 0 : this.session.status ? this.daylight.untilShared : Math.min(real, 0.5))) this.applyLook();
     const { night } = this.daylight.look;
     this.life.update(w, this.camera, this.lifeClock, dt, night > 0.5);
     this.birds.update(this.speed ? dt : 0, this.camera, this.controls.target, night, this.terrain.sampleVisualY);
@@ -3951,7 +3663,7 @@ export class Scene3D {
     this.smoke.update(dt, haze);
     this.sky.update(this.camera);
     const plain = riding || this.photo;
-    this.clouds.update(dt, haze, this.relief && !plain ? 0 : this.tool !== 'pan' ? 0.3 : 1);
+    this.clouds.update(dt, haze, this.relief && !plain ? 0 : this.tool !== 'pan' ? 0.3 : 1, this.controls.target, w.size);
     const heights = HEIGHT_TOOLS.includes(this.tool);
     const reach = heights ? THREE.MathUtils.clamp(dist * 0.55, 15, 50) : THREE.MathUtils.clamp(dist * 0.35, 8, 26);
     const at = this.tool === 'pan' ? null : this.hoverTile;
@@ -3971,8 +3683,7 @@ export class Scene3D {
     this.uiTimer -= dt;
     if (this.uiTimer <= 0) {
       this.uiTimer = 0.2;
-      if (this.speed > 0)
-        this.arrivals.update(w, this.dayAcc, [...this.trains.map((v) => ({ key: `t${v.id}`, v })), ...this.fleet.map((v) => ({ key: `r${v.id}`, v }))]);
+      if (this.speed > 0) this.arrivals.update(w, this.dayAcc, [...this.myTrains, ...this.myFleet].map((v) => ({ key: vehicleKey(v), v })));
       // o veículo passa e o estado dele muda com o mouse parado
       if (this.hoverTile && this.tool === 'pan' && !this.orderPick && !this.photo) this.cursorTag = this.inspectTag();
       this.emitUI();

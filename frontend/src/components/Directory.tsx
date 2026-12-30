@@ -5,11 +5,13 @@ import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { StationIcon } from './icons';
 
+/** `companies` só aparece num mundo de vários jogadores */
 const TABS: { id: ListTab; label: string }[] = [
   { id: 'fleet', label: 'Frota' },
   { id: 'stations', label: 'Estações' },
   { id: 'towns', label: 'Cidades' },
   { id: 'industries', label: 'Indústrias' },
+  { id: 'companies', label: 'Jogadores' },
 ];
 
 /** Com poucos itens a busca só ocuparia espaço. */
@@ -182,8 +184,8 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit }: DirectoryPro
 
   return (
     <aside className="dir panel" aria-label="Listas">
-      <nav className="dir-tabs">
-        {TABS.map((t) => (
+      <nav className={`dir-tabs ${ui.world ? 'five' : ''}`}>
+        {TABS.filter((t) => ui.world || t.id !== 'companies').map((t) => (
           <button
             key={t.id}
             className={list === t.id ? 'active' : ''}
@@ -291,6 +293,31 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit }: DirectoryPro
               </span>
               <span className="num">{i.transportedPct === null ? <span className="muted">—</span> : `${i.transportedPct}%`}</span>
             </button>
+          )}
+        />
+      )}
+
+      {list === 'companies' && (
+        <List
+          key="companies"
+          rows={d.companies}
+          columns={[
+            { label: 'Companhia', get: (c) => c.name },
+            { label: 'Trens', num: true, get: (c) => c.trains },
+            { label: 'Rodoviários', num: true, get: (c) => c.road },
+          ]}
+          grid="g-comp"
+          empty="Ninguém entrou neste mundo ainda."
+          row={(c) => (
+            <div key={c.id} className="dir-row g-comp">
+              <span className="dir-name">
+                <i className="comp-color" style={{ background: c.color }} />
+                <b>{c.name}</b>
+                {c.me ? <small>você</small> : c.online && <small className="on">jogando</small>}
+              </span>
+              <span className="num">{fmtInt(c.trains)}</span>
+              <span className="num">{fmtInt(c.road)}</span>
+            </div>
           )}
         />
       )}

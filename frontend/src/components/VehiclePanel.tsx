@@ -31,6 +31,7 @@ import type { CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
 import { fmtDays, fmtEta, fmtInt, fmtMoney } from '../format';
 import type { OrderRowData, VehiclePanelData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
+import { Owned } from './SidePanels';
 import { Section, Window } from './Window';
 
 const LOAD_OPTS: [LoadMode, string][] = [
@@ -237,11 +238,12 @@ export function VehiclePanel(p: VehiclePanelProps) {
       title={row.name}
       sub={`${v.model}, até ${v.maxKmh} km/h`}
       onLocate={() => p.onLocate(row.key)}
-      onRename={(name) => p.onRename(row.key, name)}
+      onRename={v.owner ? undefined : (name) => p.onRename(row.key, name)}
       onClose={p.onClose}
     >
       <ConsistStrip cars={row.cars} loads rows={3} />
-      {v.shop && (
+      {v.owner && <Owned by={v.owner} />}
+      {v.shop && !v.owner && (
         <button className="btn veh-change" onClick={() => p.onCallIn(row.key)} title={v.shop === 'away' ? `${isTrain ? 'O trem vai até o depósito mais próximo' : 'Ele vai até a garagem'} e espera lá dentro` : undefined}>
           {v.shop === 'going' ? <X size={16} /> : isTrain ? <Hammer size={16} /> : <Warehouse size={16} />}
           {`${v.shop === 'going' ? 'Cancelar a ida à' : v.shop === 'here' ? 'Abrir a' : 'Levar à'} ${isTrain ? 'oficina' : 'garagem'}`}
@@ -281,6 +283,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
           <small>{v.serviceIn < 0 ? 'Revisão vencida' : `Revisão em ${v.serviceIn} d`}</small>
         </div>
       </div>
+      {v.running > 0 && <p className="muted veh-running" title="Pessoal, combustível e conservação. Guardado e parado não gasta">Custa {fmtMoney(v.running)} por dia rodando</p>}
 
       {row.mixed.length > 0 && (
         <ul className="veh-mixed">
@@ -291,20 +294,22 @@ export function VehiclePanel(p: VehiclePanelProps) {
       )}
 
       <div className="veh-cmds">
-        <button className={row.stopped ? 'go' : ''} onClick={() => p.onToggleStop(row.key)} disabled={waiting} title={waiting ? 'Escolha antes por onde ele passa' : undefined}>
+        {!v.owner && <button className={row.stopped ? 'go' : ''} onClick={() => p.onToggleStop(row.key)} disabled={waiting} title={waiting ? 'Escolha antes por onde ele passa' : undefined}>
           {row.stopped ? <Play size={16} /> : <Pause size={16} />}
           {row.stopped ? 'Partir' : 'Parar'}
-        </button>
-        {isTrain && (
+        </button>}
+        {isTrain && !v.owner && (
           <button onClick={() => p.onReverse(row.key)} disabled={row.inDepot}>
             <ArrowLeftRight size={16} />
             Inverter
           </button>
         )}
-        <button onClick={() => p.onSendToDepot(row.key)} disabled={row.inDepot}>
-          <Wrench size={16} />
-          Revisar
-        </button>
+        {!v.owner && (
+          <button onClick={() => p.onSendToDepot(row.key)} disabled={row.inDepot}>
+            <Wrench size={16} />
+            Revisar
+          </button>
+        )}
         <button className={p.following ? 'on' : ''} onClick={() => p.onFollow(p.following ? null : row.key)}>
           <Navigation size={16} />
           {p.following ? 'Seguindo' : 'Seguir'}
@@ -315,7 +320,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
         </button>
       </div>
 
-      <Section
+      {!v.owner && <Section
         title="Ordens"
         aside={
           v.shared > 0 && (
@@ -400,7 +405,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
           )}
         </div>
       )}
-      </Section>
+      </Section>}
     </Window>
   );
 }

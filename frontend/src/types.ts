@@ -3,7 +3,9 @@ import type { CarSpecId } from '@engine/sim/catalog';
 import type { RoadCargo } from '@engine/sim/CompanyVehicle';
 import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
 import type { SignalKind } from '@engine/rail/signalPlan';
+import type { WorldSettings } from '@engine/game/settings';
 import type { IndustryKind } from '@engine/world/industry';
+import type { WorldStatus } from './session/Session';
 
 export type Tool =
   | 'pan'
@@ -23,13 +25,19 @@ export type Tool =
 export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 
 /** Abas da lista à direita. */
-export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries';
+export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries' | 'companies';
 
 /** Diálogos no meio da tela; só o mapa e a oficina deixam o jogo andando atrás. */
 export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop';
 
 /** O que pode ser aberto e localizado no mapa. */
 export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
+
+/** Companhia dona de uma coisa que não é do jogador. */
+export interface OwnerTag {
+  name: string;
+  color: string;
+}
 
 export interface PlaceRef {
   id: number;
@@ -120,12 +128,25 @@ export interface IndustryRowData {
   transportedPct: number | null;
 }
 
+/** Uma companhia do mundo (a lista só existe quando ele é de vários jogadores). */
+export interface CompanyRowData {
+  id: number;
+  name: string;
+  color: string;
+  me: boolean;
+  /** tem alguém jogando com ela agora */
+  online: boolean;
+  trains: number;
+  road: number;
+}
+
 /** Listas da aba aberta (as outras vêm vazias) e quantos itens cada aba tem. */
 export interface DirectoryData {
   counts: Record<Exclude<ListTab, 'fleet'>, number>;
   stations: StationRowData[];
   towns: TownRowData[];
   industries: IndustryRowData[];
+  companies: CompanyRowData[];
 }
 
 export interface OrderRowData {
@@ -147,6 +168,10 @@ export interface OrderRowData {
 /** Janela do veículo selecionado: estado, desempenho e ordens. */
 export interface VehiclePanelData {
   row: VehicleRowData;
+  /** de outra companhia: só para olhar */
+  owner: OwnerTag | null;
+  /** custo de cada dia rodando */
+  running: number;
   model: string;
   /** veículos na composição (1 para ônibus/caminhão) */
   cars: number;
@@ -191,6 +216,7 @@ export interface IndustryPanelData {
 export interface StationPanelData {
   id: number;
   name: string;
+  owner: OwnerTag | null;
   kind: 'rail' | 'bus' | 'truck';
   radius: number;
   pop: number;
@@ -287,6 +313,14 @@ export interface GameUIState {
   seed: number;
   day: number;
   money: number;
+  /** `taken` = cores que as outras companhias já usam */
+  company: { id: number; name: string; color: number; taken: readonly number[] };
+  /** o mundo de vários jogadores (null = jogando sozinho) */
+  world: WorldStatus | null;
+  /** multiplicadores e limites deste mundo */
+  rules: WorldSettings;
+  /** pode pausar e mudar a velocidade */
+  boss: boolean;
   speed: number;
   light: LightingMode;
   /** hora do dia (0 a 24), só da luz: não acompanha o calendário */

@@ -67,6 +67,8 @@ export function nextSegs(w: World, s: Seg, depotTarget = -1): Seg[] {
 
   // trilho comum: não entra numa boca/cabeceira "por trás"
   if (structureInward(w, nx, ny) === entry) return [];
+  // cada companhia tem a própria malha: trilhos encostados de donos diferentes não se ligam
+  if (w.railOwner[w.idx(nx, ny)] !== w.railOwner[w.idx(s.x, s.y)]) return [];
   const bits = w.track[w.idx(nx, ny)];
   const out: Seg[] = [];
   for (let p = 0; p < 6; p++) {

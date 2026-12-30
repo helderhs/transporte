@@ -10,9 +10,17 @@ export function mulberry32(seed: number): () => number {
 }
 
 export class Rng {
-  private next: () => number;
+  /** onde o sorteio está: guardar e devolver este número continua a mesma sequência */
+  state: number;
   constructor(seed: number) {
-    this.next = mulberry32(seed);
+    this.state = seed >>> 0;
+  }
+  /** o mesmo passo de `mulberry32` */
+  private next() {
+    const a = (this.state = (this.state + 0x6d2b79f5) >>> 0);
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
   float(min = 0, max = 1) {
     return min + (max - min) * this.next();

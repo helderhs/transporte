@@ -103,6 +103,12 @@ const trainsIn = (w: World) => {
   return m;
 };
 
+/** Os números dos trens, na ordem em que a reserva os percorre (faz parte do mundo gravado). */
+export const trainOrder = (w: World) => [...trainsIn(w).keys()];
+
+/** Mundo carregado: `trains` na ordem de `trainOrder`. */
+export const setTrainOrder = (w: World, trains: readonly PbsTrain[]) => known.set(w, new Map(trains.map((t) => [t.id, t])));
+
 /** As vias de cada viagem combinada, guardadas até ela ou a ferrovia mudar. */
 const passLines = new WeakMap<Seg[], { rev: number; lines: Set<Line> }>();
 

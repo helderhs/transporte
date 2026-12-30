@@ -22,3 +22,6 @@ pnpm-debug.log*
 *.sln
 *.sw?
 
+# Servidor: senhas e dados locais
+.env
+backend/.data/

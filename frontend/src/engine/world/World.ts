@@ -1,3 +1,4 @@
+import { SOLO, type WorldSettings } from '../game/settings';
 import { COMPANY_COLORS, type Company } from './company';
 import type { Industry } from './industry';
 import {
@@ -41,7 +42,7 @@ export class World {
   readonly road: Uint8Array;
   /** 1 = rua de cidade (com calçada) */
   readonly roadTown: Uint8Array;
-  /** 1 = estrada construída pela companhia (pode ser demolida) */
+  /** companhia que construiu a rua: todos andam nela, mas só quem fez a demole (0 = da cidade) */
   readonly roadOwner: Uint8Array;
   /** companhia dona do trilho deste tile (0 = nenhuma) */
   readonly railOwner: Uint8Array;
@@ -96,17 +97,32 @@ export class World {
   readonly signalTiles = new Set<number>();
   /** passagens de nível fechadas neste instante (trem chegando ou passando) — atualizado pelo Game */
   closedCrossings = new Set<number>();
-  money = 750_000;
-  /** quem joga neste mapa */
-  companies: Company[] = [{ id: 1, name: 'Sua companhia', color: COMPANY_COLORS[0].hex }];
-  /** id de quem está construindo */
+  /** quem joga neste mapa: a companhia `id` fica na posição `id - 1` */
+  companies: Company[];
+  /** id de quem está construindo: nesta tela, o jogador; no servidor, quem deu a ordem que está sendo cumprida */
   player = 1;
+
+  /** Caixa de quem está construindo. */
+  get money() {
+    return this.companies[this.player - 1]?.money ?? 0;
+  }
+
+  set money(v: number) {
+    const c = this.companies[this.player - 1];
+    if (c) c.money = v;
+  }
 
   private listeners = new Set<(x: number, y: number) => void>();
 
-  constructor(size: number, seed: number) {
+  constructor(
+    size: number,
+    seed: number,
+    /** as regras deste mundo (multiplicadores e limites) */
+    readonly settings: WorldSettings = { ...SOLO },
+  ) {
     this.size = size;
     this.seed = seed;
+    this.companies = [{ id: 1, name: 'Sua companhia', color: COMPANY_COLORS[0].hex, money: settings.money }];
     const n = size * size;
     this.terrain = new Uint8Array(n);
     this.variant = new Uint8Array(n);
@@ -236,6 +252,11 @@ export class World {
     const ni = this.idx(nx, ny);
     if (!(this.road[ni] & (1 << opposite(e)))) return false;
     return depots || this.obj[ni] !== Obj.Depot;
+  }
+
+  /** O trilho deste tile é de quem está construindo? */
+  ownsRail(i: number) {
+    return this.railOwner[i] === this.player;
   }
 
   signalAt(i: number, piece: number) {

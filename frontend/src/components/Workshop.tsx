@@ -4,6 +4,7 @@ import { CARGO, CARGO_IDS, type CargoGroup, type CargoId } from '@engine/economy
 import { cargoRoute } from '@engine/economy/Economy';
 import { assemblyCost, assemblyIssue, CAR_SPECS, ENGINE_IDS, isEngine, newPiece, presetPieces, REFIT_COST, TRAIN_PRESETS, WAGON_IDS, type CarSpecId, type Piece, type TrainKind } from '@engine/sim/catalog';
 import { HILL, KMH_PER_TILE, trainSpecs } from '@engine/sim/Train';
+import type { WorldSettings } from '@engine/game/settings';
 import { fmtInt, fmtMoney } from '../format';
 import type { CarView, VehicleRowData, WorkshopData } from '../types';
 import { CarDrawing } from './ConsistStrip';
@@ -108,6 +109,7 @@ function slotAt(box: HTMLElement, x: number, y: number): Slot | null {
 
 export interface WorkshopProps {
   shop: WorkshopData;
+  rules: WorldSettings;
   money: number;
   fleet: VehicleRowData[];
   /** `twinOf`: é um trem novo, cópia deste no nome e, se `withOrders`, nas ordens */
@@ -117,10 +119,10 @@ export interface WorkshopProps {
 }
 
 /**
- * Oficina do depósito: o trem em cima, montado peça por peça e sem limite de tamanho; as peças à venda embaixo.
+ * Oficina do depósito: o trem em cima, montado peça por peça até o tamanho que o mundo permite; as peças à venda embaixo.
  * Com um trem que já existe, é também o único lugar onde ele é duplicado ou vendido.
  */
-export function Workshop({ shop, money, fleet, onDone, onSell, onClose }: WorkshopProps) {
+export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }: WorkshopProps) {
   const { train } = shop;
   const today = train?.cars ?? [];
   const id = train ? `${train.key} ${today.map((c) => `${c.spec}.${c.cargo}.${c.flip}`).join()}` : 'novo';
@@ -271,8 +273,8 @@ export function Workshop({ shop, money, fleet, onDone, onSell, onClose }: Worksh
   // ---- contas
 
   const specs = useMemo(() => (cars.length ? trainSpecs(cars) : null), [cars]);
-  const issue = assemblyIssue(cars);
-  const cost = assemblyCost(cars, today);
+  const issue = assemblyIssue(cars, rules.maxCars);
+  const cost = assemblyCost(cars, today, rules.trainCost);
   const short = cost - money;
   const same = !!train && cars.length === today.length && cars.every((c, i) => c.own === i && c.cargo === today[i].cargo && c.flip === today[i].flip);
   const engines = cars.filter((c) => isEngine(c.spec)).length;
@@ -298,7 +300,7 @@ export function Workshop({ shop, money, fleet, onDone, onSell, onClose }: Worksh
     onDone(cars.map(plain), twin?.key, withOrders);
   };
 
-  const twinCost = train ? assemblyCost(copyOf(today), []) : 0;
+  const twinCost = train ? assemblyCost(copyOf(today), [], rules.trainCost) : 0;
   const sale = useArmed(() => {
     draft = null;
     onSell(train!.key);
@@ -342,7 +344,7 @@ export function Workshop({ shop, money, fleet, onDone, onSell, onClose }: Worksh
                     value={twins.length ? first.cargo! : ''}
                     onChange={(e) => patch(() => ({ cargo: e.target.value as CargoId }))}
                     aria-label="Carga"
-                    title={picked.some((c) => c.own !== null) ? `Trocar a carga de um vagão que já é seu custa ${fmtMoney(REFIT_COST)}, e o que ele tem a bordo se perde` : undefined}
+                    title={picked.some((c) => c.own !== null) ? `Trocar a carga de um vagão que já é seu custa ${fmtMoney(REFIT_COST * rules.trainCost)}, e o que ele tem a bordo se perde` : undefined}
                   >
                     {!twins.length && <option value="" disabled>Cargas diferentes</option>}
                     {cargos.map((c) => <option key={c} value={c}>{CARGO[c].name}</option>)}
@@ -422,7 +424,7 @@ export function Workshop({ shop, money, fleet, onDone, onSell, onClose }: Worksh
                     <CarDrawing car={view({ ...p, flip: false })} />
                     <b>{p.title}</b>
                     <span>{p.line}</span>
-                    <em>{fmtMoney(CAR_SPECS[p.spec].cost)}</em>
+                    <em>{fmtMoney(CAR_SPECS[p.spec].cost * rules.trainCost)}</em>
                   </button>
                 ))}
               </div>
