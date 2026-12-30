@@ -32,7 +32,7 @@ const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: Too
       { id: 'rail', label: 'Trilhos', key: '1', icon: <RailIcon />, hint: 'Arraste para traçar trilhos retos ou em diagonal.', price: each(COST.track, 'quadro') },
       { id: 'signal', label: 'Sinais', key: '2', icon: <SignalIcon />, hint: 'Clique num trilho; clique de novo para mudar o sentido.', price: each(COST.signal, 'sinal') },
       { id: 'bridge', label: 'Ponte', key: '3', icon: <BridgeIcon />, hint: 'Arraste de uma margem à outra.', price: `${fmtMoney(COST.bridgeHead)} por cabeceira + ${fmtMoney(COST.bridgeSpan)} por vão` },
-      { id: 'tunnel', label: 'Túnel', key: '4', icon: <TunnelIcon />, hint: 'Clique no pé de uma encosta que sobe para o morro.', price: `${fmtMoney(COST.tunnelPortal)} por boca + ${fmtMoney(COST.tunnelTile)} por quadro` },
+      { id: 'tunnel', label: 'Túnel', key: '4', icon: <TunnelIcon />, hint: 'Clique perto de uma seta: ali cabe a entrada.', price: `${fmtMoney(COST.tunnelPortal)} por boca + ${fmtMoney(COST.tunnelTile)} por quadro` },
       { id: 'station', label: 'Estação', key: '5', icon: <StationIcon />, hint: 'Arraste para aumentar. Os trens entram pelas setas.', price: each(COST.station, 'quadro') },
       { id: 'raildepot', label: 'Depósito', key: '6', icon: <TrainShedIcon />, hint: 'Clique num terreno plano. É nele que se compram trens.', price: fmtMoney(COST.railDepot) },
     ],

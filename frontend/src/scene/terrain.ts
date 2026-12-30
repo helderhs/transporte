@@ -4,8 +4,10 @@ import { INDUSTRY, INDUSTRY_KINDS, type IndustryKind } from '@engine/world/indus
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
+import { paintsRelief, ReliefMaps } from './relief';
 import type { ProceduralTextures } from './textures';
 import { Water } from './water';
+import { patchShader } from './wind';
 
 /** Escala vertical: 1 nível de altura do World -> unidades 3D. */
 export const ELEV = 0.28;
@@ -197,6 +199,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       metalness: 0.02,
     }),
   );
+  patchShader(mat, 'terrain', paintsRelief);
+  const relief = new ReliefMaps(w, smoothH, ELEV);
 
   const chunksGroup = new THREE.Group();
   const chunkMeshes = new Map<string, THREE.Mesh>();
@@ -443,6 +447,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
   const updateArea = (b: TileBounds) => {
     smoothHeights(w, smoothH, { x0: b.x0 - SMOOTH_PASSES, y0: b.y0 - SMOOTH_PASSES, x1: b.x1 + 1 + SMOOTH_PASSES, y1: b.y1 + 1 + SMOOTH_PASSES });
+    relief.update({ x0: b.x0 - SMOOTH_PASSES * 2, y0: b.y0 - SMOOTH_PASSES * 2, x1: b.x1 + SMOOTH_PASSES * 2, y1: b.y1 + SMOOTH_PASSES * 2 });
     const x0 = Math.max(0, b.x0 - 2);
     const y0 = Math.max(0, b.y0 - 2);
     const x1 = Math.min(N - 1, b.x1 + 2);
@@ -491,6 +496,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       foundMat.dispose();
       mat.dispose();
       water.dispose();
+      relief.dispose();
       shoreTex.dispose();
     },
   };

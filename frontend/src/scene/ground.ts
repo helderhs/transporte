@@ -6,6 +6,7 @@ import { EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type { TileBounds } from './dispose';
 import type { TerrainResult } from './terrain';
+import { HUG_GLSL, HUG_UNIFORMS } from './relief';
 import { patchShader, WIND_GLSL, WIND_TIME } from './wind';
 
 /** Canteiro: quadrado de tiles montado de uma vez e guardado. */
@@ -145,14 +146,15 @@ export class GroundCover {
 
   constructor() {
     patchShader(this.mat, 'ground', (shader) => {
-      shader.uniforms.uWindTime = WIND_TIME;
-      shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${WIND_GLSL}`).replace(
+      Object.assign(shader.uniforms, { uWindTime: WIND_TIME }, HUG_UNIFORMS);
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${WIND_GLSL}\n${HUG_GLSL}`).replace(
         '#include <project_vertex>',
         /* glsl */ `
         vec3 root = instanceMatrix[3].xyz;
         // cada pé some numa distância um pouco diferente: não se vê a borda
         float edge = ${REACH.toFixed(1)} * (0.55 + 0.45 * fract(sin(dot(root.xz, vec2(12.99, 78.23))) * 43758.55));
         float grow = 1.0 - smoothstep(edge * 0.72, edge, distance(cameraPosition, root));
+        grow *= 1.0 - hugAt(root.xz);
         vec4 mvPosition = instanceMatrix * vec4(transformed * grow, 1.0);
         vec2 wind = windAt(root.xz);
         mvPosition.xz += vec2(0.93, 0.37) * (wind.x * 0.75 + wind.y * 0.3) * transformed.y * grow * instanceMatrix[1].y * 0.55;

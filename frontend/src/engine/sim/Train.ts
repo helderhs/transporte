@@ -947,20 +947,34 @@ export function findCollisions(w: World, trains: readonly Train[]): [Train, Trai
   return out;
 }
 
-/** Passagens de nível fechadas: trem sobre elas ou chegando (até ~2,5 tiles). */
+/** a que distância (tiles) o trem fecha a cancela, e buzina */
+const CROSSING_REACH = 2.5;
+
+const isCrossing = (w: World, s: Seg) => s.layer === LAYER_GROUND && w.road[w.idx(s.x, s.y)] !== 0 && w.track[w.idx(s.x, s.y)] !== 0;
+
+/** A próxima passagem de nível no caminho do trem, já no alcance da cancela (−1 = nenhuma). */
+export function crossingAhead(w: World, t: Train): number {
+  let d = t.chainLen() - t.head;
+  for (const s of t.ahead) {
+    if (d > CROSSING_REACH) break;
+    if (isCrossing(w, s)) return w.idx(s.x, s.y);
+    d += s.len;
+  }
+  return -1;
+}
+
+/** Passagens de nível fechadas: trem sobre elas ou chegando. */
 export function closedCrossings(w: World, trains: readonly Train[]): Set<number> {
   const out = new Set<number>();
   for (const t of trains) {
     if (t.inDepot) continue;
     const mark = (s: Seg) => {
-      if (s.layer !== LAYER_GROUND) return;
-      const i = w.idx(s.x, s.y);
-      if (w.road[i] && w.track[i]) out.add(i);
+      if (isCrossing(w, s)) out.add(w.idx(s.x, s.y));
     };
     for (const s of t.segs) mark(s);
     let d = t.chainLen() - t.head;
     for (const s of t.ahead) {
-      if (d > 2.5) break;
+      if (d > CROSSING_REACH) break;
       mark(s);
       d += s.len;
     }

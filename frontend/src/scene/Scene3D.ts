@@ -30,7 +30,7 @@ import { stationOrder, type Order } from '@engine/sim/orders';
 import { releaseAll } from '@engine/sim/pbs';
 import { RoadVehicle, trafficKey, type RoadTraffic } from '@engine/sim/RoadVehicle';
 import { busyKeys, SIGNAL_TYPE_NAMES, signalRed } from '@engine/sim/signals';
-import { closedCrossings, KMH_PER_TILE, Train, trainInDepot, updateTrain } from '@engine/sim/Train';
+import { closedCrossings, crossingAhead, KMH_PER_TILE, Train, trainInDepot, updateTrain } from '@engine/sim/Train';
 import {
   applyRoad,
   applyTrack,
@@ -56,6 +56,7 @@ import {
   depotDirFor,
   planBridge,
   planTunnel,
+  tunnelsNear,
   railDepotDirFor,
   railReaches,
   ROAD_ALONG_X,
@@ -87,7 +88,7 @@ import {
   updateRadius,
 } from '@engine/world/towns';
 import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, type Industry } from '@engine/world/industry';
-import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
+import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
@@ -103,6 +104,7 @@ import type {
   OrderRowData,
   PlaceKind,
   RailDepotPanelData,
+  ReliefScaleData,
   StationPanelData,
   ToastItem,
   Tool,
@@ -110,14 +112,14 @@ import type {
   VehiclePanelData,
   VehicleRowData,
 } from '../types';
-import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewTile } from './buildOverlay';
+import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSpot, type PreviewTile } from './buildOverlay';
 import type { PreviewArrow, PreviewModel } from './ghost';
 import { MAP_SIZE_3D } from '@engine/core/constants';
 import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
 import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
 import { setLiveries, setLiveryNight } from './livery';
-import { paintMinimap } from './minimap';
+import { mapWays, paintMinimap, type MapData, type MapSpot, type MapWays } from './minimap';
 import { FarScenery } from './instances';
 import {
   bridgeDeckVisualY,
@@ -146,6 +148,7 @@ import { SmokeSystem } from './smoke';
 import { SpinnerRenderer } from './spinners';
 import { buildTerrain, ELEV, type TerrainResult } from './terrain';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
+import { updateRelief } from './relief';
 import { WIND_TIME } from './wind';
 import { CABIN_MAT, HEADLIGHT_BEAM_MAT } from './vehicles';
 
@@ -174,23 +177,6 @@ interface LabelAnchor {
   size: number;
   pos: THREE.Vector3;
   el?: HTMLDivElement;
-}
-
-/** O que o minimapa precisa para desenhar um quadro (coordenadas em tiles). */
-export interface MinimapView {
-  base: HTMLCanvasElement;
-  size: number;
-  /** alvo da câmera */
-  x: number;
-  y: number;
-  /** giro que deixa a frente da câmera para cima */
-  yaw: number;
-  /** contorno da área visível */
-  frustum: [number, number][];
-  vehicles: { x: number; y: number; train: boolean; selected: boolean; alert: boolean }[];
-  towns: { x: number; y: number; name: string; population: number }[];
-  industries: { x: number; y: number; color: string }[];
-  stations: { x: number; y: number; rail: boolean }[];
 }
 
 interface FloatingPopup {
@@ -224,6 +210,12 @@ const movedPct = (out: { lastMade: number; lastMoved: number }[]) => {
   const made = out.reduce((n, o) => n + o.lastMade, 0);
   return made > 0 ? Math.min(100, Math.round((out.reduce((n, o) => n + o.lastMoved, 0) / made) * 100)) : null;
 };
+
+/** até onde se procura entrada de túnel em volta do mouse, e de quão longe a ferramenta puxa para ela (tiles) */
+const TUNNEL_SPOTS = 10;
+const TUNNEL_SNAP = 2.6;
+/** nestas ferramentas a altura decide tudo: o chão em volta do mouse ganha a cor de cada nível */
+const HEIGHT_TOOLS: readonly Tool[] = ['tunnel', 'bridge', 'terraform'];
 
 export class Scene3D {
   private renderer: THREE.WebGLRenderer;
@@ -300,6 +292,8 @@ export class Scene3D {
   private routeOverlay = new RouteOverlay();
   private routeTimer = 0;
   private minimapCanvas = document.createElement('canvas');
+  /** ruas e trilhos do minimapa; null = mudaram, refazer no próximo quadro dele */
+  private minimapWays: MapWays | null = null;
   /** deslocamento suave da câmera até um ponto do mapa */
   private flyTarget: THREE.Vector3 | null = null;
 
@@ -329,6 +323,8 @@ export class Scene3D {
   private stationTurned = false;
   private roadStopKind: 'bus' | 'truck' = 'bus';
   private terraMode: 'raise' | 'lower' | 'level' = 'raise';
+  /** vista das alturas no mapa inteiro */
+  private relief = false;
   private showLabels = true;
   private autoOrbit = false;
   private followKey: string | null = null;
@@ -360,8 +356,8 @@ export class Scene3D {
   /** a vista normal, para onde a câmera volta: ângulo e distância de antes, em volta do lugar em que o veículo estiver */
   private rideHome = { offset: new THREE.Vector3(), fov: 38, near: 0.5, follow: null as string | null, leaving: false, target: new THREE.Vector3() };
   readonly audio = new GameAudio();
-  /** estado de cada trem no quadro anterior (o apito toca quando ele parte) */
-  private trainStates = new WeakMap<Train, string>();
+  /** para a buzina: trem que carregou e ainda não partiu, e a última passagem de nível para a qual já buzinou */
+  private horns = new WeakMap<Train, { leaving: boolean; crossing: number }>();
   /** o que é desenhado para ajudar a construir e não sai na foto */
   private helpers = new THREE.Group();
 
@@ -731,7 +727,8 @@ export class Scene3D {
     const x1 = Math.min(N - 1, d.x1 + margin);
     const y1 = Math.min(N - 1, d.y1 + margin);
     this.terrain.updateArea({ x0, y0, x1, y1 });
-    paintMinimap(this.world, this.minimapCanvas, { x0, y0, x1, y1 });
+    paintMinimap(this.world, this.minimapCanvas, this.relief, { x0, y0, x1, y1 });
+    this.minimapWays = null;
     const chunksPerSide = Math.ceil(N / CHUNK_SIZE);
     // a cerca da ferrovia depende do que há um pouco mais longe: na beirada, refaz também a via do bloco vizinho
     const reach = 3;
@@ -779,7 +776,8 @@ export class Scene3D {
     for (let cy = 0; cy < chunksPerSide; cy++) {
       for (let cx = 0; cx < chunksPerSide; cx++) this.rebuildChunk(cx, cy);
     }
-    paintMinimap(this.world, this.minimapCanvas);
+    paintMinimap(this.world, this.minimapCanvas, this.relief);
+    this.minimapWays = null;
     this.buildLabels();
     this.applyLook();
     this.ground.reset(this.world);
@@ -1102,6 +1100,15 @@ export class Scene3D {
     return planRaise(w, corners, this.terraMode === 'raise' ? 1 : -1);
   }
 
+  /**
+   * O túnel que sairia dali: o da encosta sob o mouse ou, se ela não serve, o da entrada mais próxima. `spots` = as rampas em
+   * volta onde cabe um.
+   */
+  private tunnelPlan(m: { x: number; y: number; fx: number; fy: number }) {
+    const spots = tunnelsNear(this.world, m.fx, m.fy, TUNNEL_SPOTS);
+    return { spots, plan: spots[0]?.away <= TUNNEL_SNAP ? spots[0] : planTunnel(this.world, m.x, m.y) };
+  }
+
   private updatePreview() {
     const w = this.world;
     const m = this.photo ? null : this.hoverTile;
@@ -1122,6 +1129,7 @@ export class Scene3D {
     const corners: PreviewCorner[] = [];
     const models: PreviewModel[] = [];
     const arrows: PreviewArrow[] = [];
+    let spots: PreviewSpot[] = [];
     let tag: CursorTagData | null = null;
     let area: ReturnType<Economy['catchmentFor']> | null = null;
 
@@ -1201,14 +1209,19 @@ export class Scene3D {
       }
 
       case 'tunnel': {
-        const p = planTunnel(w, m.x, m.y);
+        const { plan: p, spots: near } = this.tunnelPlan(m);
+        const own = (x: number, y: number) => p.ok && ((x === p.x0 && y === p.y0) || (x === p.x1 && y === p.y1));
+        spots = near.filter((s) => !own(s.x0, s.y0)).map((s) => ({ x: s.x0, y: s.y0, dir: s.dir, level: s.h }));
         if (p.ok) {
-          for (const t of structureTiles(p, p.span)) tiles.push({ x: t.x, y: t.y, color: 0x6dffaa, alpha: 0.28 });
-          lines.push({ x0: p.x0 + 0.5, y0: p.y0 + 0.5, x1: p.x1 + 0.5, y1: p.y1 + 0.5, z0: p.h, z1: p.h, ok: true, width: 0.45 });
+          models.push({ kind: 'portal', x: p.x0, y: p.y0, dir: p.dir, ok: true, level: p.h }, { kind: 'portal', x: p.x1, y: p.y1, dir: opposite(p.dir), ok: true, level: p.h });
+          if (p.span) {
+            const [dx, dy] = [EDGE_DX[p.dir] * 0.5, EDGE_DY[p.dir] * 0.5];
+            lines.push({ x0: p.x0 + 0.5 + dx, y0: p.y0 + 0.5 + dy, x1: p.x1 + 0.5 - dx, y1: p.y1 + 0.5 - dy, z0: p.h, z1: p.h, ok: true, width: 0.3, buried: true });
+          }
           tag = costTag(p.cost, undefined, `Túnel · ${p.span + 2} tiles`);
         } else {
           tiles.push({ x: m.x, y: m.y, color: 0xff5a52, alpha: 0.28 });
-          tag = costTag(0, p.reason);
+          tag = costTag(0, near.length ? 'Aqui não cabe túnel. As setas mostram onde cabe' : p.reason);
         }
         break;
       }
@@ -1304,8 +1317,10 @@ export class Scene3D {
           for (const ci of p.changes.keys()) {
             if (corners.length < 48) corners.push({ cx: ci % n1, cy: (ci / n1) | 0, ok: p.ok });
           }
+          const from = w.corner(Math.round(m.fx), Math.round(m.fy));
+          const to = p.changes.get(Math.round(m.fy) * n1 + Math.round(m.fx)) ?? from;
           const lbl = this.terraMode === 'raise' ? 'Subir' : this.terraMode === 'lower' ? 'Baixar' : 'Nivelar';
-          tag = p.ok ? costTag(p.cost, undefined, `${lbl} · ${p.changes.size} canto(s)`) : costTag(0, p.reason);
+          tag = p.ok ? costTag(p.cost, undefined, from === to ? `${lbl} na altura ${from}` : `${lbl} da altura ${from} para ${to}`) : costTag(0, p.reason);
         }
         break;
       }
@@ -1325,8 +1340,9 @@ export class Scene3D {
       }
     }
 
-    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows);
-    this.ghostEdge = this.ghostExtent(models, arrows);
+    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots);
+    // do túnel conta só a entrada: a saída pode estar do outro lado do morro
+    this.ghostEdge = this.ghostExtent(this.tool === 'tunnel' ? models.slice(0, 1) : models, arrows);
     this.placeCursorTag();
     this.toolArea = area?.tiles ?? null;
     this.showArea();
@@ -1374,34 +1390,57 @@ export class Scene3D {
     const m = this.hoverTile;
     if (!m || this.dragging) return null;
     const w = this.world;
-    const v = this.orderable(this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y));
-    if (v) {
-      const eta = this.arrivals.daysLeft(`${v instanceof Train ? 't' : 'r'}${v.id}`, v, this.dayAcc);
+    const vehicle = this.vehicleAt(this.pointerScreen.x, this.pointerScreen.y);
+    if (vehicle) return this.describe({ kind: 'vehicle', id: vehicle });
+    const i = w.idx(m.x, m.y);
+    if (w.station[i] >= 0) return this.describe({ kind: 'station', id: w.station[i] });
+    if (w.obj[i] === Obj.Industry) return this.describe({ kind: 'industry', id: w.industryAt[i] });
+    return this.relief && !w.isWater(m.x, m.y) ? this.heightTag(m.x, m.y) : null;
+  }
+
+  /** Com a vista das alturas ligada, o chão vazio diz em que nível está. */
+  private heightTag(x: number, y: number): CursorTagData {
+    const c = this.world.tileCorners(x, y);
+    const low = Math.min(...c);
+    return Math.max(...c) > low ? { text: `Encosta, altura ${low} a ${low + 1}`, kind: 'info' } : { text: `Altura ${low}`, sub: 'Plano', kind: 'info' };
+  }
+
+  /** O resumo de um lugar ou veículo, para a etiqueta do cursor e a dos mapas. */
+  describe(spot: MapSpot): CursorTagData | null {
+    const w = this.world;
+    if (spot.kind === 'vehicle') {
+      const key = String(spot.id);
+      const v = this.orderable(key);
+      if (!v) return null;
+      const eta = this.arrivals.daysLeft(key, v, this.dayAcc);
       const { status } = v instanceof Train ? this.trainStatus(v) : this.roadStatus(v);
       return { text: v.name, sub: eta === null ? status : `${status}, ${eta ? `chega em ${eta} ${eta === 1 ? 'dia' : 'dias'}` : 'chegando'}`, kind: 'info' };
     }
-    const i = w.idx(m.x, m.y);
-    const st = w.station[i] >= 0 ? w.stations[w.station[i]] : null;
-    if (st && !st.removed) {
+    const id = Number(spot.id);
+    if (spot.kind === 'station') {
+      const st = w.stations[id];
+      if (!st || st.removed) return null;
       const items = CARGO_IDS.flatMap((c) => {
         const n = Math.round(st.cargo?.[c]?.waiting ?? 0);
         return n ? [{ name: `${n.toLocaleString('pt-BR')} ${CARGO[c].name.toLowerCase()}`, color: CARGO[c].css }] : [];
       });
       return { text: st.name, sub: items.length ? undefined : 'Nada esperando', lines: items.length ? [{ label: 'Espera', items }] : undefined, kind: 'info' };
     }
-    const ind = w.obj[i] === Obj.Industry ? w.industries[w.industryAt[i]] : null;
-    if (ind) {
-      const items = (ids: CargoId[]) => ids.map((c) => ({ name: CARGO[c].name, color: CARGO[c].css }));
-      return {
-        text: ind.name,
-        kind: 'info',
-        lines: [
-          { label: 'Produz', items: items(INDUSTRY_PRODUCES[ind.kind]) },
-          { label: 'Recebe', items: items(INDUSTRY_ACCEPTS[ind.kind]) },
-        ].filter((l) => l.items.length),
-      };
+    if (spot.kind === 'town') {
+      const t = w.towns[id];
+      return t ? { text: t.name, sub: `${t.population.toLocaleString('pt-BR')} habitantes`, kind: 'info' } : null;
     }
-    return null;
+    const ind = w.industries[id];
+    if (!ind) return null;
+    const items = (ids: CargoId[]) => ids.map((c) => ({ name: CARGO[c].name, color: CARGO[c].css }));
+    return {
+      text: ind.name,
+      kind: 'info',
+      lines: [
+        { label: 'Produz', items: items(INDUSTRY_PRODUCES[ind.kind]) },
+        { label: 'Recebe', items: items(INDUSTRY_ACCEPTS[ind.kind]) },
+      ].filter((l) => l.items.length),
+    };
   }
 
   private commitTool() {
@@ -1479,7 +1518,7 @@ export class Scene3D {
       }
 
       case 'tunnel': {
-        const p = planTunnel(w, m.x, m.y);
+        const { plan: p } = this.tunnelPlan(m);
         if (!p.ok) err = p.reason;
         else if (pay({ ok: true, cost: p.cost })) {
           buildTunnel(w, p);
@@ -1941,8 +1980,10 @@ export class Scene3D {
     const k = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (this.dialog) {
-      if (k === 'escape') this.setDialog(null);
-      return;
+      // o mapa grande não para o jogo: a pausa continua valendo nele
+      const map = this.dialog === 'map';
+      if (k === 'escape' || (map && k === 'n')) this.setDialog(null);
+      if (!map || (k !== ' ' && k !== 'g')) return;
     }
     if (this.rideKey) {
       if (k === 'escape') this.stopRide();
@@ -1963,6 +2004,8 @@ export class Scene3D {
       return;
     }
     if (k === 'c' && this.selectedKey) this.ride(this.selectedKey);
+    else if (k === 'n') this.setDialog('map');
+    else if (k === 'g') this.toggleRelief();
     else if (k === 'r') this.rotateStationAxis();
     else if (k === ' ') {
       e.preventDefault();
@@ -2090,7 +2133,7 @@ export class Scene3D {
     this.companyColor = hex;
     this.world.companies.find((c) => c.id === this.world.player)!.color = hex;
     setLiveries(this.world.companies);
-    paintMinimap(this.world, this.minimapCanvas);
+    this.minimapWays = null;
   }
 
   setVolume(v: number) {
@@ -2278,6 +2321,23 @@ export class Scene3D {
     this.onResize();
   }
 
+  /** Vista das alturas no mapa inteiro (chão, minimapa e mapa grande). */
+  toggleRelief() {
+    this.relief = !this.relief;
+    paintMinimap(this.world, this.minimapCanvas, this.relief);
+    this.updatePreview();
+    this.emitUI();
+  }
+
+  /** A legenda das alturas e onde o mouse está nela; null = nada pintado por altura agora. */
+  private reliefScale(): ReliefScaleData | null {
+    if (!this.relief && !HEIGHT_TOOLS.includes(this.tool)) return null;
+    const w = this.world;
+    const m = this.photo ? null : this.hoverTile;
+    const c = m && !w.isWater(m.x, m.y) ? w.tileCorners(m.x, m.y) : null;
+    return { top: Math.max(5, w.maxHeight), at: c && [Math.min(...c), Math.max(...c)] };
+  }
+
   toggleLabels() {
     this.showLabels = !this.showLabels;
     this.emitUI();
@@ -2298,10 +2358,11 @@ export class Scene3D {
 
   /** Menu e diálogos pausam o jogo; fechar devolve a velocidade de antes. */
   setDialog(d: DialogId | null) {
-    if (d && !this.dialog) {
+    const stops = (x: DialogId | null) => x !== null && x !== 'map';
+    if (stops(d) && !stops(this.dialog)) {
       this.resumeSpeed = this.speed;
       this.speed = 0;
-    } else if (!d && this.dialog) this.speed = this.resumeSpeed;
+    } else if (!stops(d) && stops(this.dialog)) this.speed = this.resumeSpeed;
     this.dialog = d;
     this.keys.clear();
     this.emitUI();
@@ -2477,10 +2538,46 @@ export class Scene3D {
     return { x: vp.x, y: vp.y, yWorld: bridgeVisualY(w, vp.x, vp.y, v.zAt(w, vp.x, vp.y), v.onBridge >= 0) };
   }
 
-  /** Dados do minimapa neste instante (lido pelo componente a cada quadro dele). */
-  minimapView(): MinimapView {
+  /** Clique num dos mapas: abre o que está ali; no resto, só leva a câmera até o ponto. */
+  mapGo(spot: MapSpot | null, x: number, y: number) {
+    if (this.dialog === 'map') this.setDialog(null);
+    if (spot?.kind === 'station' && this.orderPick && this.selectedKey) {
+      this.editOrders(this.selectedKey, { type: 'add', kind: 'station', target: Number(spot.id) });
+      return;
+    }
+    // com uma ferramenta na mão o clique é para ir até lá, não para abrir janela
+    if (!spot || this.tool !== 'pan' || this.orderPick) {
+      const N = this.world.size - 0.01;
+      this.flyTo(Math.max(0, Math.min(N, x)), Math.max(0, Math.min(N, y)));
+    } else if (spot.kind === 'vehicle') {
+      this.selectVehicle(String(spot.id));
+      this.focusVehicle(String(spot.id));
+    } else this.visit(spot.kind, Number(spot.id));
+  }
+
+  get mapSize() {
+    return this.world.size;
+  }
+
+  /** Etiqueta do que está sob o mouse num dos mapas. */
+  mapTag(spot: MapSpot): CursorTagData | null {
+    const tag = this.describe(spot);
+    return tag && this.orderPick ? { text: `+ ${tag.text}`, sub: 'Adicionar às ordens', kind: 'cost' } : tag;
+  }
+
+  /** O que está com a janela aberta, para os mapas marcarem. */
+  private openSpot(): MapSpot | null {
+    if (this.selectedKey) return { kind: 'vehicle', id: this.selectedKey };
+    if (this.openStationId !== null) return { kind: 'station', id: this.openStationId };
+    if (this.openTownId !== null) return { kind: 'town', id: this.openTownId };
+    return this.openIndustryId !== null ? { kind: 'industry', id: this.openIndustryId } : null;
+  }
+
+  /** Dados dos mapas neste instante (lidos pelos componentes a cada quadro deles). */
+  mapData(): MapData {
     const w = this.world;
     const frustum: [number, number][] = [];
+    let horizon = false;
     const reach = this.camera.position.distanceTo(this.controls.target) * 2.6 + 30;
     const o = this.camera.position;
     for (const [nx, ny] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
@@ -2488,28 +2585,48 @@ export class Scene3D {
       const flat = Math.hypot(d.x, d.z) || 1e-6;
       // acima do horizonte (ou longe demais): corta no alcance
       const hit = d.y < -1e-3 ? (-o.y / d.y) * flat : Infinity;
+      horizon ||= hit > reach;
       const r = Math.min(hit, reach) / flat;
       frustum.push([o.x + d.x * r, o.z + d.z * r]);
     }
-    const vehicles: MinimapView['vehicles'] = [];
+    const vehicles: MapData['vehicles'] = [];
     for (const v of [...this.trains, ...this.fleet]) {
       const train = v instanceof Train;
       const key = `${train ? 't' : 'r'}${v.id}`;
       const p = this.vehiclePos(key)!;
       const alert = v.state === 'broken' || (train && (v.state === 'crashed' || v.lost));
-      vehicles.push({ x: p.x, y: p.y, train, selected: key === this.selectedKey, alert });
+      const ahead = train ? v.sampleAt(w, v.head - 0.1) : null;
+      const yaw = ahead ? Math.atan2(ahead.y - p.y, ahead.x - p.x) : (v as CompanyVehicle).pose().yaw;
+      vehicles.push({ key, x: p.x, y: p.y, dx: Math.cos(yaw), dy: Math.sin(yaw), train, alert });
     }
     return {
       base: this.minimapCanvas,
+      ways: (this.minimapWays ??= mapWays(w)),
       size: w.size,
       x: this.controls.target.x,
       y: this.controls.target.z,
       yaw: this.controls.getAzimuthalAngle(),
       frustum,
+      horizon,
+      open: this.openSpot(),
+      picking: this.orderPick,
       vehicles,
       towns: w.towns,
-      industries: w.industries.map((i) => ({ x: i.x + i.w / 2, y: i.y + i.h / 2, color: industryColor(i) })),
-      stations: w.stations.filter((s) => !s.removed && s.tiles.length).map((s) => ({ x: s.tiles[0].x + 0.5, y: s.tiles[0].y + 0.5, rail: s.kind === 'rail' })),
+      industries: w.industries.map((i) => ({
+        id: i.id,
+        name: i.name,
+        x: i.x + i.w / 2,
+        y: i.y + i.h / 2,
+        color: industryColor(i),
+        makes: INDUSTRY_PRODUCES[i.kind],
+        takes: INDUSTRY_ACCEPTS[i.kind],
+      })),
+      stations: w.stations
+        .filter((s) => !s.removed && s.tiles.length)
+        .map((s) => {
+          const mean = (f: (t: { x: number; y: number }) => number) => s.tiles.reduce((a, t) => a + f(t), 0) / s.tiles.length + 0.5;
+          return { id: s.id, name: s.name, x: mean((t) => t.x), y: mean((t) => t.y), rail: s.kind === 'rail' };
+        }),
     };
   }
 
@@ -2979,6 +3096,8 @@ export class Scene3D {
       roadStopKind: this.roadStopKind,
       terraMode: this.terraMode,
       labels: this.showLabels,
+      relief: this.relief,
+      reliefScale: this.reliefScale(),
       orbit: this.autoOrbit,
       followKey: this.followKey,
       list: this.list,
@@ -3248,8 +3367,13 @@ export class Scene3D {
 
   /** Quão perto da câmera está um ponto do mapa, para o volume dos sons (1 = colado, 0 = longe demais). */
   private nearness(x: number, z: number) {
+    return Math.max(0, 1 - this.earshot(x, z) / 58) ** 2;
+  }
+
+  /** Distância da câmera a um ponto do mapa. */
+  private earshot(x: number, z: number) {
     const c = this.camera.position;
-    return Math.max(0, 1 - Math.hypot(x - c.x, c.y, z - c.z) / 58) ** 2;
+    return Math.hypot(x - c.x, c.y, z - c.z);
   }
 
   /** Conta ao som o que há por perto: o trem mais próximo, a cancela, a hora do dia. */
@@ -3257,18 +3381,30 @@ export class Scene3D {
     const w = this.world;
     const side = (x: number, z: number) => THREE.MathUtils.clamp(this.projTmp.set(x, 0, z).project(this.camera).x, -1, 1);
     let train: Parameters<GameAudio['update']>[0]['train'] = null;
+    let horn: Parameters<GameAudio['whistle']>[0] | null = null;
     for (const t of this.trains) {
-      const was = this.trainStates.get(t);
-      this.trainStates.set(t, t.state);
+      let h = this.horns.get(t);
+      if (!h) this.horns.set(t, (h = { leaving: false, crossing: -1 }));
+      if (t.state === 'load') h.leaving = true;
       if (t.state !== 'run' || t.inDepot) continue;
       const p = t.sampleAt(w, t.head - 0.12);
       // dentro do túnel chega abafado
       const aboard = this.rideKey === `t${t.id}`;
       const near = aboard ? 0.85 : this.nearness(p.x, p.y) * (p.layer === LAYER_TUNNEL ? 0.25 : 1);
       const kind = t.leadEngine?.smoke === 'steam' ? 'steam' : 'diesel';
-      if (was === 'load') this.audio.whistle(kind, near, aboard ? 0 : side(p.x, p.y));
+      // buzina ao partir (só quando anda de fato: antes pode inverter ou esperar o sinal) e ao chegar numa passagem de nível
+      if (t.speed > 0.05) {
+        const crossing = crossingAhead(w, t);
+        const call = h.leaving ? 'depart' : crossing >= 0 && crossing !== h.crossing ? 'crossing' : null;
+        h.leaving = false;
+        h.crossing = crossing;
+        // ela se ouve de mais longe que o resto do trem
+        const loud = aboard ? 0.8 : Math.max(0, 1 - this.earshot(p.x, p.y) / 85) ** 1.5 * (p.layer === LAYER_TUNNEL ? 0.35 : 1);
+        if (call && loud > (horn?.near ?? 0)) horn = { call, kind, near: loud, pan: aboard ? 0 : side(p.x, p.y) };
+      }
       if (near > (train?.near ?? 0)) train = { kind, near, speed: t.speed, pan: aboard ? 0 : side(p.x, p.y) };
     }
+    if (horn) this.audio.whistle(horn);
     let crossing = 0;
     for (const i of w.closedCrossings) crossing = Math.max(crossing, this.nearness((i % w.size) + 0.5, Math.floor(i / w.size) + 0.5));
     const paused = this.speed === 0;
@@ -3500,7 +3636,12 @@ export class Scene3D {
     this.terrain.water.update(this.elapsed, haze);
     this.smoke.update(dt, haze);
     this.sky.update(this.camera);
-    this.clouds.update(dt, haze, this.tool !== 'pan');
+    const plain = riding || this.photo;
+    this.clouds.update(dt, haze, this.relief && !plain ? 0 : this.tool !== 'pan' ? 0.3 : 1);
+    const heights = HEIGHT_TOOLS.includes(this.tool);
+    const reach = heights ? THREE.MathUtils.clamp(dist * 0.55, 15, 50) : THREE.MathUtils.clamp(dist * 0.35, 8, 26);
+    const at = this.tool === 'pan' ? null : this.hoverTile;
+    updateRelief(dt, this.relief && !plain, at && { x: at.fx, y: at.fy, radius: reach, force: heights ? 1 : 0.5 }, (1 - p.night * 0.3) / p.exposure);
     this.routeOverlay.update(this.elapsed, dist);
     const side = Math.ceil(w.size / CHUNK_SIZE);
     for (let cy = 0; cy < side; cy++) for (let cx = 0; cx < side; cx++) this.updateDetail(cx, cy);

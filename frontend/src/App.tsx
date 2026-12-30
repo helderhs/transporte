@@ -6,6 +6,9 @@ import { Directory } from './components/Directory';
 import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
+import { ReliefScale } from './components/ReliefScale';
+import { TagCard } from './components/TagCard';
+import { WorldMap } from './components/WorldMap';
 import { PhotoBar } from './components/PhotoBar';
 import { RideBar } from './components/RideBar';
 import { SidePanels } from './components/SidePanels';
@@ -56,6 +59,8 @@ const INITIAL: GameUIState = {
   roadStopKind: 'bus',
   terraMode: 'raise',
   labels: true,
+  relief: false,
+  reliefScale: null,
   orbit: false,
   followKey: null,
   list: 'fleet',
@@ -238,18 +243,21 @@ export default function App() {
         <FirstSteps ui={ui} onStart={(k) => s()?.startStep(k)} onClose={() => setPrefs({ steps: false })} />
       )}
 
-      <Minimap getScene={s} ui={ui} scale={prefs.scale} onLight={setLight} />
+      <Minimap getScene={s} ui={ui} scale={prefs.scale} zoom={prefs.mapZoom} onZoom={(mapZoom) => setPrefs({ mapZoom })} onLight={setLight} />
 
-      {ui.hover && (
-        <div className="tile-info panel">
-          <b>{ui.hover.title}</b>
-          <span>
-            {ui.hover.sub && `${ui.hover.sub}, `}
-            {ui.hover.altitude} m{ui.hover.slope && ', encosta'}
-            <em>{ui.hover.coords}</em>
-          </span>
-        </div>
-      )}
+      <div className="ground-info">
+        {ui.reliefScale && <ReliefScale scale={ui.reliefScale} />}
+        {ui.hover && (
+          <div className="tile-info panel">
+            <b>{ui.hover.title}</b>
+            <span>
+              {ui.hover.sub && `${ui.hover.sub}, `}
+              {ui.hover.altitude} m{ui.hover.slope && ', encosta'}
+              <em>{ui.hover.coords}</em>
+            </span>
+          </div>
+        )}
+      </div>
 
       <BuildDock
         ui={ui}
@@ -281,20 +289,7 @@ export default function App() {
       {/* custo ou motivo do erro, colado no cursor */}
       {ui.cursorTag && (
         <div ref={cursorRef} className={`cursor-tag tag-${ui.cursorTag.kind}`}>
-          <div>{ui.cursorTag.text}</div>
-          {ui.cursorTag.sub && <div className="cursor-sub">{ui.cursorTag.sub}</div>}
-          {ui.cursorTag.lines?.map((l) => (
-            <div key={l.label} className="cursor-line">
-              <span>{l.label}</span>
-              {l.items.map((c) => (
-                <span key={c.name}>
-                  <i className="cargo-dot" style={{ background: c.color }} />
-                  {c.name}
-                </span>
-              ))}
-              {!l.items.length && <span className="none">nada por perto</span>}
-            </div>
-          ))}
+          <TagCard tag={ui.cursorTag} />
         </div>
       )}
 
@@ -310,6 +305,7 @@ export default function App() {
           onClose={closeDialog}
         />
       )}
+      {ui.dialog === 'map' && <WorldMap getScene={s} scale={prefs.scale} relief={ui.relief} onClose={closeDialog} />}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}

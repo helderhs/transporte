@@ -119,7 +119,7 @@ function edgesLevel(w: World, x: number, y: number, edges: readonly number[]) {
   return true;
 }
 
-const SLOPE_RAIL = 'A inclinação do terreno não permite esta peça (só retas subindo a rampa, ou com fundação quando as bordas estão no alto)';
+const SLOPE_RAIL = 'Nesta encosta não dá: só trilho reto, subindo a rampa de frente';
 const NEED_FLAT = 'Precisa de terreno plano';
 const NEED_FOUNDATION = 'Encosta: a fundação nivela no alto, mas as bordas usadas precisam já estar no nível mais alto';
 
@@ -635,7 +635,7 @@ export function planTunnel(w: World, x: number, y: number): StructurePlan {
   const m = w.slopeMask(x, y);
   let dir = -1;
   for (let e = 0; e < 4; e++) if (m === rampMask(e)) dir = e;
-  if (dir < 0) return bad('Clique na base de uma encosta (tile em rampa subindo para o morro)');
+  if (dir < 0) return bad('O túnel começa numa encosta reta, subindo para o morro');
   const h = w.tileBase(x, y);
   const err = canHostEnd(w, x, y, dir);
   if (err) return bad(err, { dir });
@@ -658,6 +658,20 @@ export function planTunnel(w: World, x: number, y: number): StructurePlan {
     cost += COST.tunnelTile;
   }
   return bad(`Túnel longo demais (máx. ${MAX_TUNNEL} tiles)`, { dir });
+}
+
+/** Túneis possíveis com a entrada a até `reach` tiles daquele ponto, do mais perto para o mais longe. */
+export function tunnelsNear(w: World, fx: number, fy: number, reach: number): (StructurePlan & { away: number })[] {
+  const out: (StructurePlan & { away: number })[] = [];
+  for (let y = Math.floor(fy - reach); y <= fy + reach; y++) {
+    for (let x = Math.floor(fx - reach); x <= fx + reach; x++) {
+      const away = Math.hypot(x + 0.5 - fx, y + 0.5 - fy);
+      if (away > reach || !w.inside(x, y)) continue;
+      const p = planTunnel(w, x, y);
+      if (p.ok) out.push({ ...p, away });
+    }
+  }
+  return out.sort((a, b) => a.away - b.away);
 }
 
 export function buildTunnel(w: World, p: StructurePlan): number {

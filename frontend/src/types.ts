@@ -24,7 +24,7 @@ export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries';
 
 /** Diálogos no meio da tela; enquanto um está aberto o jogo fica pausado. */
-export type DialogId = 'menu' | 'help' | 'newmap';
+export type DialogId = 'menu' | 'help' | 'newmap' | 'map';
 
 /** O que pode ser aberto e localizado no mapa. */
 export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
@@ -235,6 +235,12 @@ export interface DepotPanelData {
   truckStops: string[];
 }
 
+/** Legenda das alturas: até que nível vai e em qual está o mouse (dois, numa encosta). */
+export interface ReliefScaleData {
+  top: number;
+  at: [number, number] | null;
+}
+
 export interface HoverTileData {
   title: string;
   sub?: string;
@@ -272,6 +278,9 @@ export interface GameUIState {
   roadStopKind: 'bus' | 'truck';
   terraMode: 'raise' | 'lower' | 'level';
   labels: boolean;
+  /** vista das alturas no mapa inteiro */
+  relief: boolean;
+  reliefScale: ReliefScaleData | null;
   orbit: boolean;
   followKey: string | null;
   /** aba aberta na lista à direita */

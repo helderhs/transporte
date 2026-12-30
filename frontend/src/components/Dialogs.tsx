@@ -37,6 +37,8 @@ const HELP: [string, [string[], string][]][] = [
       [['Clique'], 'Abrir trem, estação, cidade, indústria ou depósito'],
       [['Espaço'], 'Pausar e continuar'],
       [['Esc'], 'Cancelar, fechar ou abrir o menu'],
+      [['G'], 'Ver as alturas do terreno'],
+      [['N'], 'Mapa grande'],
       [['P'], 'Modo foto'],
       [['M'], 'Ligar e desligar o som'],
       [['?'], 'Esta ajuda'],

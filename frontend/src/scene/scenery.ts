@@ -11,7 +11,8 @@ import { instanceSphere } from './instances';
 import { ELEV } from './terrain';
 import type { Spinner } from './spinners';
 import type { ProceduralTextures } from './textures';
-import { swayInWind } from './wind';
+import { hugsGround } from './relief';
+import { patchShader, swayInWind } from './wind';
 
 export interface SceneryResult {
   group: THREE.Group;
@@ -301,13 +302,17 @@ function makeMaterials(tex: ProceduralTextures) {
       roughness: rough,
       metalness: metal,
     });
+  const low = (m: THREE.MeshStandardMaterial) => {
+    patchShader(m, 'hug', hugsGround);
+    return m;
+  };
   return {
     // folhagem suave com AO por vértice (visual estilo Dorfromantik / Tiny Glade!)
-    foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }),
+    foliage: low(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 })),
     crown: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0.034, lean: 0.09, sheen: 0 }),
-    crop: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0, lean: 0.4, sheen: 0.22 }),
-    trunk: new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 }),
-    rock: new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true }),
+    crop: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0, lean: 0.4, sheen: 0.22, sinks: true }),
+    trunk: low(new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 })),
+    rock: low(new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true })),
     houseA: facade(tex.facadeHouse),
     houseB: facade(tex.facadeHouseB),
     aptA: facade(tex.facadeApt, 0.8),

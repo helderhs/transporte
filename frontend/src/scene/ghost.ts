@@ -3,11 +3,12 @@ import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { markShared } from './dispose';
 import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
-import { buildDepot3D, buildRoadStop3D, stationModel } from './network';
+import { buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, stationModel } from './network';
 import { GAUGE } from './rails';
+import { ELEV } from './terrain';
 
 /** Construções que aparecem como maquete antes de existir. */
-export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck';
+export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal';
 
 export interface PreviewModel {
   kind: GhostKind;
@@ -16,6 +17,8 @@ export interface PreviewModel {
   /** Para onde aponta (borda 0–3): o rumo dos trilhos da estação ou o lado do portão. */
   dir: number;
   ok: boolean;
+  /** nível do chão da construção, quando não é o canto mais alto do tile (portal de túnel) */
+  level?: number;
 }
 
 /** Seta logo depois da borda `dir` do tile: por ali entra o trem (ou saem os veículos). */
@@ -30,6 +33,17 @@ export interface PreviewArrow {
 
 // sem luz de propósito: a prévia precisa ser legível também à noite
 const GHOST_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88 }));
+// o portal fica dentro da encosta, que só é escavada na obra: puxado para a câmera, aparece inteiro e continua com frente e fundo
+const PORTAL_MAT = markShared(GHOST_MAT.clone());
+PORTAL_MAT.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader.replace(
+    '#include <project_vertex>',
+    /* glsl */ `#include <project_vertex>
+    vec4 front = projectionMatrix * vec4(mvPosition.xyz * (1.0 - min(0.5, 0.9 / length(mvPosition.xyz))), 1.0);
+    gl_Position.z = front.z / front.w * gl_Position.w;`,
+  );
+};
+PORTAL_MAT.customProgramCacheKey = () => 'portal';
 const ARROW_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
 
 const FREE = new THREE.Color(0.8, 0.95, 1.12);
@@ -93,6 +107,11 @@ const MODELS: Record<GhostKind, () => THREE.Object3D> = {
   garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0)),
   bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [])),
   truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [])),
+  portal: () => {
+    const g = new THREE.Group().add(trackModel());
+    buildTunnelPortal3D(g, -0.5, -0.5, 1, 0, new THREE.MeshStandardMaterial({ color: 0xcdc5b6 }), 1);
+    return g;
+  },
 };
 
 function at0(draw: (g: THREE.Group) => void) {
@@ -127,18 +146,42 @@ function arrowGeometry() {
   return geo;
 }
 
+/** Seta deitada na rampa, apontando para o morro: ali cabe a boca de um túnel. */
+function spotGeometry() {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const shape = (grow: number, lift: number, c: number) => {
+    const pts = [[0.3 + grow * 1.5, 0], [-0.06 - grow * 0.4, 0.27 + grow * 1.6], [-0.06 - grow * 0.4, 0.11 + grow], [-0.3 - grow, 0.11 + grow], [-0.3 - grow, -0.11 - grow], [-0.06 - grow * 0.4, -0.11 - grow], [-0.06 - grow * 0.4, -0.27 - grow * 1.6]];
+    for (const t of [[0, 6, 1], [2, 5, 4], [2, 4, 3]]) {
+      for (const k of t) {
+        const [x, z] = pts[k];
+        pos.push(x, (x + 0.5) * ELEV + lift, z);
+        col.push(c, c, c);
+      }
+    }
+  };
+  shape(0.035, 0, 0.05);
+  shape(0, 0.002, 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+
 /** As maquetes e as setas da prévia de construção, num desenho por tipo. */
 export class GhostModels {
   readonly group = new THREE.Group();
   private models = new Map<GhostKind, LiveBatch>();
   private arrows: LiveBatch;
+  private spots: LiveBatch;
   private geos: THREE.BufferGeometry[] = [];
   private m = new THREE.Matrix4();
 
   constructor() {
     // as setas vêm por último: o portão virado para trás continua indicado por cima do telhado
     this.arrows = this.batch(arrowGeometry(), ARROW_MAT, 11);
-    for (const kind of Object.keys(MODELS) as GhostKind[]) this.models.set(kind, this.batch(ghostGeometry(MODELS[kind]()), GHOST_MAT, 10));
+    this.spots = this.batch(spotGeometry(), ARROW_MAT, 9);
+    for (const kind of Object.keys(MODELS) as GhostKind[]) this.models.set(kind, this.batch(ghostGeometry(MODELS[kind]()), kind === 'portal' ? PORTAL_MAT : GHOST_MAT, 10));
     this.commit();
   }
 
@@ -158,6 +201,11 @@ export class GhostModels {
     this.models.get(p.kind)!.add(this.place(p.x, p.y, z + 0.012, p.dir), p.ok ? FREE : BLOCKED);
   }
 
+  /** Rampa onde cabe túnel: `level` é o nível do pé dela. */
+  addSpot(x: number, y: number, dir: number, level: number) {
+    this.spots.add(this.place(x, y, level * ELEV + 0.07, dir), LINKED);
+  }
+
   addArrow(a: PreviewArrow, z: number) {
     this.arrows.add(this.place(a.x, a.y, z + 0.1, a.dir), !a.ok ? BLOCKED : a.linked ? LINKED : WHITE);
   }
@@ -165,11 +213,12 @@ export class GhostModels {
   /** Mostra o que entrou desde a última vez (nada = apaga). */
   commit() {
     this.arrows.commit();
+    this.spots.commit();
     for (const b of this.models.values()) b.commit();
   }
 
   dispose() {
-    for (const b of [this.arrows, ...this.models.values()]) b.dispose();
+    for (const b of [this.arrows, this.spots, ...this.models.values()]) b.dispose();
     for (const g of this.geos) g.dispose();
   }
 }

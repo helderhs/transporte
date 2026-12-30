@@ -20,6 +20,8 @@ export interface PreviewLine {
   z1?: number;
   ok: boolean;
   width?: number;
+  /** aparece através do morro, tracejada (o caminho de um túnel) */
+  buried?: boolean;
 }
 
 export interface PreviewPiece {
@@ -27,6 +29,14 @@ export interface PreviewPiece {
   y: number;
   piece: number;
   ok: boolean;
+}
+
+/** Rampa com seta: ali cabe a boca de um túnel. */
+export interface PreviewSpot {
+  x: number;
+  y: number;
+  dir: number;
+  level: number;
 }
 
 export interface PreviewCorner {
@@ -59,8 +69,8 @@ export class BuildOverlay {
     this.group.add(this.tilesGroup, this.linesGroup, this.cornersGroup, this.ghosts.group);
   }
 
-  private getMat(color: number, opacity: number): THREE.MeshBasicMaterial {
-    const key = `${color}_${opacity.toFixed(2)}`;
+  private getMat(color: number, opacity: number, buried = false): THREE.MeshBasicMaterial {
+    const key = `${color}_${opacity.toFixed(2)}_${buried}`;
     let m = this.matCache.get(key);
     if (!m) {
       m = new THREE.MeshBasicMaterial({
@@ -68,6 +78,7 @@ export class BuildOverlay {
         transparent: true,
         opacity,
         depthWrite: false,
+        depthTest: !buried,
         side: THREE.DoubleSide,
       });
       this.matCache.set(key, m);
@@ -90,12 +101,14 @@ export class BuildOverlay {
     corners: PreviewCorner[] = [],
     models: PreviewModel[] = [],
     arrows: PreviewArrow[] = [],
+    spots: PreviewSpot[] = [],
   ) {
     this.clear();
 
     // as construções ficam no canto mais alto do tile, onde a fundação vai chegar
     const top = (x: number, y: number) => Math.max(...w.tileCorners(x, y)) * ELEV;
-    for (const p of models) this.ghosts.add(p, top(p.x, p.y));
+    for (const p of models) this.ghosts.add(p, p.level === undefined ? top(p.x, p.y) : p.level * ELEV);
+    for (const s of spots) this.ghosts.addSpot(s.x, s.y, s.dir, s.level);
     for (const a of arrows) this.ghosts.addArrow(a, top(a.x, a.y));
     this.ghosts.commit();
 
@@ -127,12 +140,12 @@ export class BuildOverlay {
       this.tilesGroup.add(m);
     }
 
-    const addSeg = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, ok: boolean, width = 0.28) => {
+    const addSeg = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, ok: boolean, width = 0.28, buried = false) => {
       const dx = bx - ax;
       const dy = by - ay;
       const dz = bz - az;
       const len = Math.hypot(dx, dy, dz) || 0.01;
-      const m = new THREE.Mesh(LINE_GEO, this.getMat(ok ? 0x6dffaa : 0xff5a52, 0.78));
+      const m = new THREE.Mesh(LINE_GEO, this.getMat(ok ? 0x6dffaa : 0xff5a52, buried ? 0.62 : 0.78, buried));
       const xAxis = new THREE.Vector3(dx / len, dy / len, dz / len);
       const zAxis = new THREE.Vector3().crossVectors(xAxis, new THREE.Vector3(0, 1, 0)).normalize();
       const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
@@ -156,7 +169,13 @@ export class BuildOverlay {
     for (const l of lines) {
       const ay = l.z0 !== undefined ? l.z0 * ELEV : w.surfaceZ(l.x0, l.y0) * ELEV;
       const by = l.z1 !== undefined ? l.z1 * ELEV : w.surfaceZ(l.x1, l.y1) * ELEV;
-      addSeg(l.x0, ay, l.y0, l.x1, by, l.y1, l.ok, l.width ?? 0.44);
+      if (!l.buried) {
+        addSeg(l.x0, ay, l.y0, l.x1, by, l.y1, l.ok, l.width ?? 0.44);
+        continue;
+      }
+      const n = Math.max(1, Math.round(Math.hypot(l.x1 - l.x0, l.y1 - l.y0)));
+      const at = (t: number): [number, number, number] => [l.x0 + (l.x1 - l.x0) * t, ay + (by - ay) * t, l.y0 + (l.y1 - l.y0) * t];
+      for (let k = 0; k < n; k++) addSeg(...at((k + 0.18) / n), ...at((k + 0.82) / n), l.ok, l.width, true);
     }
 
     for (const c of corners) {

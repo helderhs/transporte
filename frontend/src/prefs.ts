@@ -14,6 +14,8 @@ export interface Prefs {
   company: number;
   /** roteiro dos primeiros passos à vista */
   steps: boolean;
+  /** aproximação do minimapa (1 = o mapa inteiro) */
+  mapZoom: number;
 }
 
 export const SCALES: [number, string][] = [
@@ -37,8 +39,11 @@ export const VOLUMES: [number, string][] = [
 ];
 export const DEFAULT_VOLUME = 0.65;
 
+/** quanto o minimapa aproxima, no máximo */
+export const MINI_ZOOM = 14;
+
 const KEY = 'ferrovias.interface';
-const DEFAULTS: Prefs = { scale: 1, fps: import.meta.env.DEV, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true };
+const DEFAULTS: Prefs = { scale: 1, fps: import.meta.env.DEV, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1 };
 
 function load(): Prefs {
   try {
@@ -50,6 +55,7 @@ function load(): Prefs {
       volume: VOLUMES.some(([k]) => k === p.volume) ? p.volume : DEFAULT_VOLUME,
       company: COMPANY_COLORS.some((c) => c.hex === p.company) ? p.company : COMPANY_COLORS[0].hex,
       steps: !!p.steps,
+      mapZoom: Math.max(1, Math.min(MINI_ZOOM, Number(p.mapZoom) || 1)),
     };
   } catch {
     return DEFAULTS;

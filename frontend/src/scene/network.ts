@@ -909,7 +909,7 @@ export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: num
   parent.add(g);
 }
 
-function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, stoneMat: THREE.Material, owner: number) {
+export function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, stoneMat: THREE.Material, owner: number) {
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);
   g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);

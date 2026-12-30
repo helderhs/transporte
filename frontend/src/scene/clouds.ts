@@ -298,10 +298,12 @@ export class CloudLayer {
   }
 
   /** `thin`: afina as nuvens (ferramenta na mão) para não esconder a obra. */
-  update(dt: number, fogDensity: number, thin: boolean) {
+  /** `show`: 1 = céu normal, 0,3 = afinadas (ferramenta na mão), 0 = fora do caminho */
+  update(dt: number, fogDensity: number, show: number) {
     this.drift.addScaledVector(WIND, dt);
     this.drift.set(this.drift.x % PERIOD, this.drift.y % PERIOD);
-    this.veil += ((thin ? 0.3 : 1) - this.veil) * Math.min(1, dt * 4);
+    this.veil += (show - this.veil) * Math.min(1, dt * 4);
+    this.mesh.visible = this.veil > 0.01;
     this.mat.uniforms.uOpacity.value = this.look.opacity * this.veil;
     this.mat.uniforms.uFogDensity.value = fogDensity;
     shared.uCloudShift.value.set(MARGIN, MARGIN).sub(this.shadowOffset).sub(this.drift);

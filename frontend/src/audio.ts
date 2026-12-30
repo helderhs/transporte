@@ -17,7 +17,19 @@ export interface Scenery {
 }
 
 /** Quanto cada coisa soa em relação ao resto. */
-const MIX = { wind: 0.1, birds: 0.042, crickets: 0.022, chuff: 0.34, clack: 0.15, diesel: 0.06, bell: 0.05, whistle: 0.075 };
+const MIX = { wind: 0.1, birds: 0.042, crickets: 0.022, chuff: 0.34, clack: 0.15, diesel: 0.06, bell: 0.05, whistle: 0.15 };
+
+/** Toques da buzina: começo e duração de cada um, em segundos. */
+const CALLS = {
+  /** partida: curto e longo */
+  depart: [[0, 0.16], [0.34, 0.5]],
+  /** passagem de nível: longo, curto e longo */
+  crossing: [[0, 0.5], [0.72, 0.16], [1.06, 0.75]],
+} as const;
+export type HornCall = keyof typeof CALLS;
+
+/** silêncio mínimo antes de cada toque (s), para um pátio cheio não virar barulheira */
+const CALL_GAP: Record<HornCall, number> = { depart: 3, crossing: 6 };
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -179,8 +191,8 @@ export class Synth {
     this.tone(at, 2960, 2960, 0.14, gain * 0.35, 'sine', 0, 0.002);
   }
 
-  /** Partida: apito a vapor (acorde com sopro) ou buzina de diesel. */
-  whistle(at: number, kind: 'steam' | 'diesel', gain: number, pan: number) {
+  /** Apito a vapor (acorde com sopro) ou buzina de diesel. */
+  whistle(at: number, kind: 'steam' | 'diesel', gain: number, pan: number, call: HornCall = 'depart') {
     const chord = kind === 'steam' ? [587, 698, 880] : [277, 349, 415];
     const blow = (t: number, len: number) => {
       const g = this.ctx.createGain();
@@ -198,15 +210,14 @@ export class Synth {
         o.frequency.setValueAtTime(f * 0.94, t);
         o.frequency.linearRampToValueAtTime(f, t + 0.09);
         const k = this.ctx.createGain();
-        k.gain.value = kind === 'steam' ? 0.5 : 0.3;
+        k.gain.value = kind === 'steam' ? 0.5 : 0.48;
         o.connect(k).connect(g);
         o.start(t);
         o.stop(t + len + 0.2);
       }
       if (kind === 'steam') this.puff(t, 'bandpass', 2600, 2400, len + 0.1, gain * 0.35, 0.8, pan, 0.05);
     };
-    blow(at, 0.16);
-    blow(at + 0.34, 0.5);
+    for (const [t, len] of CALLS[call]) blow(at + t, len);
   }
 }
 
@@ -219,8 +230,8 @@ export class GameAudio {
   private volume = 0;
   /** último clique ou tecla que tentou ligar o som */
   private wokeAt = -Infinity;
-  /** próximos instantes (no relógio do áudio) de cada som repetido */
-  private next = { bird: 0, cricket: 0, chuff: 0, clack: 0, bell: 0, whistle: 0, coin: 0 };
+  /** próximos instantes (no relógio do áudio) de cada som repetido; em `whistle`, o do último toque */
+  private next = { bird: 0, cricket: 0, chuff: 0, clack: 0, bell: 0, whistle: -Infinity, coin: 0 };
   private beat = 0;
 
   constructor() {
@@ -286,12 +297,14 @@ export class GameAudio {
     s.fx(kind, at + 0.005, gain);
   }
 
-  /** Um trem partiu: `near` = 0..1. */
-  whistle(kind: 'steam' | 'diesel', near: number, pan: number) {
+  /** Um trem buzinou: `near` = 0..1. */
+  whistle({ call, kind, near, pan }: { call: HornCall; kind: 'steam' | 'diesel'; near: number; pan: number }) {
     const s = this.live;
-    if (!s || near < 0.05 || this.ctx!.currentTime < this.next.whistle) return;
-    this.next.whistle = this.ctx!.currentTime + 5;
-    s.whistle(this.ctx!.currentTime + 0.01, kind, MIX.whistle * near, pan);
+    if (!s || near < 0.03) return;
+    const now = this.ctx!.currentTime;
+    if (now < this.next.whistle + CALL_GAP[call]) return;
+    this.next.whistle = now;
+    s.whistle(now + 0.01, kind, MIX.whistle * near, pan, call);
   }
 
   /** Uma vez por quadro. */
