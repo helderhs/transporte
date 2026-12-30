@@ -57,8 +57,11 @@ import {
   planBridge,
   planTunnel,
   railDepotDirFor,
+  railReaches,
+  ROAD_ALONG_X,
   roadDragPlan,
   SIGNAL_LABEL,
+  stationAxisFor,
   structureTiles,
   type Check,
 } from '@engine/world/construction';
@@ -84,7 +87,7 @@ import {
   updateRadius,
 } from '@engine/world/towns';
 import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, type Industry } from '@engine/world/industry';
-import { CROP_NAMES, Obj, Terrain } from '@engine/world/types';
+import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
@@ -108,6 +111,7 @@ import type {
   VehicleRowData,
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewTile } from './buildOverlay';
+import type { PreviewArrow, PreviewModel } from './ghost';
 import { MAP_SIZE_3D } from '@engine/core/constants';
 import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
@@ -124,7 +128,10 @@ import {
   type NetworkPools,
   type NetworkResult,
   type PropKind,
+  isFreightStation,
 } from './network';
+import { GAUGE } from './rails';
+import { RideCamera, TunnelInside, type RidePose } from './ride';
 import { ROAD_TOP } from './roads';
 import { RouteOverlay, type RoutePoint } from './routeOverlay';
 import { buildScenery, windowMaterials, type DetailLevel, type SceneryResult } from './scenery';
@@ -276,6 +283,8 @@ export class Scene3D {
   private chunkDetail = new Map<string, DetailLevel>();
   /** blocos à espera de remontagem (`via` ou `cenário` de um bloco por quadro): cidade que cresce não trava o jogo */
   private rebuildQueue = new Set<string>();
+  /** áreas que mudaram sozinhas e ainda não foram refeitas, uma por cidade que cresceu */
+  private areaQueue: TileBounds[] = [];
   private graphics: GraphicsLevel = GRAPHICS.high;
   private graphicsPref: GraphicsPref = 'auto';
   private autoGraphics = new AutoGraphics();
@@ -316,6 +325,8 @@ export class Scene3D {
   private bridgeKind: 'rail' | 'road' = 'rail';
   private stationMode: 'station' | 'waypoint' = 'station';
   private stationAxis: 0 | 1 = 0;
+  /** o jogador girou a estação com R: vale o que ele escolheu até trocar de ferramenta */
+  private stationTurned = false;
   private roadStopKind: 'bus' | 'truck' = 'bus';
   private terraMode: 'raise' | 'lower' | 'level' = 'raise';
   private showLabels = true;
@@ -341,6 +352,13 @@ export class Scene3D {
   private companyColor: number;
   /** modo foto: só o mapa na tela, e a câmera chega mais perto do chão */
   private photo = false;
+  /** veículo em que se está viajando (`t<id>` / `r<id>`) */
+  private rideKey: string | null = null;
+  private tunnelDay = new THREE.Color();
+  private rider = new RideCamera((x, z) => this.world.surfaceZ(x, z) * ELEV);
+  private tunnelInside = new TunnelInside(GAUGE);
+  /** a vista normal, para onde a câmera volta: ângulo e distância de antes, em volta do lugar em que o veículo estiver */
+  private rideHome = { offset: new THREE.Vector3(), fov: 38, near: 0.5, follow: null as string | null, leaving: false, target: new THREE.Vector3() };
   readonly audio = new GameAudio();
   /** estado de cada trem no quadro anterior (o apito toca quando ele parte) */
   private trainStates = new WeakMap<Train, string>();
@@ -350,9 +368,15 @@ export class Scene3D {
   private toasts: ToastItem[] = [];
   private nextToastId = 1;
   private cursorTag: CursorTagData | null = null;
+  /** até onde a maquete da prévia chega na tela, para a etiqueta do cursor não cobri-la */
+  private ghostEdge: { right: number; bottom: number } | null = null;
   private cursorEl: HTMLElement | null = null;
   private hoverTile: { fx: number; fy: number; x: number; y: number } | null = null;
   private pointerScreen = { x: 0, y: 0 };
+  /** o mouse está sobre o mapa (e não sobre um painel) */
+  private pointerOver = false;
+  /** de onde a câmera olhava quando o tile sob o mouse foi calculado */
+  private aimedFrom = new THREE.Matrix4();
   private dragStart: { fx: number; fy: number; x: number; y: number } | null = null;
   private panDownScreen: { x: number; y: number } | null = null;
   /** botão do mouse apertado sobre o mapa */
@@ -453,7 +477,7 @@ export class Scene3D {
     this.fog = new THREE.FogExp2(0xe3b68e, 0.0026);
     this.scene.fog = this.fog;
 
-    this.scene.add(this.sky.group);
+    this.scene.add(this.sky.group, this.tunnelInside.mesh);
 
     this.hemi = new THREE.HemisphereLight(0xffcfa4, 0x444752, 0.82);
     this.scene.add(this.hemi);
@@ -496,6 +520,8 @@ export class Scene3D {
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('pointerleave', this.onPointerLeave);
+    dom.addEventListener('wheel', this.onWheel, { passive: true });
+    dom.addEventListener('dblclick', this.onDoubleClick);
 
     this.setGraphics(graphics);
     this.daylight.set('auto', true);
@@ -513,11 +539,16 @@ export class Scene3D {
    */
   private async warmUp() {
     this.syncVehicles(0);
+    // a pedra do portal só aparece com o primeiro túnel: entra aqui para não compilar no meio da obra
+    const stone = new THREE.Mesh(new THREE.BoxGeometry(), networkMaterials(this.tex).stone);
+    this.scene.add(stone);
     // com o alvo do pós-processamento ligado, que é onde a cena é desenhada: ele muda o shader
     this.renderer.setRenderTarget(this.composer.renderTarget1);
     const compiled = this.renderer.compileAsync(this.scene, this.camera);
     this.renderer.setRenderTarget(null);
     await compiled.catch(() => {});
+    stone.geometry.dispose();
+    stone.removeFromParent();
     if (this.disposed) return;
     this.lastT = performance.now();
     this.loop(this.lastT);
@@ -527,6 +558,7 @@ export class Scene3D {
 
   loadSeed(seed: number) {
     this.seed = seed;
+    this.stopRide(true);
     this.followKey = null;
     this.dayAcc = 0;
     this.townDay = -1;
@@ -676,13 +708,22 @@ export class Scene3D {
   }
 
   /**
-   * Reconstrói somente os chunks afetados pelas mudanças registradas em `world.touch()`. `lazy`: o terreno muda já e o resto
-   * entra na fila, um pedaço por quadro (para o que acontece sozinho, como o crescimento das cidades).
+   * Reconstrói somente os chunks afetados pelas mudanças registradas em `world.touch()`. `lazy`: entra na fila, um pedaço por
+   * quadro (para o que acontece sozinho, como o crescimento das cidades). Chame uma vez por lugar que mudou: a área é um
+   * retângulo só, e dois lugares distantes juntos refariam tudo o que há entre eles.
    */
   private flushDirtyChunks(updateLabels = false, lazy = false) {
     const d = this.dirtyBounds;
     this.dirtyBounds = null;
     if (!d) return;
+    if (lazy) this.areaQueue.push(d);
+    else this.renewArea(d, false);
+    if (updateLabels) this.buildLabels();
+    this.life.invalidate();
+    this.signalTimer = 0;
+  }
+
+  private renewArea(d: TileBounds, lazy: boolean) {
     const N = this.world.size;
     const margin = 2;
     const x0 = Math.max(0, d.x0 - margin);
@@ -709,13 +750,13 @@ export class Scene3D {
         if (!lazy) this.rebuildChunk(cx, cy, inside ? 'both' : 'network');
       }
     }
-    if (updateLabels) this.buildLabels();
-    this.life.invalidate();
     this.ground.invalidate({ x0: x0 - 2, y0: y0 - 2, x1: x1 + 2, y1: y1 + 2 });
-    this.signalTimer = 0;
   }
 
+  /** Um pedaço por quadro: primeiro o chão de cada área, depois ruas e casas dos blocos dela. */
   private drainRebuildQueue() {
+    const area = this.areaQueue.shift();
+    if (area) return this.renewArea(area, true);
     const [next] = this.rebuildQueue;
     if (!next) return;
     this.rebuildQueue.delete(next);
@@ -726,6 +767,7 @@ export class Scene3D {
   private rebuildWorldVisuals() {
     this.clearChunks();
     this.rebuildQueue.clear();
+    this.areaQueue.length = 0;
     this.worldRoot.clear();
     this.terrain?.dispose();
     this.terrain = buildTerrain(this.world, this.tex);
@@ -1011,17 +1053,18 @@ export class Scene3D {
 
   private stationPlan() {
     const m = this.hoverTile;
-    if (!m) return { tiles: [] as { x: number; y: number }[], axis: this.stationAxis };
-    const x0 = this.dragStart ? Math.min(this.dragStart.x, m.x) : m.x;
-    const x1 = this.dragStart ? Math.max(this.dragStart.x, m.x) : m.x;
-    const y0 = this.dragStart ? Math.min(this.dragStart.y, m.y) : m.y;
-    const y1 = this.dragStart ? Math.max(this.dragStart.y, m.y) : m.y;
     const tiles: { x: number; y: number }[] = [];
-    for (let y = y0; y <= Math.min(y1, y0 + 7); y++) {
-      for (let x = x0; x <= Math.min(x1, x0 + 7); x++) {
+    if (!m) return { tiles, axis: this.stationAxis };
+    // até 8 × 8, contados de onde o arrasto começou
+    const from = this.dragStart ?? m;
+    const tx = THREE.MathUtils.clamp(m.x, from.x - 7, from.x + 7);
+    const ty = THREE.MathUtils.clamp(m.y, from.y - 7, from.y + 7);
+    for (let y = Math.min(from.y, ty); y <= Math.max(from.y, ty); y++) {
+      for (let x = Math.min(from.x, tx); x <= Math.max(from.x, tx); x++) {
         if (this.world.inside(x, y)) tiles.push({ x, y });
       }
     }
+    if (!this.stationTurned) this.stationAxis = stationAxisFor(this.world, tiles, this.stationAxis);
     return { tiles, axis: this.stationAxis };
   }
 
@@ -1064,6 +1107,7 @@ export class Scene3D {
     const m = this.photo ? null : this.hoverTile;
     if (!m) {
       this.buildOverlay.clear();
+      this.ghostEdge = null;
       this.toolArea = null;
       this.showArea();
       this.cursorTag = null;
@@ -1076,6 +1120,8 @@ export class Scene3D {
     const pieces: PreviewPiece[] = [];
     const lines: PreviewLine[] = [];
     const corners: PreviewCorner[] = [];
+    const models: PreviewModel[] = [];
+    const arrows: PreviewArrow[] = [];
     let tag: CursorTagData | null = null;
     let area: ReturnType<Economy['catchmentFor']> | null = null;
 
@@ -1181,8 +1227,19 @@ export class Scene3D {
             tiles.push({ x: t.x, y: t.y, color: c.ok ? 0x5aa6ff : 0xff5a52, alpha: 0.38 });
             if (c.ok && !c.noop) cost += c.cost;
             else if (!c.ok) err ??= c.reason;
+            if (c.noop) continue;
+            models.push({ kind: isFreightStation(w, t.x, t.y) ? 'freight' : 'station', x: t.x, y: t.y, dir: axis === 0 ? 1 : 2, ok: c.ok });
+            // setas nas duas pontas de cada plataforma: é por onde os trilhos entram
+            for (const dir of axis === 0 ? [1, 3] : [0, 2]) {
+              const nx = t.x + EDGE_DX[dir];
+              const ny = t.y + EDGE_DY[dir];
+              if (!w.inside(nx, ny) || w.obj[w.idx(nx, ny)] === Obj.Station || list.some((o) => o.x === nx && o.y === ny)) continue;
+              arrows.push({ x: t.x, y: t.y, dir, linked: railReaches(w, t.x, t.y, dir), ok: c.ok });
+            }
           }
-          tag = costTag(cost, err, list.length > 1 ? `Estação de ${list.length} quadros` : 'Estação');
+          const wide = new Set(list.map((t) => (axis === 0 ? t.y : t.x))).size;
+          const long = list.length / Math.max(1, wide);
+          tag = costTag(cost, err, list.length > 1 ? `${wide} plataforma${wide > 1 ? 's' : ''} de ${long} quadro${long > 1 ? 's' : ''}` : 'Estação');
           area = this.eco.catchmentFor(list, 'rail');
           if (tag && !err) tag.lines = this.cargoLines(area, 'rail');
         }
@@ -1193,6 +1250,10 @@ export class Scene3D {
         const dir = railDepotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y);
         const c = checkRailDepot(w, m.x, m.y, dir);
         tiles.push({ x: m.x, y: m.y, color: c.ok ? 0x5aa6ff : 0xff5a52, alpha: 0.38 });
+        if (!c.noop) {
+          models.push({ kind: 'raildepot', x: m.x, y: m.y, dir, ok: c.ok });
+          arrows.push({ x: m.x, y: m.y, dir, linked: railReaches(w, m.x, m.y, dir), ok: c.ok });
+        }
         tag = costTag(c.cost, c.reason, 'Depósito ferroviário');
         break;
       }
@@ -1215,6 +1276,8 @@ export class Scene3D {
       case 'roadstop': {
         const c = checkRoadStop(w, m.x, m.y);
         tiles.push({ x: m.x, y: m.y, color: c.ok ? 0xf5c04e : 0xff5a52, alpha: 0.38 });
+        // a parada acompanha a rua, então só tem lado onde dá para construir
+        if (c.ok && !c.noop) models.push({ kind: this.roadStopKind, x: m.x, y: m.y, dir: w.road[w.idx(m.x, m.y)] === ROAD_ALONG_X ? 1 : 2, ok: true });
         tag = costTag(c.cost, c.reason, this.roadStopKind === 'bus' ? 'Ponto de ônibus' : 'Terminal de carga');
         area = this.eco.catchmentFor([m], this.roadStopKind);
         if (tag && c.ok) tag.lines = this.cargoLines(area, this.roadStopKind);
@@ -1225,6 +1288,10 @@ export class Scene3D {
         const dir = depotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y);
         const c = checkDepot(w, m.x, m.y, dir);
         tiles.push({ x: m.x, y: m.y, color: c.ok ? 0xf5c04e : 0xff5a52, alpha: 0.38 });
+        if (dir >= 0 && !c.noop) {
+          models.push({ kind: 'garage', x: m.x, y: m.y, dir, ok: c.ok });
+          arrows.push({ x: m.x, y: m.y, dir, linked: true, ok: c.ok });
+        }
         tag = costTag(c.cost, c.reason, 'Garagem rodoviária');
         break;
       }
@@ -1258,10 +1325,31 @@ export class Scene3D {
       }
     }
 
-    this.buildOverlay.render(w, tiles, pieces, lines, corners);
+    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows);
+    this.ghostEdge = this.ghostExtent(models, arrows);
+    this.placeCursorTag();
     this.toolArea = area?.tiles ?? null;
     this.showArea();
     this.cursorTag = tag;
+  }
+
+  /** Borda direita e de baixo, em pixels, do que a prévia ocupa na tela. */
+  private ghostExtent(models: readonly PreviewModel[], arrows: readonly PreviewArrow[]) {
+    if (!models.length) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector3();
+    const edge = { right: -Infinity, bottom: -Infinity };
+    const reach = (x: number, y: number, r: number) => {
+      const z = this.world.surfaceZ(x, y) * ELEV;
+      for (const [dx, dy] of [[-r, -r], [r, -r], [-r, r], [r, r]]) {
+        v.set(x + dx, z, y + dy).project(this.camera);
+        edge.right = Math.max(edge.right, rect.left + (v.x * 0.5 + 0.5) * rect.width);
+        edge.bottom = Math.max(edge.bottom, rect.top + (0.5 - v.y * 0.5) * rect.height);
+      }
+    };
+    for (const m of models) reach(m.x + 0.5, m.y + 0.5, 0.5);
+    for (const a of arrows) reach(a.x + 0.5 + EDGE_DX[a.dir] * 0.9, a.y + 0.5 + EDGE_DY[a.dir] * 0.9, 0.27);
+    return edge;
   }
 
   /** Área atendida: a da estação que está sendo colocada ou a da janela aberta. */
@@ -1712,16 +1800,28 @@ export class Scene3D {
   // ------------------------------------------------------------ eventos de input
 
   private onPointerMove = (e: PointerEvent) => {
+    if (this.rideKey) {
+      if (e.buttons) this.rider.drag(e.clientX - this.pointerScreen.x, e.clientY - this.pointerScreen.y);
+      this.pointerScreen = { x: e.clientX, y: e.clientY };
+      return;
+    }
     this.pointerScreen = { x: e.clientX, y: e.clientY };
-    this.hoverTile = this.pickTerrain(e.clientX, e.clientY);
+    this.pointerOver = true;
     this.dragging = e.buttons !== 0;
+    this.aimCursor();
+    this.placeCursorTag();
+  };
+
+  /** Refaz o que está sob o mouse: tile marcado, prévia da obra e etiqueta. */
+  private aimCursor() {
+    this.aimedFrom.copy(this.camera.matrixWorld);
+    this.hoverTile = this.pickTerrain(this.pointerScreen.x, this.pointerScreen.y);
     const before = JSON.stringify(this.cursorTag);
     this.updatePreview();
-    this.updateCursor(e.buttons !== 0);
-    this.placeCursorTag();
+    this.updateCursor(this.dragging);
     // texto novo aparece no próximo quadro; a posição não passa pelo React
     if (JSON.stringify(this.cursorTag) !== before) this.uiTimer = 0;
-  };
+  }
 
   /** Elemento da etiqueta do cursor: a cena o move direto, a cada evento do mouse. */
   attachCursorTag(el: HTMLElement | null) {
@@ -1730,7 +1830,20 @@ export class Scene3D {
   }
 
   private placeCursorTag() {
-    if (this.cursorEl) this.cursorEl.style.transform = `translate3d(${this.pointerScreen.x + 18}px, ${this.pointerScreen.y + 14}px, 0)`;
+    if (!this.cursorEl) return;
+    let x = this.pointerScreen.x + 18;
+    let y = this.pointerScreen.y + 14;
+    if (this.ghostEdge) {
+      // sai de cima da maquete pelo lado mais curto; se ela for grande demais, fica junto do mouse
+      const right = this.ghostEdge.right + 8 - x;
+      const down = this.ghostEdge.bottom + 6 - y;
+      const step = Math.min(right, down);
+      if (step > 0 && step < 240) {
+        if (right < down) x += right;
+        else y += down;
+      }
+    }
+    this.cursorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   }
 
   private updateCursor(dragging = false) {
@@ -1749,6 +1862,12 @@ export class Scene3D {
 
   private onPointerDown = (e: PointerEvent) => {
     this.pointerScreen = { x: e.clientX, y: e.clientY };
+    if (this.rideKey) {
+      // arrastar vale mesmo passando por cima da barra ou saindo da janela
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+      this.renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
     if (this.tool === 'pan') {
       if (e.button === 0) this.panDownScreen = { x: e.clientX, y: e.clientY };
       return;
@@ -1763,6 +1882,10 @@ export class Scene3D {
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (this.rideKey) {
+      this.renderer.domElement.style.cursor = 'grab';
+      return;
+    }
     if (this.tool === 'pan') {
       if (e.button === 0 && this.panDownScreen) {
         const moved = Math.hypot(e.clientX - this.panDownScreen.x, e.clientY - this.panDownScreen.y);
@@ -1782,7 +1905,16 @@ export class Scene3D {
     }
   };
 
+  private onWheel = (e: WheelEvent) => {
+    if (this.rideKey) this.rider.zoom(e.deltaY * (e.deltaMode ? 30 : 1));
+  };
+
+  private onDoubleClick = () => {
+    if (this.rideKey) this.rider.recenter();
+  };
+
   private onPointerLeave = () => {
+    this.pointerOver = false;
     this.hoverTile = null;
     this.cursorTag = null;
     this.buildOverlay.clear();
@@ -1812,6 +1944,11 @@ export class Scene3D {
       if (k === 'escape') this.setDialog(null);
       return;
     }
+    if (this.rideKey) {
+      if (k === 'escape') this.stopRide();
+      else if (k === 'c') this.toggleRideView();
+      if (k !== ' ') return;
+    }
     if (['w', 'a', 's', 'd', 'q', 'e', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       this.keys.add(k);
       return;
@@ -1825,7 +1962,8 @@ export class Scene3D {
       this.setTool(TOOL_KEYS[k]);
       return;
     }
-    if (k === 'r') this.rotateStationAxis();
+    if (k === 'c' && this.selectedKey) this.ride(this.selectedKey);
+    else if (k === 'r') this.rotateStationAxis();
     else if (k === ' ') {
       e.preventDefault();
       this.setSpeed(this.speed === 0 ? 1 : 0);
@@ -1859,6 +1997,7 @@ export class Scene3D {
     this.tool = tool;
     if (tool !== 'pan') this.orderPick = false;
     this.dragStart = null;
+    this.stationTurned = false;
     this.controls.mouseButtons.LEFT = tool === 'pan' ? THREE.MOUSE.PAN : null as unknown as THREE.MOUSE;
     this.updatePreview();
     this.updateCursor();
@@ -1885,6 +2024,7 @@ export class Scene3D {
 
   rotateStationAxis() {
     this.stationAxis = this.stationAxis === 0 ? 1 : 0;
+    this.stationTurned = true;
     this.updatePreview();
     this.emitUI();
   }
@@ -1965,6 +2105,127 @@ export class Scene3D {
     this.controls.minPolarAngle = on ? 0.05 : 0.2;
     this.setOrderPick(false);
     this.setTool('pan');
+  }
+
+  /** Viaja com o veículo: a câmera entra na cabine e a interface dá lugar à barrinha da viagem. */
+  ride(key: string) {
+    if (!this.orderable(key) || this.photo) return;
+    const home = this.rideHome;
+    if (!this.rideKey && !home.leaving) {
+      home.offset.copy(this.camera.position).sub(this.controls.target);
+      home.fov = this.camera.fov;
+      home.near = this.camera.near;
+      home.follow = this.followKey;
+    }
+    home.leaving = false;
+    this.setOrderPick(false);
+    this.setTool('pan');
+    this.follow(null);
+    this.autoOrbit = this.controls.autoRotate = false;
+    this.keys.clear();
+    this.onPointerLeave();
+    this.controls.enabled = false;
+    this.helpers.visible = false;
+    this.rideKey = key;
+    this.rider.start(this.camera, 'cab');
+    this.renderer.domElement.style.cursor = 'grab';
+    this.emitUI();
+  }
+
+  toggleRideView() {
+    this.rider.view = this.rider.view === 'cab' ? 'chase' : 'cab';
+    this.emitUI();
+  }
+
+  /** Volta para a vista normal, com o veículo no meio da tela. `now` = sem a passagem. */
+  stopRide(now = false) {
+    const home = this.rideHome;
+    if (this.rideKey) {
+      const p = this.vehiclePos(this.rideKey);
+      if (p) home.target.set(p.x, p.yWorld, p.y);
+      else home.target.copy(this.controls.target);
+      // de muito longe não daria para ver onde ele está
+      home.offset.clampLength(9, 60);
+      home.leaving = true;
+      this.rideKey = null;
+      this.tunnelInside.mesh.visible = false;
+      this.updateCursor();
+      this.emitUI();
+    }
+    if (!home.leaving) return;
+    if (now) this.arriveHome();
+  }
+
+  private arriveHome() {
+    const home = this.rideHome;
+    home.leaving = false;
+    this.controls.target.copy(home.target);
+    this.camera.position.copy(home.target).add(home.offset);
+    this.camera.fov = home.fov;
+    this.camera.near = home.near;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    this.controls.update();
+    this.helpers.visible = !this.photo;
+    if (home.follow && this.orderable(home.follow)) this.follow(home.follow);
+  }
+
+  /** Onde está o veículo da viagem neste quadro. */
+  private ridePose(key: string): RidePose | null {
+    const w = this.world;
+    const v = this.orderable(key);
+    if (!v) return null;
+    const shedAt = (d?: { x: number; y: number; dir: number }) =>
+      d ? { x: d.x + 0.5, y: w.surfaceZ(d.x + 0.5, d.y + 0.5) * ELEV, z: d.y + 0.5, yaw: Math.atan2(-EDGE_DY[d.dir], -EDGE_DX[d.dir]) } : null;
+    if (!(v instanceof Train)) {
+      const p = v.pose();
+      const y = bridgeVisualY(w, p.x, p.y, v.zAt(w, p.x, p.y), v.onBridge >= 0) + ROAD_LIFT;
+      const at = { x: p.x, y, z: p.y, yaw: p.yaw };
+      return { front: { ...at, pitch: this.vehPoses.get(key)?.pitch ?? 0 }, mid: at, length: 0.6, train: false, shed: v.hidden ? shedAt(w.depots[v.inDepotId >= 0 ? v.inDepotId : v.depotId]) : null, crashed: false, tunnel: null };
+    }
+    const lead = v.poses(w)[0];
+    const yaw = lead.yaw + (v.consist[0].flip ? Math.PI : 0);
+    const front = { x: lead.x, y: bridgeVisualY(w, lead.x, lead.y, lead.z, lead.layer === LAYER_BRIDGE) + TRAIN_LIFT, z: lead.y, yaw, pitch: this.vehPoses.get(`${key}_${this.carId(v.consist[0])}`)?.pitch ?? 0 };
+    // a parte que está para fora do galpão
+    let from = v.head - v.length;
+    let to = v.head;
+    let d = 0;
+    let shed = -1;
+    for (const s of v.segs) {
+      if (s.layer === LAYER_DEPOT) {
+        if (d < v.head - v.length / 2) from = Math.max(from, d + s.len);
+        else to = Math.min(to, d);
+        shed = w.obj[w.idx(s.x, s.y)] === Obj.RailDepot ? w.objData[w.idx(s.x, s.y)] : shed;
+      }
+      d += s.len;
+    }
+    const m = v.sampleAt(w, (from + to) / 2);
+    const a = v.sampleAt(w, Math.max(from, (from + to) / 2 - 0.4));
+    const b = v.sampleAt(w, Math.min(to, (from + to) / 2 + 0.4));
+    const mid = { x: m.x, y: bridgeVisualY(w, m.x, m.y, m.z, m.layer === LAYER_BRIDGE), z: m.y, yaw: Math.atan2(b.y - a.y, b.x - a.x) };
+    // na boca do túnel o trilho ainda é de superfície, mas a câmera já está lá dentro
+    const i = w.idx(Math.floor(lead.x), Math.floor(lead.y));
+    const tid = lead.layer === LAYER_TUNNEL ? (w.obj[i] === Obj.Tunnel ? w.objData[i] : w.tunnelAt[i]) : w.obj[i] === Obj.Tunnel ? w.objData[i] : -1;
+    return { front, mid, length: v.length, train: true, shed: lead.layer === LAYER_DEPOT || lead.hidden && lead.layer !== LAYER_TUNNEL && v.swapProgress === 1 ? shedAt(w.railDepots[v.inDepotId >= 0 ? v.inDepotId : shed]) : null, crashed: v.state === 'crashed', tunnel: tid >= 0 ? w.tunnels[tid] : null };
+  }
+
+  /** Câmera da viagem neste quadro (ou a volta para a vista normal). */
+  private rideCamera(dt: number) {
+    const home = this.rideHome;
+    if (this.rideKey) {
+      const pose = this.ridePose(this.rideKey);
+      if (!pose) this.stopRide();
+      else {
+        this.rider.update(dt, pose, this.camera);
+        this.tunnelInside.update(this.rider.inCab ? pose.tunnel : null, this.camera, this.tunnelDay.copy(this.sun.color).multiplyScalar(this.sun.intensity * 0.22).add(this.hemi.color));
+      }
+    }
+    if (home.leaving && this.rider.leave(dt, { pos: this.projTmp.copy(home.target).add(home.offset), target: home.target, fov: home.fov }, this.camera)) this.arriveHome();
+    if (!this.rideKey && !home.leaving) return;
+    // névoa, sombra, sons e passarinhos se guiam pelo alvo da câmera: põe ele à frente de quem olha
+    const ahead = this.camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+    const eye = this.camera.position;
+    this.controls.target.set(eye.x + ahead.x * 12, Math.max(0, eye.y - 0.4), eye.z + ahead.z * 12);
   }
 
   /** Baixa o que está na tela em PNG, na resolução cheia do nível de gráficos. */
@@ -2389,6 +2650,7 @@ export class Scene3D {
   private forget(key: string) {
     this.arrivals.forget(key);
     if (this.followKey === key) this.followKey = null;
+    if (this.rideKey === key) this.stopRide();
     if (this.selectedKey === key) this.clearSelection();
   }
 
@@ -2732,6 +2994,7 @@ export class Scene3D {
       cursorTag: this.cursorTag,
       toasts: this.toasts,
       photo: this.photo,
+      ride: this.rideKey ? { key: this.rideKey, view: this.rider.view } : null,
       dialog: this.dialog,
       steps: {
         openedVehicle: this.openedVehicle,
@@ -2821,11 +3084,12 @@ export class Scene3D {
         t.built++;
         recountPopulation(w, t);
         updateRadius(w, t);
+        this.flushDirtyChunks(false, true);
         grew = true;
       }
     }
     if (grew) {
-      this.flushDirtyChunks(true, true);
+      this.buildLabels();
       this.eco.invalidate();
     }
   }
@@ -2999,10 +3263,11 @@ export class Scene3D {
       if (t.state !== 'run' || t.inDepot) continue;
       const p = t.sampleAt(w, t.head - 0.12);
       // dentro do túnel chega abafado
-      const near = this.nearness(p.x, p.y) * (p.layer === LAYER_TUNNEL ? 0.25 : 1);
+      const aboard = this.rideKey === `t${t.id}`;
+      const near = aboard ? 0.85 : this.nearness(p.x, p.y) * (p.layer === LAYER_TUNNEL ? 0.25 : 1);
       const kind = t.leadEngine?.smoke === 'steam' ? 'steam' : 'diesel';
-      if (was === 'load') this.audio.whistle(kind, near, side(p.x, p.y));
-      if (near > (train?.near ?? 0)) train = { kind, near, speed: t.speed, pan: side(p.x, p.y) };
+      if (was === 'load') this.audio.whistle(kind, near, aboard ? 0 : side(p.x, p.y));
+      if (near > (train?.near ?? 0)) train = { kind, near, speed: t.speed, pan: aboard ? 0 : side(p.x, p.y) };
     }
     let crossing = 0;
     for (const i of w.closedCrossings) crossing = Math.max(crossing, this.nearness((i % w.size) + 0.5, Math.floor(i / w.size) + 0.5));
@@ -3137,6 +3402,9 @@ export class Scene3D {
       }
     }
 
+    const riding = !!this.rideKey || this.rideHome.leaving;
+    if (riding) this.rideCamera(dt);
+
     // seguir veículo selecionado
     if (this.followKey) {
       const pos = this.vehiclePos(this.followKey);
@@ -3200,13 +3468,13 @@ export class Scene3D {
       }
     }
 
-    this.controls.update();
+    if (!riding) this.controls.update();
 
     const pad = 4;
     const cx = Math.max(-pad, Math.min(w.size + pad, this.controls.target.x));
     const cz = Math.max(-pad, Math.min(w.size + pad, this.controls.target.z));
     const cy = Math.max(-0.2, Math.min(8, this.controls.target.y));
-    if (cx !== this.controls.target.x || cz !== this.controls.target.z || cy !== this.controls.target.y) {
+    if (!riding && (cx !== this.controls.target.x || cz !== this.controls.target.z || cy !== this.controls.target.y)) {
       this.camera.position.x += cx - this.controls.target.x;
       this.camera.position.z += cz - this.controls.target.z;
       this.camera.position.y += cy - this.controls.target.y;
@@ -3215,7 +3483,13 @@ export class Scene3D {
 
     // de perto, um morro entre a câmera e o alvo não pode engolir a câmera
     const eye = this.camera.position;
-    if (w.inside(Math.floor(eye.x), Math.floor(eye.z))) eye.y = Math.max(eye.y, w.surfaceZ(eye.x, eye.z) * ELEV + 0.32);
+    if (!riding && w.inside(Math.floor(eye.x), Math.floor(eye.z))) eye.y = Math.max(eye.y, w.surfaceZ(eye.x, eye.z) * ELEV + 0.32);
+
+    // a câmera anda também com o mouse parado (teclado, giro que ainda desliza, veículo seguido): a marca acompanha
+    if (this.pointerOver && !riding) {
+      this.camera.updateMatrixWorld();
+      if (!this.camera.matrixWorld.equals(this.aimedFrom)) this.aimCursor();
+    }
 
     const p = this.daylight.look;
     const dist = this.camera.position.distanceTo(this.controls.target);
@@ -3232,7 +3506,8 @@ export class Scene3D {
     for (let cy = 0; cy < side; cy++) for (let cx = 0; cx < side; cx++) this.updateDetail(cx, cy);
     this.far.update(this.sceneryChunks, (key) => this.chunkDetail.get(key) === 2);
     for (const pool of Object.values(this.pools)) pool.flush();
-    this.aimShadow(dist);
+    // em primeira pessoa se vê longe: a sombra cobre um pedaço maior do que a distância até o alvo pede
+    this.aimShadow(riding ? Math.max(dist, 24) : dist);
 
     this.composer.render();
     this.hear();
@@ -3262,6 +3537,8 @@ export class Scene3D {
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
+    dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('dblclick', this.onDoubleClick);
     this.controls.dispose();
     this.unsubWorld?.();
     this.clearChunks();
@@ -3275,6 +3552,7 @@ export class Scene3D {
     this.life.dispose();
     this.spinners.dispose();
     this.ground.dispose();
+    this.tunnelInside.dispose();
     this.birds.dispose();
     this.sky.dispose();
     this.buildOverlay.dispose();

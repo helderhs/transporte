@@ -217,6 +217,8 @@ export class GameAudio {
   private windy: ReturnType<Synth['wind']> | null = null;
   private motor: ReturnType<Synth['diesel']> | null = null;
   private volume = 0;
+  /** último clique ou tecla que tentou ligar o som */
+  private wokeAt = -Infinity;
   /** próximos instantes (no relógio do áudio) de cada som repetido */
   private next = { bird: 0, cricket: 0, chuff: 0, clack: 0, bell: 0, whistle: 0, coin: 0 };
   private beat = 0;
@@ -236,7 +238,13 @@ export class GameAudio {
   }
 
   private unlock = () => {
-    if (this.ctx || !this.volume) return;
+    if (!this.volume) return;
+    this.wokeAt = performance.now();
+    if (this.ctx) {
+      // nem todo toque ou tecla vale como permissão para o navegador: tenta de novo no próximo
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return;
+    }
     try {
       this.ctx = new AudioContext();
     } catch {
@@ -268,6 +276,8 @@ export class GameAudio {
     // o clique que destrava o áudio também tem direito a som
     const s = this.volume > 0 ? this.synth : null;
     if (!s || !this.ctx || gain < 0.02) return;
+    // parado, o áudio guardaria tudo para tocar de uma vez quando voltasse
+    if (this.ctx.state !== 'running' && performance.now() - this.wokeAt > 500) return;
     const at = this.ctx.currentTime;
     if (kind === 'coin') {
       if (at < this.next.coin) return;

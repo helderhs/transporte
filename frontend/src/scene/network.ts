@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { structureInward } from '@engine/rail/graph';
-import { straightTrack, trackLinked } from '@engine/rail/curve';
+import { leadsEdge, straightTrack, trackLinked } from '@engine/rail/curve';
 import { bit, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
@@ -377,8 +377,8 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           if (!straightTrack(w, i)) {
             const head = path[0];
             const tail = path[path.length - 1];
-            if (!trackLinked(w, x, y, e0)) stand(props.buffer, head.x + head.nz * 0.08, ay, head.z - head.nx * 0.08, Math.atan2(-head.nx, -head.nz));
-            if (!trackLinked(w, x, y, e1)) stand(props.buffer, tail.x - tail.nz * 0.08, by, tail.z + tail.nx * 0.08, Math.atan2(tail.nx, tail.nz));
+            if (!trackLinked(w, x, y, e0) && leadsEdge(track, p, e0)) stand(props.buffer, head.x + head.nz * 0.08, ay, head.z - head.nx * 0.08, Math.atan2(-head.nx, -head.nz));
+            if (!trackLinked(w, x, y, e1) && leadsEdge(track, p, e1)) stand(props.buffer, tail.x - tail.nz * 0.08, by, tail.z + tail.nx * 0.08, Math.atan2(tail.nx, tail.nz));
           }
 
           // postes de telégrafo discretos em madeira com cruzeta em T (em retas, espaçados)
@@ -670,12 +670,23 @@ export function isFreightStation(w: World, x: number, y: number) {
 export const stationTurned = (w: World, x: number, y: number, axis: number) => axis !== 0 && w.track[w.idx(x, y)] !== 1 << TRACK_X;
 
 function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axis: number, baseY: number, lampMats: THREE.Matrix4[]) {
-  const g = new THREE.Group();
-  g.position.set(x + 0.5, baseY, y + 0.5);
-  if (stationTurned(w, x, y, axis)) g.rotation.y = -Math.PI / 2;
-
   // estação próxima a indústria (longe de cidade) ganha visual industrial de carga!
   const isFreight = isFreightStation(w, x, y);
+  const turned = stationTurned(w, x, y, axis);
+  const crane = Math.abs(x + y) % 3 === 1 || Math.abs(x * 3 + y) % 4 === 0;
+  const g = stationModel(isFreight, companyPaint(w.railOwner[w.idx(x, y)]), crane);
+  g.position.set(x + 0.5, baseY, y + 0.5);
+  if (turned) g.rotation.y = -Math.PI / 2;
+  parent.add(g);
+
+  // luminárias: uma sob a marquise da estação de carga, duas sob a cobertura de vidro
+  const lamps: [number, number, number][] = isFreight ? [[0, 0.58, turned ? 0 : -0.26]] : [-0.26, 0.26].map((l) => (turned ? [0, 0.72, l] : [l, 0.72, 0]));
+  for (const [lx, ly, lz] of lamps) lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5 + lx, baseY + ly, y + 0.5 + lz));
+}
+
+/** Um quadro de estação centrado na origem, com os trilhos ao longo de x. A prévia de construção (`ghost.ts`) usa o mesmo desenho. */
+export function stationModel(isFreight: boolean, paint: THREE.Material, crane = false) {
+  const g = new THREE.Group();
 
   const platMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xaba396 : 0xcfcac0, roughness: 0.85 });
   const stripeMat = new THREE.MeshStandardMaterial({ color: isFreight ? 0xd97d38 : 0xf5c04e, roughness: 0.48 });
@@ -706,9 +717,6 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x36414f, roughness: 0.45, metalness: 0.62 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.68, metalness: 0.35 });
     const brickMat = new THREE.MeshStandardMaterial({ color: 0x9c5742, roughness: 0.86 });
-
-    const variant = Math.abs(x + y) % 3;
-    const isEnd = Math.abs(x * 3 + y) % 4 === 0;
 
     // colunas de aço do pórtico apoiadas na plataforma (nada flutuando!)
     const colGeo = new THREE.BoxGeometry(0.055, 0.56, 0.055);
@@ -750,7 +758,7 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
     g.add(dockDoor);
 
     // pórtico de guindaste amarelo-industrial (só 1 a cada 3 tiles, com vigas laterais e cabo!)
-    if (variant === 1 || isEnd) {
+    if (crane) {
       const craneTop = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.075, 0.88), stripeMat);
       craneTop.position.set(0, 0.68, 0);
       craneTop.castShadow = true;
@@ -768,10 +776,7 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
       g.add(trolley);
     }
 
-    // luminária quente sob a marquise
-    lampMats.push(new THREE.Matrix4().makeTranslation(x + 0.5, baseY + 0.58, y + 0.5 + (g.rotation.y === 0 ? -0.26 : 0)));
-    parent.add(g);
-    return;
+    return g;
   }
 
   const glassMat = new THREE.MeshStandardMaterial({
@@ -811,25 +816,14 @@ function buildStation3D(parent: THREE.Group, w: World, x: number, y: number, axi
 
   // frisos laterais na cor da companhia
   for (const s of [-0.49, 0.49]) {
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.028), companyPaint(w.railOwner[w.idx(x, y)]));
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.028), paint);
     trim.position.set(0, 0.55, s);
     g.add(trim);
   }
-
-  for (const lx of [-0.26, 0.26]) {
-    lampMats.push(
-      new THREE.Matrix4().makeTranslation(
-        x + 0.5 + (g.rotation.y === 0 ? lx : 0),
-        baseY + 0.72,
-        y + 0.5 + (g.rotation.y === 0 ? 0 : lx),
-      ),
-    );
-  }
-
-  parent.add(g);
+  return g;
 }
 
-function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number, baseY: number, lampMats: THREE.Matrix4[]) {
+export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number, baseY: number, lampMats: THREE.Matrix4[]) {
   const isTruck = (data & 1) === 1;
   const axis = (data >> 1) & 1;
   const g = new THREE.Group();
@@ -868,7 +862,7 @@ function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number
 }
 
 /** Garagem ou, com `owner`, depósito ferroviário daquela companhia. */
-function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, owner = 0) {
+export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, owner = 0) {
   const isRail = owner > 0;
   const g = new THREE.Group();
   g.position.set(x + 0.5, baseY, y + 0.5);

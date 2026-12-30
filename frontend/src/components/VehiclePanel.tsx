@@ -18,6 +18,7 @@ import {
   Trash2,
   Truck,
   Unlink,
+  Navigation,
   Video,
   Wrench,
   X,
@@ -62,6 +63,7 @@ export interface VehiclePanelProps {
   onReverse: (key: string) => void;
   onSendToDepot: (key: string) => void;
   onFollow: (key: string | null) => void;
+  onRide: (key: string) => void;
   onLocate: (key: string) => void;
   onSell: (key: string) => void;
   onOrder: (key: string, a: OrderAction) => void;
@@ -289,8 +291,12 @@ export function VehiclePanel(p: VehiclePanelProps) {
           Revisar
         </button>
         <button className={p.following ? 'on' : ''} onClick={() => p.onFollow(p.following ? null : row.key)}>
-          <Video size={16} />
+          <Navigation size={16} />
           {p.following ? 'Seguindo' : 'Seguir'}
+        </button>
+        <button onClick={() => p.onRide(row.key)} title="Viajar na cabine (C)">
+          <Video size={16} />
+          Cabine
         </button>
         <button className={`bad ${selling ? 'armed' : ''}`} onClick={() => (selling ? p.onSell(row.key) : setSelling(true))}>
           <Trash2 size={16} />

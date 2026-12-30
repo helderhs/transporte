@@ -47,6 +47,12 @@ function beyond(w: World, x: number, y: number, e: number): { d: V2; straight: b
   return null;
 }
 
+/** Várias vias podem acabar na mesma borda: é a peça de menor número que cuida do que se põe ali uma vez só. */
+export function leadsEdge(track: number, p: number, e: number) {
+  for (let q = 0; q < p; q++) if (track & bit(q) && PIECE_EDGES[q].includes(e)) return false;
+  return true;
+}
+
 /** A via continua no tile vizinho pela borda e? (fora do mapa conta como sim: não precisa de para-choque) */
 export function trackLinked(w: World, x: number, y: number, e: number) {
   const nx = x + EDGE_DX[e];
@@ -57,18 +63,21 @@ export function trackLinked(w: World, x: number, y: number, e: number) {
 /**
  * Tangente da peça que liga as bordas `from` → `to` na sua ponta `at` (uma das duas), no sentido from → to.
  *  - emenda simples: bissetriz das duas peças; se a vizinha é sempre reta, a direção dela;
- *  - desvio: cada ramo sai na direção do tronco, e o tronco segue reto.
+ *  - desvio: cada ramo sai na direção do tronco, e o tronco segue reto;
+ *  - vias que se encontram em V, sem um tronco que as continue: todas chegam de frente para a borda, como se ele estivesse lá.
  */
 export function trackTangent(w: World, x: number, y: number, from: number, to: number, at: number): V2 {
   const d = chord(from, to);
   const i = w.idx(x, y);
   if (straightTrack(w, i)) return d;
   const n = beyond(w, x, y, at);
-  if (!n) return d;
   const s = at === to ? 1 : -1;
+  const facing: V2 = [EDGE_DX[at] * s, EDGE_DY[at] * s];
+  if (!n) return piecesAtEdge(w.track[i], at) > 1 ? facing : d;
   const ox = n.d[0] * s;
   const oy = n.d[1] * s;
-  if (ox * d[0] + oy * d[1] <= 0.25) return d;
+  // duas diagonais em ângulo reto
+  if (ox * d[0] + oy * d[1] <= 0.25) return facing;
   if (n.straight || piecesAtEdge(w.track[i], at) > 1) return [ox, oy];
   const l = Math.hypot(ox + d[0], oy + d[1]);
   return [(ox + d[0]) / l, (oy + d[1]) / l];

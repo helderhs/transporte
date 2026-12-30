@@ -319,7 +319,12 @@ kbd {
 .dir-name .kind-road { color: #f3b04f; }
 
 .fleet-row { display: block; padding: 0.45rem 0.5rem 0.4rem; }
-.fleet-row + .fleet-row { margin-top: 2px; }
+.fleet-item { position: relative; }
+.fleet-item + .fleet-item { margin-top: 2px; }
+.fleet-ride { position: absolute; left: 0.35rem; top: 0.33rem; display: grid; place-items: center; width: 1.6rem; height: 1.5rem; border-radius: 0.3rem; color: #7fbaf5; }
+.fleet-row.road + .fleet-ride { left: 3.45rem; top: 0.22rem; color: #f3b04f; }
+.fleet-item .fleet-top > b:first-child { flex: 1; padding-left: 1.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-ride:hover { background: var(--accent); color: var(--accent-ink); }
 .fleet-row > span { display: flex; align-items: center; gap: 0.4rem; }
 .fleet-top { justify-content: space-between; font-size: 0.9375rem; }
 .fleet-status { color: var(--muted); font-size: 0.875rem; }
@@ -596,6 +601,22 @@ kbd {
 .photo-bar { position: absolute; left: 50%; bottom: var(--gap); transform: translateX(-50%); display: flex; gap: 0.4rem; padding: 0.4rem; transition: opacity 0.3s; }
 .photo-bar.idle { opacity: 0; }
 .photo-bar .btn { display: flex; align-items: center; gap: 0.4rem; }
+
+/* viajando com um veículo */
+.app.riding > :not(.viewport, .ride-bar, .loading), .app.riding .labels-layer { visibility: hidden; }
+.ride-bar { position: absolute; left: 50%; bottom: var(--gap); transform: translateX(-50%); display: flex; align-items: center; gap: 0.9rem; max-width: calc(100vw - 2 * var(--gap)); padding: 0.45rem 0.45rem 0.45rem 0.85rem; }
+.ride-bar .btn { display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+.ride-bar .btn + .btn { margin-left: -0.5rem; }
+.ride-who { display: flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+.ride-who.kind-rail > svg { color: #7fbaf5; }
+.ride-who.kind-road > svg { color: #f3b04f; }
+.ride-speed { min-width: 5.6rem; padding-left: 0.9rem; border-left: 1px solid var(--hover); color: var(--muted); text-align: right; white-space: nowrap; }
+.ride-speed b { color: var(--text); font-size: 1.5rem; line-height: 1.75rem; font-variant-numeric: tabular-nums; }
+.ride-to { width: 15rem; min-width: 0; padding-left: 0.9rem; border-left: 1px solid var(--hover); }
+.ride-to > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ride-to small { color: var(--muted); font-size: 0.875rem; }
+.ride-to.tone-bad > span { color: var(--bad); }
+
 .photo-flash { position: absolute; inset: 0; background: #fff; pointer-events: none; animation: flash 0.45s ease-out forwards; }
 @keyframes flash { from { opacity: 0.85; } to { opacity: 0; } }
 

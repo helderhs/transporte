@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { pieceGeom } from '@engine/rail/track';
 import type { World } from '@engine/world/World';
+import { GhostModels, type PreviewArrow, type PreviewModel } from './ghost';
 import { ELEV } from './terrain';
 
 export interface PreviewTile {
@@ -47,6 +48,7 @@ export class BuildOverlay {
   private tilesGroup = new THREE.Group();
   private linesGroup = new THREE.Group();
   private cornersGroup = new THREE.Group();
+  private ghosts = new GhostModels();
   private area: THREE.Mesh | null = null;
   private areaKey = '';
   private areaMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
@@ -54,7 +56,7 @@ export class BuildOverlay {
 
   constructor() {
     this.group.renderOrder = 8;
-    this.group.add(this.tilesGroup, this.linesGroup, this.cornersGroup);
+    this.group.add(this.tilesGroup, this.linesGroup, this.cornersGroup, this.ghosts.group);
   }
 
   private getMat(color: number, opacity: number): THREE.MeshBasicMaterial {
@@ -77,10 +79,25 @@ export class BuildOverlay {
     this.tilesGroup.clear();
     this.linesGroup.clear();
     this.cornersGroup.clear();
+    this.ghosts.commit();
   }
 
-  render(w: World, tiles: PreviewTile[], pieces: PreviewPiece[], lines: PreviewLine[], corners: PreviewCorner[] = []) {
+  render(
+    w: World,
+    tiles: PreviewTile[],
+    pieces: PreviewPiece[],
+    lines: PreviewLine[],
+    corners: PreviewCorner[] = [],
+    models: PreviewModel[] = [],
+    arrows: PreviewArrow[] = [],
+  ) {
     this.clear();
+
+    // as construções ficam no canto mais alto do tile, onde a fundação vai chegar
+    const top = (x: number, y: number) => Math.max(...w.tileCorners(x, y)) * ELEV;
+    for (const p of models) this.ghosts.add(p, top(p.x, p.y));
+    for (const a of arrows) this.ghosts.addArrow(a, top(a.x, a.y));
+    this.ghosts.commit();
 
     const zLocal = (tx: number, ty: number, u: number, v: number) => {
       if (!w.inside(tx, ty)) return 0;
@@ -189,6 +206,7 @@ export class BuildOverlay {
   }
 
   dispose() {
+    this.ghosts.dispose();
     this.area?.geometry.dispose();
     this.areaMat.dispose();
     for (const m of this.matCache.values()) m.dispose();

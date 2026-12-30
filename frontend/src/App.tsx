@@ -7,6 +7,7 @@ import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
 import { PhotoBar } from './components/PhotoBar';
+import { RideBar } from './components/RideBar';
 import { SidePanels } from './components/SidePanels';
 import { SkyClock } from './components/SkyClock';
 import { VehiclePanel } from './components/VehiclePanel';
@@ -70,6 +71,7 @@ const INITIAL: GameUIState = {
   cursorTag: null,
   toasts: [],
   photo: false,
+  ride: null,
   dialog: null,
   steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, earned: false },
 };
@@ -99,6 +101,9 @@ export default function App() {
   const [prefs, setPrefs] = usePrefs();
 
   useEffect(() => {
+    // no desenvolvimento, salvar um arquivo monta a cena de novo com o App no lugar: voltando a "carregando", os efeitos
+    // abaixo rodam outra vez e a cena nova recebe volume e tamanho da interface (senão ficava muda)
+    setLoading(true);
     const cancel = afterPaint(() => {
       if (!hostRef.current) return;
       const scene = new Scene3D(hostRef.current, setUi, prefs.graphics, prefs.company);
@@ -155,9 +160,11 @@ export default function App() {
     });
   };
 
+  const riding = ui.ride && ui.vehicles.find((v) => v.key === ui.ride!.key);
+
   return (
     <div
-      className={`app ${ui.photo ? 'photo' : ''}`}
+      className={`app ${ui.photo ? 'photo' : ui.ride ? 'riding' : ''}`}
       style={{ '--company': hexColor(prefs.company) } as CSSProperties}
       onClickCapture={(e) => {
         if ((e.target as HTMLElement).closest('button')) s()?.audio.play('click');
@@ -193,7 +200,7 @@ export default function App() {
         </button>
       </div>
 
-      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onVisit={(k, id) => s()?.visit(k, id)} />
+      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} />
 
       <SidePanels
         ui={ui}
@@ -217,6 +224,7 @@ export default function App() {
           onReverse={(k) => s()?.reverseTrain(k)}
           onSendToDepot={(k) => s()?.sendToDepot(k)}
           onFollow={(k) => s()?.follow(k)}
+          onRide={(k) => s()?.ride(k)}
           onLocate={(k) => s()?.focusVehicle(k)}
           onSell={(k) => s()?.sellVehicle(k)}
           onOrder={(k, a) => s()?.editOrders(k, a)}
@@ -305,6 +313,7 @@ export default function App() {
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}
+      {riding && <RideBar v={riding} view={ui.ride!.view} onView={() => s()?.toggleRideView()} onClose={() => s()?.stopRide()} />}
       {loading && <LoadingScreen />}
     </div>
   );

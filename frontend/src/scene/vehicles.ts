@@ -21,6 +21,11 @@ export const HEADLIGHT_BEAM_MAT = new THREE.MeshBasicMaterial({
   blending: THREE.AdditiveBlending,
   side: THREE.DoubleSide,
 });
+// some colado na câmera: de dentro da cabine o facho do próprio trem viraria uma cortina na frente da tela
+HEADLIGHT_BEAM_MAT.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying float vNear;').replace('#include <project_vertex>', '#include <project_vertex>\nvNear = -mvPosition.z;');
+  shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vNear;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= smoothstep(0.3, 1.3, vNear);');
+};
 
 const MATS = { paint: PAINT_MAT, metal: METAL_MAT, light: LIGHT_MAT, cabin: CABIN_MAT, beam: HEADLIGHT_BEAM_MAT };
 type Slot = keyof typeof MATS;

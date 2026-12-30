@@ -17,6 +17,7 @@ const HELP: [string, [string[], string][]][] = [
       [['Roda'], 'Aproximar no cursor'],
       [['W', 'A', 'S', 'D'], 'Mover (Shift acelera)'],
       [['Q', 'E'], 'Girar'],
+      [['C'], 'Ver da cabine do veículo aberto'],
     ],
   ],
   [

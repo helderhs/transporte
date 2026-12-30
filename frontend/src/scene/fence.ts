@@ -9,7 +9,8 @@ import { StripBuilder, type PathPoint } from './strips';
 import { ELEV } from './terrain';
 
 /**
- * Cerca da ferrovia, na cor de quem é dono: acompanha a borda de fora da via, inclusive nas curvas. Trilhos vizinhos do mesmo
+ * Cerca da ferrovia: mourões de madeira e uma travessa fina na cor de quem é dono, discreta de propósito. Acompanha a borda de fora
+ * da via, inclusive nas curvas. Trilhos vizinhos do mesmo
  * dono ficam dentro de uma cerca só; ela abre na passagem de nível, no túnel e na ponte (que têm a própria faixa colorida).
  */
 
@@ -28,9 +29,11 @@ const EPS = 0.015;
 const SCRAP = 0.9;
 /** pontinha de cerca que sobra na raiz de um desvio */
 const STUB = 0.15;
-const POST_STEP = 0.25;
+const POST_STEP = 0.5;
 
-const POST = new THREE.Color(0xece7db);
+const POST = new THREE.Color(0x75695a);
+/** a travessa colorida: meia largura e altura */
+const RAIL = { half: 0.009, y0: 0.088, y1: 0.108 };
 
 interface Way {
   x: number;
@@ -81,9 +84,11 @@ function groupOf(r: Run): Run {
 
 const offsetAt = (dx: number, dy: number) => OFFSET_DIAGONAL + (OFFSET - OFFSET_DIAGONAL) * Math.abs(dx * dx - dy * dy);
 
-/** A via b é a continuação suave da a, no tile seguinte? */
+/** A via b é a continuação suave da a, no tile seguinte? (numa dobra em ângulo reto não: a cerca de dentro se cruzaria) */
 function continues(a: Way, b: Way) {
   if (a.x === b.x && a.y === b.y) return false;
+  const [ax, ay, bx, by] = [a, b].flatMap(({ curve: c }) => [(c.b[0] - c.a[0]) / c.len, (c.b[1] - c.a[1]) / c.len]);
+  if (Math.abs(ax * bx + ay * by) < 0.3) return false;
   for (const [p, t] of [[a.curve.a, a.curve.t0], [a.curve.b, a.curve.t1]]) {
     for (const [q, u] of [[b.curve.a, b.curve.t0], [b.curve.b, b.curve.t1]]) {
       if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01 && Math.abs(t[0] * u[0] + t[1] * u[1]) > 0.97) return true;
@@ -360,14 +365,9 @@ export function buildFences(w: World, bounds: TileBounds): Fences {
     const strip: PathPoint[] = right ? path : [...path].reverse();
     const low = run.platform;
 
-    if (low) {
-      bar(near, strip, 0.009, 0.03, 0.045, OWN);
-      bar(near, strip, 0.014, 0.075, 0.1, OWN);
-    } else {
-      bar(near, strip, 0.017, DOWN, 0.045, OWN);
-      bar(near, strip, 0.014, 0.1, 0.13, OWN);
-    }
-    bar(far, strip, 0.045, low ? 0.02 : DOWN, low ? 0.1 : 0.13, OWN);
+    bar(near, strip, RAIL.half, RAIL.y0, RAIL.y1, OWN);
+    // mais larga que a travessa: fina assim, sumiria antes de dar para reconhecer a cor
+    bar(far, strip, 0.034, 0.06, RAIL.y1, OWN);
 
     // mourões a passos iguais dentro do trecho
     let len = 0;
@@ -382,19 +382,18 @@ export function buildFences(w: World, bounds: TileBounds): Fences {
       const p = path[seg];
       const q = path[seg + 1];
       const mid = { ...p, x: p.x + (q.x - p.x) * f, z: p.z + (q.z - p.z) * f, y: p.y + (q.y - p.y) * f };
-      if (low) post(near, mid, 0.01, 0, 0.09, POST);
-      else post(near, mid, 0.016, 0, 0.146, POST);
+      post(near, mid, low ? 0.009 : 0.013, low ? 0 : DOWN, RAIL.y1 + (low ? -0.006 : 0.014), POST);
     }
     // ponta solta: pilar com a tampa colorida
     for (const k of [0, 1] as const) {
       if (run.end[k] === 'joined' || low) continue;
       const p = path[k ? path.length - 1 : 0];
       if (run.end[k] === 'corner') {
-        post(near, p, 0.018, DOWN, 0.15, POST);
+        post(near, p, 0.014, DOWN, RAIL.y1 + 0.014, POST);
         continue;
       }
-      post(near, p, 0.028, DOWN, 0.17, POST);
-      post(near, p, 0.036, 0.17, 0.2, OWN);
+      post(near, p, 0.018, DOWN, 0.125, POST);
+      post(near, p, 0.022, 0.125, 0.145, OWN);
     }
   }
 

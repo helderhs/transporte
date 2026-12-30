@@ -374,13 +374,16 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   const water = new Water(N, shoreTex);
 
   let skirtGroup = buildDioramaSkirt(w, smoothH, stride, N, tex);
-  let foundGroup = buildFoundations(w, tex);
+  // a mesma pedra a partida toda: criada na hora em que a primeira casa pede fundação, travava o jogo compilando o shader
+  const foundGeo = markShared(new THREE.BoxGeometry(0.995, 1, 0.995));
+  const foundMat = markShared(new THREE.MeshStandardMaterial({ map: tex.stoneMap, bumpMap: tex.stoneBump, bumpScale: 0.05, roughness: 0.9 }));
+  let foundGroup = buildFoundations(w, foundGeo, foundMat);
 
   const group = new THREE.Group();
   group.add(chunksGroup, skirtGroup, foundGroup, water.mesh);
 
   // Picking O(1) via raymarch na superfície (com bissecção para exatidão nos morros e rampas)
-  const hitBox = new THREE.Box3(new THREE.Vector3(0, -1, 0), new THREE.Vector3(N, Math.max(8, (w.maxHeight + 2) * ELEV), N));
+  const hitBox = new THREE.Box3(new THREE.Vector3(0, -1, 0), new THREE.Vector3(N, 1, N));
   const hitPt = new THREE.Vector3();
   const sampleH = (fx: number, fy: number) => {
     const x = Math.max(0, Math.min(N - 0.001, fx));
@@ -389,13 +392,20 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   };
 
   const pickRay = (ray: THREE.Ray, out: THREE.Vector3): boolean => {
-    hitBox.max.y = Math.max(8, (w.maxHeight + 2) * ELEV);
-    if (!ray.intersectBox(hitBox, hitPt)) return false;
-    const tStart = Math.max(0, hitPt.clone().sub(ray.origin).dot(ray.direction));
+    hitBox.max.y = (w.maxHeight + 2) * ELEV;
+    // com a câmera baixa ela já está dentro da caixa, e o ponto que `intersectBox` devolve é o da saída: começa nela mesma
+    let tStart = 0;
+    if (!hitBox.containsPoint(ray.origin)) {
+      if (!ray.intersectBox(hitBox, hitPt)) return false;
+      tStart = hitPt.distanceTo(ray.origin);
+    }
     const tEnd = tStart + N * 2.2;
-    const step = 0.75;
+    // quanto o raio pode chegar mais perto do chão a cada passo: a descida dele mais a subida da encosta mais forte
+    const closing = Math.abs(ray.direction.y) + Math.hypot(ray.direction.x, ray.direction.z) * ELEV * 1.5;
+    let step = 0;
     let prevT = tStart;
     for (let t = tStart; t <= tEnd; t += step) {
+      step = 0.25;
       const px = ray.origin.x + ray.direction.x * t;
       const py = ray.origin.y + ray.direction.y * t;
       const pz = ray.origin.z + ray.direction.z * t;
@@ -404,10 +414,13 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         prevT = t;
         continue;
       }
-      if (py <= sampleH(px, pz)) {
+      const gap = py - sampleH(px, pz);
+      // longe do chão anda mais; rente a ele, devagar, para não pular a crista de um morro
+      step = THREE.MathUtils.clamp((gap - 2 * ELEV) / closing, THREE.MathUtils.clamp(gap / closing, 0.04, 0.25), 8);
+      if (gap <= 0) {
         let lo = prevT;
         let hi = t;
-        for (let k = 0; k < 7; k++) {
+        for (let k = 0; k < 10; k++) {
           const mid = (lo + hi) * 0.5;
           const mx = ray.origin.x + ray.direction.x * mid;
           const my = ray.origin.y + ray.direction.y * mid;
@@ -452,7 +465,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
     group.remove(foundGroup);
     disposeObject3D(foundGroup);
-    foundGroup = buildFoundations(w, tex);
+    foundGroup = buildFoundations(w, foundGeo, foundMat);
     group.add(foundGroup);
   };
 
@@ -474,6 +487,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       disposeObject3D(chunksGroup);
       disposeObject3D(skirtGroup);
       disposeObject3D(foundGroup);
+      foundGeo.dispose();
+      foundMat.dispose();
       mat.dispose();
       water.dispose();
       shoreTex.dispose();
@@ -545,7 +560,7 @@ function buildDioramaSkirt(w: World, smoothH: Float32Array, stride: number, N: n
   return g;
 }
 
-function buildFoundations(w: World, tex: ProceduralTextures): THREE.Group {
+function buildFoundations(w: World, geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Group {
   const N = w.size;
   const tiles: { x: number; y: number; top: number; low: number }[] = [];
   for (let y = 0; y < N; y++) {
@@ -559,16 +574,9 @@ function buildFoundations(w: World, tex: ProceduralTextures): THREE.Group {
     }
   }
   const group = new THREE.Group();
-  if (!tiles.length) return group;
-
-  const geo = new THREE.BoxGeometry(0.995, 1, 0.995);
-  const mat = new THREE.MeshStandardMaterial({
-    map: tex.stoneMap,
-    bumpMap: tex.stoneBump,
-    bumpScale: 0.05,
-    roughness: 0.9,
-  });
-  const mesh = new THREE.InstancedMesh(geo, mat, tiles.length);
+  // existe mesmo vazia, para o material já entrar na tela de carregamento (`warmUp`)
+  const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, tiles.length));
+  mesh.count = tiles.length;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   const dummy = new THREE.Object3D();

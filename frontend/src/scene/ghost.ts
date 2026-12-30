@@ -1,0 +1,175 @@
+import * as THREE from 'three';
+import { EDGE_DX, EDGE_DY } from '@engine/world/types';
+import { markShared } from './dispose';
+import { LiveBatch } from './instances';
+import { companyPaint } from './livery';
+import { buildDepot3D, buildRoadStop3D, stationModel } from './network';
+import { GAUGE } from './rails';
+
+/** Construções que aparecem como maquete antes de existir. */
+export type GhostKind = 'station' | 'freight' | 'raildepot' | 'garage' | 'bus' | 'truck';
+
+export interface PreviewModel {
+  kind: GhostKind;
+  x: number;
+  y: number;
+  /** Para onde aponta (borda 0–3): o rumo dos trilhos da estação ou o lado do portão. */
+  dir: number;
+  ok: boolean;
+}
+
+/** Seta logo depois da borda `dir` do tile: por ali entra o trem (ou saem os veículos). */
+export interface PreviewArrow {
+  x: number;
+  y: number;
+  dir: number;
+  /** já há trilho (ou rua) chegando nessa borda */
+  linked: boolean;
+  ok: boolean;
+}
+
+// sem luz de propósito: a prévia precisa ser legível também à noite
+const GHOST_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88 }));
+const ARROW_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
+
+const FREE = new THREE.Color(0.8, 0.95, 1.12);
+const BLOCKED = new THREE.Color(1.15, 0.36, 0.32);
+const WHITE = new THREE.Color(0xffffff);
+const LINKED = new THREE.Color(0x6dffaa);
+
+const COMPANY_TINT = new THREE.Color(0xeaf3ff);
+
+/** Funde um modelo numa malha só, com a luz já na cor de cada vértice; vidro fica de fora, para se ver o que está embaixo. */
+function ghostGeometry(root: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const pos: number[] = [];
+  const col: number[] = [];
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const nm = new THREE.Matrix3();
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    if (!mat.transparent) {
+      const color = mat.color.r < 0 ? COMPANY_TINT : mat.color;
+      const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
+      nm.getNormalMatrix(mesh.matrixWorld);
+      for (let k = 0; k < geo.attributes.position.count; k++) {
+        v.fromBufferAttribute(geo.attributes.position, k).applyMatrix4(mesh.matrixWorld);
+        n.fromBufferAttribute(geo.attributes.normal, k).applyMatrix3(nm).normalize();
+        const light = 0.66 + 0.34 * Math.max(0, n.y) + 0.1 * n.x + 0.05 * n.z;
+        pos.push(v.x, v.y, v.z);
+        col.push(color.r * light, color.g * light, color.b * light);
+      }
+      if (geo !== mesh.geometry) geo.dispose();
+    }
+    if (!mesh.geometry.userData.shared) mesh.geometry.dispose();
+  });
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return out;
+}
+
+/** Trilho reto do tile, ao longo de x. */
+function trackModel() {
+  const g = new THREE.Group();
+  const box = (l: number, h: number, w: number, x: number, y: number, z: number, color: number) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(l, h, w), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    g.add(m);
+  };
+  box(1, 0.024, 0.36, 0, 0.012, 0, 0x8d857a);
+  for (let k = 0; k < 10; k++) box(0.045, 0.024, 0.29, (k + 0.5) / 10 - 0.5, 0.034, 0, 0x5b4636);
+  for (const s of [-GAUGE, GAUGE]) box(1, 0.026, 0.026, 0, 0.058, s, 0xf2f6fa);
+  return g;
+}
+
+const MODELS: Record<GhostKind, () => THREE.Object3D> = {
+  station: () => new THREE.Group().add(stationModel(false, companyPaint(1)), trackModel()),
+  freight: () => new THREE.Group().add(stationModel(true, companyPaint(1)), trackModel()),
+  raildepot: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 1)),
+  garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0)),
+  bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [])),
+  truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [])),
+};
+
+function at0(draw: (g: THREE.Group) => void) {
+  const g = new THREE.Group();
+  draw(g);
+  return g;
+}
+
+/** Duas pontas de seta deitadas, apontando para +x a partir da borda do tile, com contorno escuro para ler em qualquer chão. */
+function arrowGeometry() {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const chevron = (x: number, half: number, thick: number, y: number, c: number) => {
+    const tip = half * 0.8;
+    for (const s of [-1, 1]) {
+      const a = [x, half * s];
+      const b = [x + thick, half * s];
+      const d = [x + tip, 0];
+      const e = [x + tip + thick, 0];
+      const tri = [a, b, e, a, e, d];
+      for (const [px, pz] of s > 0 ? tri : tri.reverse()) {
+        pos.push(px, y, pz);
+        col.push(c, c, c);
+      }
+    }
+  };
+  for (const x of [0.62, 0.86]) chevron(x - 0.035, 0.27, 0.2, 0, 0.05);
+  for (const x of [0.62, 0.86]) chevron(x, 0.235, 0.125, 0.001, 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+
+/** As maquetes e as setas da prévia de construção, num desenho por tipo. */
+export class GhostModels {
+  readonly group = new THREE.Group();
+  private models = new Map<GhostKind, LiveBatch>();
+  private arrows: LiveBatch;
+  private geos: THREE.BufferGeometry[] = [];
+  private m = new THREE.Matrix4();
+
+  constructor() {
+    // as setas vêm por último: o portão virado para trás continua indicado por cima do telhado
+    this.arrows = this.batch(arrowGeometry(), ARROW_MAT, 11);
+    for (const kind of Object.keys(MODELS) as GhostKind[]) this.models.set(kind, this.batch(ghostGeometry(MODELS[kind]()), GHOST_MAT, 10));
+    this.commit();
+  }
+
+  private batch(geo: THREE.BufferGeometry, mat: THREE.Material, order: number) {
+    this.geos.push(geo);
+    const b = new LiveBatch([{ geo, mat, castShadow: false }], true);
+    b.group.renderOrder = order;
+    this.group.add(b.group);
+    return b;
+  }
+
+  private place(x: number, y: number, z: number, dir: number) {
+    return this.m.makeRotationY(Math.atan2(-EDGE_DY[dir], EDGE_DX[dir])).setPosition(x + 0.5, z, y + 0.5);
+  }
+
+  add(p: PreviewModel, z: number) {
+    this.models.get(p.kind)!.add(this.place(p.x, p.y, z + 0.012, p.dir), p.ok ? FREE : BLOCKED);
+  }
+
+  addArrow(a: PreviewArrow, z: number) {
+    this.arrows.add(this.place(a.x, a.y, z + 0.1, a.dir), !a.ok ? BLOCKED : a.linked ? LINKED : WHITE);
+  }
+
+  /** Mostra o que entrou desde a última vez (nada = apaga). */
+  commit() {
+    this.arrows.commit();
+    for (const b of this.models.values()) b.commit();
+  }
+
+  dispose() {
+    for (const b of [this.arrows, ...this.models.values()]) b.dispose();
+    for (const g of this.geos) g.dispose();
+  }
+}

@@ -288,6 +288,8 @@ export interface GameUIState {
   cursorTag: CursorTagData | null;
   toasts: ToastItem[];
   photo: boolean;
+  /** viajando com um veículo: na cabine ou por trás dele */
+  ride: { key: string; view: 'cab' | 'chase' } | null;
   dialog: DialogId | null;
   steps: FirstSteps;
 }

@@ -1,4 +1,4 @@
-import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront } from 'lucide-react';
+import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, Video } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
@@ -106,6 +106,18 @@ function Pace({ v }: { v: VehicleRowData }) {
   return v.speedKmh > 0 ? <em>{v.speedKmh} km/h</em> : null;
 }
 
+/** Linha da frota, com o botão que leva a câmera para a cabine antes do nome (por cima da linha, que já é um botão). */
+function FleetItem(p: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void; onRide: (key: string) => void }) {
+  return (
+    <div className="fleet-item">
+      <FleetRow {...p} />
+      <button className="fleet-ride" onClick={() => p.onRide(p.v.key)} title="Ver da cabine" aria-label={`Ver da cabine de ${p.v.name}`}>
+        <Video size={15} />
+      </button>
+    </div>
+  );
+}
+
 function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void }) {
   const load = `${fmtInt(v.load)}/${fmtInt(v.capacity)}`;
   if (fleetKind(v) === 'road')
@@ -151,11 +163,12 @@ export interface DirectoryProps {
   ui: GameUIState;
   onTab: (tab: ListTab | null) => void;
   onSelect: (key: string) => void;
+  onRide: (key: string) => void;
   onVisit: (kind: PlaceKind, id: number) => void;
 }
 
 /** Listas da companhia e do mapa: frota, estações, cidades e indústrias. */
-export function Directory({ ui, onTab, onSelect, onVisit }: DirectoryProps) {
+export function Directory({ ui, onTab, onSelect, onRide, onVisit }: DirectoryProps) {
   const { directory: d, list } = ui;
   const [fleet, setFleet] = useState<FleetKind>('rail');
   // abrir um veículo pelo mapa mostra a aba dele
@@ -204,7 +217,7 @@ export function Directory({ ui, onTab, onSelect, onVisit }: DirectoryProps) {
             columns={FLEET_COLS}
             grid="g-fleet"
             empty={FLEET_TABS.find((t) => t.id === fleet)!.empty}
-            row={(v) => <FleetRow key={v.key} v={v} selected={opened?.key === v.key} onSelect={onSelect} />}
+            row={(v) => <FleetItem key={v.key} v={v} selected={opened?.key === v.key} onSelect={onSelect} onRide={onRide} />}
           />
         </>
       )}

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { curveAt, piecesAtEdge, trackCurve, trackLinked } from '@engine/rail/curve';
+import { curveAt, leadsEdge, piecesAtEdge, trackCurve, trackLinked } from '@engine/rail/curve';
 import { bit, PIECE_EDGES } from '@engine/rail/track';
 import { Obj } from '@engine/world/types';
 import type { World } from '@engine/world/World';
@@ -61,7 +61,7 @@ export class RailBuilder {
       const world = (px: number, pz: number): [number, number] => [px, pz * 2];
       // fim de linha: o lastro desce num talude
       const cap = (q: PathPoint, sign: number, e: number) =>
-        !trackLinked(w, x, y, e) && t1 - t0 === 1 ? { ...q, x: q.x + q.nz * 0.1 * sign, z: q.z - q.nx * 0.1 * sign } : null;
+        !trackLinked(w, x, y, e) && leadsEdge(track, p, e) && t1 - t0 === 1 ? { ...q, x: q.x + q.nz * 0.1 * sign, z: q.z - q.nx * 0.1 * sign } : null;
       const c0 = cap(path[0], -1, e0);
       const c1 = cap(path[steps], 1, e1);
       const T = TINT;

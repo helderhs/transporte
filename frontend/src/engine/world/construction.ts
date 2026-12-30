@@ -258,6 +258,46 @@ export function checkStationTile(w: World, x: number, y: number, axis: number): 
   return { ok: true, cost: COST.station + clearCost(w, i) + (fnd ? COST.foundation : 0) };
 }
 
+/** Há trilho (ou um portão de depósito) do tile vizinho encostando na borda `e` de (x, y)? */
+export function railReaches(w: World, x: number, y: number, e: number): boolean {
+  const nx = x + EDGE_DX[e];
+  const ny = y + EDGE_DY[e];
+  if (!w.inside(nx, ny)) return false;
+  const n = w.idx(nx, ny);
+  const back = opposite(e);
+  if (w.obj[n] === Obj.RailDepot && w.railDepots[w.objData[n]]?.dir !== back) return false;
+  return PIECE_EDGES.some((edges, p) => (w.track[n] & bit(p)) !== 0 && (edges[0] === back || edges[1] === back));
+}
+
+/**
+ * Para que lado deitar uma estação nesses tiles, quando o jogador não escolheu: segue o trilho que já está embaixo, depois o que
+ * chega de fora, depois o lado mais comprido, depois a linha ou plataforma paralela ao lado; sem pista nenhuma, repete a última.
+ */
+export function stationAxisFor(w: World, tiles: readonly { x: number; y: number }[], last: 0 | 1): 0 | 1 {
+  const under = [0, 0];
+  const joins = [0, 0];
+  const beside = [0, 0];
+  const mine = new Set(tiles.map((t) => w.idx(t.x, t.y)));
+  for (const t of tiles) {
+    const bits = w.track[w.idx(t.x, t.y)];
+    if (bits === bit(TRACK_X)) under[0]++;
+    else if (bits === bit(TRACK_Y)) under[1]++;
+    for (let e = 0; e < 4; e++) {
+      const nx = t.x + EDGE_DX[e];
+      const ny = t.y + EDGE_DY[e];
+      if (!w.inside(nx, ny) || mine.has(w.idx(nx, ny))) continue;
+      const along = e === SE || e === NW ? 0 : 1;
+      if (railReaches(w, t.x, t.y, e)) joins[along]++;
+      else if (w.track[w.idx(nx, ny)] === bit(along ? TRACK_X : TRACK_Y)) beside[1 - along]++;
+    }
+  }
+  const xs = tiles.map((t) => t.x);
+  const ys = tiles.map((t) => t.y);
+  const shape = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  for (const [a, b] of [under, joins, shape, beside]) if (a !== b) return a > b ? 0 : 1;
+  return last;
+}
+
 /** Estação vizinha (encostada) a algum dos tiles — junta automaticamente, como no OpenTTD. */
 export function adjacentStation(w: World, tiles: { x: number; y: number }[]): number {
   for (const t of tiles) {
