@@ -5,7 +5,7 @@ import { across, onLeftHalf } from './layout';
 import type { Seg } from './track';
 
 /** A cada sinal de mão dupla, andar nas vias da esquerda: pode, mas elas ficam melhor para quem vem de frente. */
-const LEFT_COST = 15;
+export const LEFT_COST = 15;
 
 /** Quanto custa percorrer o trecho; curvas fechadas custam um pouco mais (o trem desacelera nelas). */
 const segCost = (w: World, s: Seg) => s.len + (s.piece >= 2 ? 0.15 : 0) + (signalOn(w, s) === SIG_BOTH && onLeftHalf(w, s) ? LEFT_COST : 0);

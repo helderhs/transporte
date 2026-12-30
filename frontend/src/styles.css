@@ -870,8 +870,23 @@ kbd {
 
 /* ------------------------------------------------------------ chat */
 
-/* Largura e altura cabem entre a borda e a barra de ferramentas, que ocupa uns 52rem no meio e, com muitas opções, deixa 16rem de cada lado. */
-.app { --chat-h: min(20rem, 42vh); --chat-lift: 0rem; }
+/* No tamanho normal o chat cabe entre a borda e a barra de ferramentas, que ocupa uns 52rem no meio e, com muitas opções, deixa 16rem de
+   cada lado. Aumentado (--chat-w e --chat-h, postos por `Chat.tsx`), sobe para passar por cima dela assim que não couber mais ao lado. */
+.app {
+  /* a largura livre ao lado da barra */
+  --chat-room: calc(50vw - 27.5rem);
+  /* quanto está acima da borda de baixo, e quanto precisa para passar da barra */
+  --chat-base: 0rem;
+  --chat-over: 5.25rem;
+  --chat-width: clamp(15rem, var(--chat-w, clamp(15rem, 50vw - 39.7rem, 22rem)), min(40rem, 100vw - 21.5rem));
+  --chat-lift: clamp(var(--chat-base), var(--chat-base) + (var(--chat-width) - var(--chat-room)) * 1000, var(--chat-over));
+  --chat-top: calc(100vh - 5rem);
+  --chat-height: clamp(12rem, var(--chat-h, min(20rem, 42vh)), var(--chat-top) - var(--chat-lift));
+}
+.app:has(.toolbar) { --chat-room: clamp(15.1rem, 50vw - 39.6rem, 22.1rem); --chat-over: 9.9rem; }
+/* a coluna é dividida com a janela aberta, que fica com metade, ou com o roteiro, que dá lugar ao chat aumentado */
+.app:has(.steps):not(:has(.chat.tall)) { --chat-top: calc(100vh - 24.5rem); }
+.app:has(.win) { --chat-top: calc((100vh - 5.5rem + var(--chat-lift)) / 2); }
 .chat { position: absolute; z-index: 3; left: var(--gap); bottom: var(--gap); }
 .chat:not(.open) { display: flex; align-items: flex-end; gap: 0.4rem; pointer-events: none; }
 .chat:not(.open) > * { pointer-events: auto; }
@@ -885,9 +900,19 @@ kbd {
 .chat ~ .tile-info { left: calc(var(--gap) + 3.15rem); }
 .chat:has(.chat-peek) ~ .tile-info, .chat.open ~ .tile-info { display: none; }
 
-.chat.open { bottom: calc(var(--gap) + var(--chat-lift)); display: flex; flex-direction: column; width: clamp(15rem, 50vw - 39.7rem, 22rem); height: var(--chat-h); animation: rise 0.14s ease-out; }
-/* a janela aberta divide a coluna com o chat */
-.chat.open ~ .win { max-height: calc(100vh - 5.5rem - var(--chat-h) - var(--chat-lift)); }
+.chat.open { bottom: calc(var(--gap) + var(--chat-lift)); display: flex; flex-direction: column; width: var(--chat-width); height: var(--chat-height); animation: rise 0.14s ease-out; }
+.chat.open ~ .win { max-height: calc(100vh - 5.5rem - var(--chat-height) - var(--chat-lift)); }
+.chat.tall ~ .steps { display: none; }
+/* bordas de arrastar */
+.chat-edge { position: absolute; touch-action: none; }
+.chat-edge.top { inset: -0.25rem 1rem auto 0; height: 0.5rem; cursor: ns-resize; }
+.chat-edge.right { inset: 1rem -0.25rem 0 auto; width: 0.5rem; cursor: ew-resize; }
+.chat-edge.corner { top: -0.35rem; right: -0.35rem; width: 1.1rem; height: 1.1rem; cursor: nesw-resize; }
+.chat-edge::after { content: ''; position: absolute; border-radius: 2px; background: var(--muted); opacity: 0; transition: opacity 0.12s; }
+.chat-edge.top::after { inset: 0.15rem 0 auto 0.5rem; height: 3px; }
+.chat-edge.right::after { inset: 0 0.15rem 0.5rem auto; width: 3px; }
+.chat-edge.corner::after { inset: 0.25rem 0.25rem auto auto; width: 0.7rem; height: 0.7rem; border: 3px solid var(--muted); border-width: 3px 3px 0 0; border-radius: 0 0.5rem 0 0; background: none; }
+.chat-edge:hover::after, .chat-edge:active::after { opacity: 1; }
 .chat header { flex: none; display: flex; align-items: center; gap: 0.45rem; padding: 0.35rem 0.4rem 0.35rem 0.8rem; border-bottom: 1px solid var(--line); }
 .chat header svg { flex: none; color: var(--muted); }
 .chat header span { flex: 1; overflow: hidden; color: var(--muted); font-size: 0.875rem; text-overflow: ellipsis; white-space: nowrap; }
@@ -1044,6 +1069,7 @@ kbd {
 
 @media (max-width: 1360px) {
   .dock-btn { width: 3.6rem; }
+  .app:not(:has(.toolbar)) { --chat-room: calc(50vw - 24.9rem); }
   .fps { display: none; }
   .tile-info { display: none; }
 }
@@ -1077,12 +1103,12 @@ kbd {
 }
 /* nem o chat cabe ao lado da barra: a conversa e o recado sobem, o botão fica */
 @media (max-width: 1260px) {
-  .app { --chat-lift: 5.25rem; }
+  .app { --chat-base: 5.25rem; }
   .chat-peek { position: absolute; left: 0; bottom: 5.25rem; width: 15rem; max-width: none; }
   .chat:has(.chat-peek) ~ .win { max-height: calc(100vh - 16rem); }
 }
 @media (max-width: 1560px) {
-  [data-ui='large'] .app { --chat-lift: 5.25rem; }
+  [data-ui='large'] .app { --chat-base: 5.25rem; }
   [data-ui='large'] .chat-peek { position: absolute; left: 0; bottom: 5.25rem; width: 15rem; max-width: none; }
   [data-ui='large'] .chat:has(.chat-peek) ~ .win { max-height: calc(100vh - 16rem); }
 }

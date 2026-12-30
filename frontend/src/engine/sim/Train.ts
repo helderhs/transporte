@@ -10,7 +10,7 @@ import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
 import { CAR_SPECS, CARGO_WEIGHT, carSprite, type Car, type CarSpec, type CarSpecId } from './catalog';
 import { evalCond, nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
-import { backHome, blockerId, busyCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
+import { backHome, blockerId, choiceCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
 import { railNet, segKey, signalAgainst } from './signals';
 
 export type { LoadMode, Order, UnloadMode } from './orders';
@@ -860,7 +860,7 @@ function plan(w: World, t: Train, rng: Rng, trains: readonly Train[]) {
       if (goal) {
         // segue o caminho calculado até o destino; recalcula se saiu dele
         if (!t.route.length || !opts.some((o) => sameSeg(o, t.route[0]))) {
-          t.route = findRoute(w, last, goalTest(w, goal), undefined, (s) => busyCost(w, s, t.id)) ?? [];
+          t.route = findRoute(w, last, goalTest(w, goal), undefined, choiceCost(w, goal, t.id)) ?? [];
           t.lost = !t.route.length;
         }
         routed = opts.find((o) => t.route.length && sameSeg(o, t.route[0]));

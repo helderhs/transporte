@@ -1,7 +1,8 @@
 import { CHAT_MAX, type ChatLine } from '@engine/game/protocol';
-import { MessageCircle, SendHorizontal, X } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Maximize2, MessageCircle, Minimize2, SendHorizontal, X } from 'lucide-react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Pointer } from 'react';
 import { fmtDay, fmtHour } from '../format';
+import { CHAT_H, CHAT_W, type Prefs } from '../prefs';
 import type { WorldStatus } from '../session/Session';
 import type { GameUIState } from '../types';
 
@@ -12,6 +13,10 @@ export interface ChatProps {
   people: GameUIState['people'];
   /** há um diálogo aberto ou o modo foto: o Enter não é do chat */
   away: boolean;
+  /** tamanho escolhido, em rem (0 = o normal) */
+  size: Pick<Prefs, 'chatW' | 'chatH'>;
+  /** 0 = volta ao tamanho normal */
+  onSize: (size: Partial<Pick<Prefs, 'chatW' | 'chatH'>>) => void;
   /** false = não foi (sem conexão) */
   onSay: (text: string) => boolean;
 }
@@ -20,6 +25,64 @@ export interface ChatProps {
 const PEEK = 9000;
 /** falas seguidas da mesma pessoa, dentro disto, saem debaixo do mesmo nome (ms) */
 const TOGETHER = 5 * 60_000;
+/** o tamanho do botão de aumentar (rem) */
+const LARGE = { chatW: 32, chatH: 34 };
+
+const remPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
+
+/**
+ * As bordas de cima e da direita, e o canto entre elas: arrastar muda o tamanho. Durante o arrasto só o estilo muda (o CSS impõe os
+ * limites da tela, em `.app`); ao soltar, fica guardado o tamanho que se vê.
+ */
+function Edges({ onSize }: Pick<ChatProps, 'onSize'>) {
+  const grab = useRef<{ x: number; y: number } | null>(null);
+  const edge = (side: 'top' | 'right' | 'corner') => {
+    const wide = side !== 'top';
+    const tall = side !== 'right';
+    const drop = (e: Pointer<HTMLElement>) => {
+      if (!grab.current) return;
+      grab.current = null;
+      const box = e.currentTarget.parentElement!.getBoundingClientRect();
+      const rem = remPx();
+      onSize({ ...(wide && { chatW: box.width / rem }), ...(tall && { chatH: box.height / rem }) });
+    };
+    return (
+      <i
+        className={`chat-edge ${side}`}
+        title="Arraste para mudar o tamanho"
+        onPointerDown={(e) => {
+          if (e.button) return;
+          // o campo continua com o cursor
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const box = e.currentTarget.parentElement!.getBoundingClientRect();
+          grab.current = { x: box.right - e.clientX, y: box.top - e.clientY };
+        }}
+        onPointerMove={(e) => {
+          if (!grab.current) return;
+          const panel = e.currentTarget.parentElement!;
+          const app = panel.closest<HTMLElement>('.app')!;
+          const box = panel.getBoundingClientRect();
+          const rem = remPx();
+          const set = (name: string, px: number, [min, max]: readonly [number, number]) => app.style.setProperty(name, `${Math.max(min, Math.min(max, px / rem))}rem`);
+          if (wide) set('--chat-w', e.clientX + grab.current.x - box.left, CHAT_W);
+          // já vale durante o arrasto: o roteiro sai da frente
+          if (tall) panel.classList.add('tall');
+          if (tall) set('--chat-h', box.bottom - (e.clientY + grab.current.y), CHAT_H);
+        }}
+        onPointerUp={drop}
+        onPointerCancel={drop}
+      />
+    );
+  };
+  return (
+    <>
+      {edge('top')}
+      {edge('right')}
+      {edge('corner')}
+    </>
+  );
+}
 
 /** até que fala já se leu em cada mundo, guardado neste navegador */
 const seenKey = (world: string) => `kargo.chat.${world}`;
@@ -34,7 +97,7 @@ function readSeen(world: string) {
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
 
 /** O chat do mundo: um botão no canto que abre a conversa. Fechado, mostra por um instante o que alguém acabou de dizer. */
-export function Chat({ world, me, people, away, onSay }: ChatProps) {
+export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps) {
   const { chat } = world;
   const last = chat.at(-1)?.at ?? 0;
   const [open, setOpen] = useState(false);
@@ -81,6 +144,16 @@ export function Chat({ world, me, people, away, onSay }: ChatProps) {
   useLayoutEffect(() => {
     if (open && atEnd.current) log.current!.scrollTop = log.current!.scrollHeight;
   }, [open, last]);
+  // mudou de tamanho: quem estava na última fala continua nela
+  useEffect(() => {
+    const el = log.current;
+    if (!open || !el) return;
+    const watch = new ResizeObserver(() => {
+      if (atEnd.current) el.scrollTop = el.scrollHeight;
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [open]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -127,10 +200,11 @@ export function Chat({ world, me, people, away, onSay }: ChatProps) {
     atEnd.current = true;
   };
   const here = world.online.length;
+  const sized = size.chatW > 0 || size.chatH > 0;
 
   return (
     <section
-      className="chat open panel"
+      className={`chat open panel ${size.chatH ? 'tall' : ''}`}
       aria-label="Chat do mundo"
       onKeyDown={(e) => {
         if (e.key === 'Escape') setOpen(false);
@@ -140,6 +214,12 @@ export function Chat({ world, me, people, away, onSay }: ChatProps) {
         <MessageCircle size={17} />
         <b>Chat</b>
         <span>{here > 1 ? `${here} jogando` : 'só você agora'}</span>
+        <button className="icon-btn" onClick={() => {
+            onSize(sized ? { chatW: 0, chatH: 0 } : LARGE);
+            field.current?.focus();
+          }} title={sized ? 'Voltar ao tamanho normal' : 'Aumentar'} aria-label={sized ? 'Voltar o chat ao tamanho normal' : 'Aumentar o chat'}>
+          {sized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </button>
         <button className="icon-btn" onClick={() => setOpen(false)} title="Fechar (Esc)" aria-label="Fechar o chat">
           <X size={16} />
         </button>
@@ -185,6 +265,7 @@ export function Chat({ world, me, people, away, onSay }: ChatProps) {
           <SendHorizontal size={17} />
         </button>
       </form>
+      <Edges onSize={onSize} />
     </section>
   );
 }

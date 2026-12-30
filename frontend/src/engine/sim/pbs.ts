@@ -1,6 +1,6 @@
 import { goalTest, nextSegs, type Goal } from '../rail/graph';
 import { circles, isBarrier, lineOf, trunkOf, type Line } from '../rail/layout';
-import { findRoute, leftToll, routeCost, sameSeg, search, type Phase } from '../rail/route';
+import { findRoute, LEFT_COST, leftToll, routeCost, sameSeg, search, type Phase } from '../rail/route';
 import { LAYER_DEPOT, LAYER_GROUND, reverseSeg, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, Obj } from '../world/types';
 import type { World } from '../world/World';
@@ -66,6 +66,10 @@ const DETOUR = 12;
 const AVOID_COST = 60;
 /** Peso de cada trecho ocupado depois do pedaço reservado: prefere a via ou a plataforma livre. */
 const BUSY_COST = 2;
+/** O mesmo, para a plataforma de destino em que já há um trem: por uma livre vale a pena dar a volta de `DETOUR`, mesmo pela esquerda. */
+const FULL_COST = DETOUR + LEFT_COST;
+/** Até onde (em trechos vistos) se procura outra plataforma antes de o trem se prender a uma só. */
+const NEAR_NODES = 600;
 
 /** Espera (em segundos) que dá direito a pedir a vez numa via tomada por quem vem de frente. */
 const PATIENCE = 20;
@@ -89,10 +93,19 @@ export function takenBy(w: World, s: Seg, id: number): number {
 }
 
 /** Custo a mais de um trecho ocupado, para quem só está escolhendo o caminho. */
-export const busyCost = (w: World, s: Seg, id: number) => {
+const busyCost = (w: World, s: Seg, id: number) => {
   const o = ownerOf(w, segKey(w, s));
   return o < 0 || o === id ? 0 : BUSY_COST;
 };
+
+/**
+ * Custo a mais de um trecho no caminho até `goal`, para quem só está escolhendo por onde ir. A busca acaba no primeiro quadro da
+ * plataforma, e um trem menor que ela para lá na frente, deixando esse quadro vazio: por isso conta a plataforma inteira.
+ */
+export function choiceCost(w: World, goal: Goal, id: number): (s: Seg) => number {
+  const test = goalTest(w, goal);
+  return (s) => busyCost(w, s, id) + (goal.kind === 'station' && test(s) && !platformFree(w, id, s) ? FULL_COST : 0);
+}
 
 /** Os trens que ocupam ou reservaram algum trecho, por número. */
 const known = new WeakMap<World, Map<number, PbsTrain>>();
@@ -329,7 +342,9 @@ export function waitsFor(w: World, t: PbsTrain): 'oncoming' | 'platform' | 'path
   const at = lineAhead(w, t);
   if (at.opposed) return 'oncoming';
   const goal = t.goals(w)[0]?.goal;
-  return at.last && goal?.kind === 'station' && stationFull(w, t.id, goal.id) ? 'platform' : 'path';
+  // no último sinal antes da plataforma, ou no de antes dos desvios (ver `boxedIn`)
+  const door = (t.route.length ? t.route : t.best).filter((s, k) => k && signalFacing(w, s)).length <= 1;
+  return (at.last || door) && goal?.kind === 'station' && stationFull(w, t.id, goal.id) ? 'platform' : 'path';
 }
 
 /** O caminho já calculado serve enquanto não há desvio pela frente: assim a linha reta não pede busca a cada sinal. */
@@ -348,10 +363,29 @@ function followRoute(w: World, t: PbsTrain, from: Seg): Way | 'wait' | null {
   return null;
 }
 
+/**
+ * Seguir por este caminho seria passar dos desvios só para esperar na porta de uma plataforma ocupada, com a cauda em cima deles?
+ * Melhor esperar aqui mesmo, no sinal de antes: daqui ele ainda entra na que vagar primeiro, e não fecha a passagem das outras.
+ */
+function boxedIn(w: World, t: PbsTrain, from: Seg, way: Way, test: (s: Seg) => boolean): boolean {
+  const { segs, pass } = way;
+  const door = segs[pass];
+  // quem ainda está numa plataforma sai dela, para outro poder entrar; quem cabe depois do desvio não atrapalha ninguém
+  if (fits(w, t, door) || t.segs.some((s) => isStation(w, s)) || platformFree(w, t.id, segs[segs.length - 1])) return false;
+  // há outro sinal mais adiante, ainda antes de algum desvio: dá para escolher lá
+  for (let k = pass + 1, signal = false; k < segs.length; k++) {
+    if (signal && nextSegs(w, segs[k - 1]).filter((o) => !signalAgainst(w, o)).length > 1) return false;
+    signal ||= signalFacing(w, segs[k]);
+  }
+  const other = search(w, from, 2, test, (n) => (sameSeg(n, door) ? null : { phase: 2, cost: 0 }), NEAR_NODES);
+  return !!other && routeCost(w, other.path) <= routeCost(w, segs) + FULL_COST;
+}
+
 /** O caminho de `from` até `goal`. 'wait' = por enquanto não dá; 'none' = não existe caminho. */
 function pathTo(w: World, t: PbsTrain, from: Seg, phase: Phase, first: boolean, goal: Goal): Way | 'wait' | 'none' {
   const test = goalTest(w, goal);
   const platform = goal.kind === 'station';
+  const extra = choiceCost(w, goal, t.id);
   const r = search(
     w,
     from,
@@ -361,7 +395,7 @@ function pathTo(w: World, t: PbsTrain, from: Seg, phase: Phase, first: boolean, 
     (n, prev, at) => {
       const next = step(w, t, n, at, first && prev === from);
       // onde não é preciso estar livre, o que está ocupado só pesa na escolha
-      return next === null ? null : { phase: next, cost: (next ? busyCost(w, n, t.id) : 0) + (segKey(w, n) === t.avoid ? t.shun : 0) };
+      return next === null ? null : { phase: next, cost: (next ? extra(n) : 0) + (segKey(w, n) === t.avoid ? t.shun : 0) };
     },
   );
   // já parado aqui: não procura de novo o que já se sabe que existe
@@ -372,9 +406,11 @@ function pathTo(w: World, t: PbsTrain, from: Seg, phase: Phase, first: boolean, 
     t.best = shortest ?? [];
   }
   if (!shortest) return 'none';
-  if (!r || routeCost(w, r.path) > routeCost(w, shortest) + DETOUR + t.shun + Math.max(t.waiting, t.held)) return 'wait';
+  const worth = platform && !platformFree(w, t.id, shortest[shortest.length - 1]) ? FULL_COST : DETOUR;
+  if (!r || routeCost(w, r.path) > routeCost(w, shortest) + worth + t.shun + Math.max(t.waiting, t.held)) return 'wait';
   const way = wayOf(r.path, r.phases);
-  if (!platform || phaseOf(way) === 2) return way;
+  if (!platform) return way;
+  if (phaseOf(way) === 2) return boxedIn(w, t, from, way, test) ? 'wait' : way;
   const rest = platformAfter(w, r.path[r.path.length - 1]);
   return joined(way, { segs: rest, now: rest.length, pass: rest.length });
 }

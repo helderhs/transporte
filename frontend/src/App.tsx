@@ -208,7 +208,7 @@ export default function App({ open, onLeave }: AppProps) {
   return (
     <div
       className={`app ${ui.photo ? 'photo' : ui.ride ? 'riding' : ''}`}
-      style={{ '--company': hexColor(color) } as CSSProperties}
+      style={{ '--company': hexColor(color), '--chat-w': prefs.chatW ? `${prefs.chatW}rem` : undefined, '--chat-h': prefs.chatH ? `${prefs.chatH}rem` : undefined } as CSSProperties}
       onClickCapture={(e) => {
         if ((e.target as HTMLElement).closest('button')) s()?.audio.play('click');
       }}
@@ -264,7 +264,7 @@ export default function App({ open, onLeave }: AppProps) {
 
       <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} onRanking={() => s()?.setDialog('ranking')} />
 
-      {world && !loading && <Chat key={world.id} world={world} me={ui.company.id} people={ui.people} away={!!ui.dialog || ui.photo} onSay={(text) => s()?.talk(text) ?? false} />}
+      {world && !loading && <Chat key={world.id} world={world} me={ui.company.id} people={ui.people} away={!!ui.dialog || ui.photo} size={prefs} onSize={(size) => setPrefs(size)} onSay={(text) => s()?.talk(text) ?? false} />}
 
       <SidePanels
         ui={ui}

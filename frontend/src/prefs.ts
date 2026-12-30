@@ -16,6 +16,9 @@ export interface Prefs {
   steps: boolean;
   /** aproximação do minimapa (1 = o mapa inteiro) */
   mapZoom: number;
+  /** tamanho do chat aberto, em rem (0 = o que couber ao lado da barra) */
+  chatW: number;
+  chatH: number;
 }
 
 export const SCALES: [number, string][] = [
@@ -42,8 +45,13 @@ export const DEFAULT_VOLUME = 0.65;
 /** quanto o minimapa aproxima, no máximo */
 export const MINI_ZOOM = 14;
 
+/** menor e maior tamanho do chat (rem); a tela pode limitar antes disso */
+export const CHAT_W = [15, 40] as const;
+export const CHAT_H = [12, 60] as const;
+const within = (v: unknown, [min, max]: readonly [number, number]) => (Number(v) > 0 ? Math.max(min, Math.min(max, Number(v))) : 0);
+
 const KEY = 'ferrovias.interface';
-const DEFAULTS: Prefs = { scale: 1, fps: true, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1 };
+const DEFAULTS: Prefs = { scale: 1, fps: true, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1, chatW: 0, chatH: 0 };
 
 function load(): Prefs {
   try {
@@ -56,6 +64,8 @@ function load(): Prefs {
       company: COMPANY_COLORS.some((c) => c.hex === p.company) ? p.company : COMPANY_COLORS[0].hex,
       steps: !!p.steps,
       mapZoom: Math.max(1, Math.min(MINI_ZOOM, Number(p.mapZoom) || 1)),
+      chatW: within(p.chatW, CHAT_W),
+      chatH: within(p.chatH, CHAT_H),
     };
   } catch {
     return DEFAULTS;
