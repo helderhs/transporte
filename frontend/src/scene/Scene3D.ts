@@ -123,6 +123,7 @@ import { GameAudio } from '../audio';
 import { fmtMoney, hexColor } from '../format';
 import { sampleNetwork } from './sample';
 import { SoloSession, type Applied, type Session } from '../session/Session';
+import { CraneRenderer } from './cranes';
 import { WorldLife } from './life';
 import { SmokeSystem } from './smoke';
 import { SpinnerRenderer } from './spinners';
@@ -279,6 +280,7 @@ export class Scene3D {
   private birds = new Birds();
   private spinners = new SpinnerRenderer();
   private life = new WorldLife();
+  private cranes = new CraneRenderer();
   /** relógio do que dá vida ao mapa (pedestres, moinhos, hora do dia): para na pausa e não dispara em 4× */
   private lifeClock = 0;
   private vehicles = new FleetRenderer();
@@ -560,6 +562,7 @@ export class Scene3D {
     this.scene.add(this.smoke.mesh);
     this.scene.add(this.vehicles.group);
     this.scene.add(this.life.group);
+    this.scene.add(this.cranes.group);
     this.scene.add(this.spinners.group);
     this.scene.add(this.ground.group);
     this.scene.add(this.birds.mesh);
@@ -656,6 +659,7 @@ export class Scene3D {
     this.vehPoses.clear();
     this.motion.clear();
     this.life.reset();
+    this.cranes.reset();
     this.birds.reset();
     this.smoke.clear();
     this.arrivals.clear();
@@ -799,6 +803,7 @@ export class Scene3D {
     } else this.renewArea(d, false);
     if (updateLabels) this.buildLabels();
     this.life.invalidate();
+    this.cranes.invalidate();
     this.signalTimer = 0;
   }
 
@@ -3599,6 +3604,7 @@ export class Scene3D {
     // manhã, tarde e noite duram um minuto de relógio cada, em qualquer velocidade; só a pausa segura o dia
     if (this.daylight.update(dt, !this.speed ? 0 : this.session.status ? this.daylight.untilShared : Math.min(real, 0.5))) this.applyLook();
     const { night } = this.daylight.look;
+    this.cranes.update(w, this.trains, this.life, this.camera, dt * Math.min(this.speed, 2.5));
     this.life.update(w, this.camera, this.lifeClock, dt, night > 0.5);
     this.birds.update(this.speed ? dt : 0, this.camera, this.controls.target, night, this.terrain.sampleVisualY);
     for (const [key, sc] of this.sceneryChunks) if (this.chunkDetail.get(key)! < 2) for (const s of sc.spinners) this.spinners.add(s, this.lifeClock);
@@ -3807,6 +3813,7 @@ export class Scene3D {
     this.vehicles.dispose();
     this.audio.dispose();
     this.life.dispose();
+    this.cranes.dispose();
     this.spinners.dispose();
     this.ground.dispose();
     this.tunnelInside.dispose();

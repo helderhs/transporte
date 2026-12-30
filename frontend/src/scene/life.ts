@@ -5,7 +5,8 @@ import { CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import { Obj, type Station } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { LiveBatch } from './instances';
-import { isFreightStation, stationTurned } from './freight';
+import { blobGeometry, CONTACT_BLOB } from './contact';
+import { freightTile, isFreightStation, stationTurned } from './freight';
 import { WALK_TOP } from './roads';
 import { makeHeapGeo } from './scenery';
 import { ELEV } from './terrain';
@@ -22,7 +23,7 @@ type PileKind = 'heap' | 'log' | 'crate' | 'sack' | 'barrel' | 'cow';
  * depressa). Monte a granel e pilha de toras são um por plataforma e crescem; o resto vai se juntando, um do lado do outro.
  */
 const look = (kind: PileKind, per: number, ...tones: number[]) => ({ kind, per, tones: tones.map((c) => new THREE.Color(c)) });
-const PILES: Partial<Record<CargoId, ReturnType<typeof look>>> = {
+export const PILES: Partial<Record<CargoId, ReturnType<typeof look>>> = {
   coal: look('heap', 1.6, 0x2b2928),
   iron: look('heap', 1.6, 0xa2512f),
   stone: look('heap', 1.6, 0xbdb7a8),
@@ -41,6 +42,9 @@ const PILES: Partial<Record<CargoId, ReturnType<typeof look>>> = {
   cattle: look('cow', 1.4, 0xf4f0e8, 0xb87a4e, 0xeadfcf),
 };
 
+/** Comprimento e largura da sombra de contato de cada monte, para uma cópia de tamanho 1. */
+const FOOT: Record<PileKind, [number, number]> = { heap: [1.85, 2], log: [1.35, 2], crate: [2.1, 2.1], sack: [2.1, 2.1], barrel: [2.2, 2.2], cow: [1.6, 1.1] };
+
 /** Alguém parado esperando: lugar, rumo e aparência (tudo tirado de `seed`). */
 interface Spot {
   x: number;
@@ -54,6 +58,7 @@ interface Pile {
   kind: PileKind;
   m: THREE.Matrix4;
   tint: THREE.Color;
+  shade: THREE.Matrix4 | null;
 }
 
 /** Quem anda para lá e para cá num trecho reto de calçada. */
@@ -76,6 +81,15 @@ interface Place {
   sign: string;
   spots: Spot[];
   piles: Pile[];
+  /** onde os guindastes pegam cada carga: o alto de cada monte, contado da plataforma */
+  stacks: Stack[];
+}
+
+export interface Stack {
+  cargo: CargoId;
+  x: number;
+  z: number;
+  top: number;
 }
 
 const colored = (g: THREE.BufferGeometry, shade: (y: number) => number) => {
@@ -130,6 +144,8 @@ function cow() {
  */
 export class WorldLife {
   readonly group = new THREE.Group();
+  /** a mancha escura embaixo do que está pousado no chão */
+  readonly shades = new LiveBatch([{ geo: blobGeometry(), mat: CONTACT_BLOB, castShadow: false }]);
   private bodies: LiveBatch;
   private heads: LiveBatch;
   private piles: Record<Pile['kind'], LiveBatch>;
@@ -151,7 +167,16 @@ export class WorldLife {
     const sack = colored(new THREE.SphereGeometry(0.5, 8, 6).scale(1, 0.72, 0.8).translate(0, 0.32, 0), (y) => 0.72 + y * 0.45);
     const pile = (geo: THREE.BufferGeometry) => new LiveBatch([{ geo, mat, castShadow: true, tint: true }]);
     this.piles = { heap: pile(colored(makeHeapGeo(), (y) => 0.8 + y * 0.3)), crate: pile(crate), sack: pile(sack), log: pile(logPile()), barrel: pile(barrel()), cow: pile(cow()) };
-    this.group.add(this.bodies.group, this.heads.group, ...Object.values(this.piles).map((p) => p.group));
+    this.group.add(this.shades.group, this.bodies.group, this.heads.group, ...Object.values(this.piles).map((p) => p.group));
+  }
+
+  /** O desenho das cópias desta carga: os guindastes põem aqui a que está no gancho. */
+  pileBatch(cargo: CargoId) {
+    return this.piles[PILES[cargo]!.kind];
+  }
+
+  stacksOf(station: number): readonly Stack[] {
+    return this.places.find((p) => p.id === station)?.stacks ?? [];
   }
 
   /** Ruas ou estações mudaram de lugar. */
@@ -186,7 +211,13 @@ export class WorldLife {
 
     for (const p of this.places) {
       if (Math.hypot(p.x - eye.x, p.y - eye.z) > CARGO_DIST + 12) continue;
-      for (const q of p.piles) if (seen(q.m.elements[12], q.m.elements[13], q.m.elements[14], CARGO_DIST)) this.piles[q.kind].add(q.m, q.tint);
+      for (const q of p.piles) {
+        const e = q.m.elements;
+        if (!seen(e[12], e[13], e[14], CARGO_DIST)) continue;
+        this.piles[q.kind].add(q.m, q.tint);
+        // o que está em cima de outro volume não toca o chão
+        if (q.shade) this.shades.add(q.shade);
+      }
       for (const s of p.spots) {
         if (!seen(s.x, s.y, s.z, PEOPLE_DIST)) continue;
         // muda o peso de uma perna para a outra e olha em volta de vez em quando
@@ -210,6 +241,7 @@ export class WorldLife {
     }
     this.bodies.commit();
     this.heads.commit();
+    this.shades.commit();
     for (const p of Object.values(this.piles)) p.commit();
   }
 
@@ -234,7 +266,7 @@ export class WorldLife {
     });
     const sign = [people, ...loads.map((l) => l.c + l.size), ...st.tiles.map((t) => `${t.x},${t.y}`)].join('|');
     if (old?.sign === sign) return old;
-    const place: Place = { id: st.id, x: st.tiles[0].x, y: st.tiles[0].y, sign, spots: [], piles: [] };
+    const place: Place = { id: st.id, x: st.tiles[0].x, y: st.tiles[0].y, sign, spots: [], piles: [], stacks: [] };
 
     const n = st.tiles.length;
     st.tiles.forEach((t, k) => {
@@ -242,6 +274,8 @@ export class WorldLife {
       const rail = w.obj[i] === Obj.Station;
       const truckStop = !rail && (w.objData[i] & 1) === 1;
       const freight = rail && isFreightStation(w, t.x, t.y);
+      // na última plataforma a beirada é do trilho dos guindastes
+      const edge = freight && !freightTile(w, t.x, t.y).more;
       const turned = rail ? stationTurned(w, t.x, t.y, w.objData[i]) : ((w.objData[i] >> 1) & 1) === 1;
       const base = w.surfaceZ(t.x + 0.5, t.y + 0.5) * ELEV + (rail ? 0.14 : truckStop ? 0.02 : WALK_TOP);
       /** ponto do tile: `u` ao longo da via, `v` para o lado */
@@ -264,11 +298,17 @@ export class WorldLife {
       const put = (kind: Pile['kind'], u: number, v: number, size: [number, number, number], tint: THREE.Color, yaw = 0, lift = 0) => {
         const [x, z] = at(u, v);
         const m = new THREE.Matrix4().compose(new THREE.Vector3(x, base + lift, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, turn + yaw, 0)), new THREE.Vector3(...size));
-        place.piles.push({ kind, m, tint });
+        const [l, d] = FOOT[kind];
+        const shade = lift ? null : new THREE.Matrix4().makeRotationY(turn + yaw).scale(new THREE.Vector3(size[0] * l, 1, size[2] * d)).setPosition(x, base + 0.0035, z);
+        place.piles.push({ kind, m, tint, shade });
+      };
+      const stack = (cargo: CargoId, u: number, v: number, top: number) => {
+        const [x, z] = at(u, v);
+        if (freight) place.stacks.push({ cargo, x, z, top });
       };
       const share = (total: number) => Math.min(6, Math.floor(total / n) + (k < total % n ? 1 : 0));
       // fundo da plataforma, longe de quem espera e do trem
-      const back = truckStop ? 0.36 : rail ? 0.4 : 0.31;
+      const back = truckStop ? 0.36 : edge ? 0.36 : rail ? 0.4 : 0.31;
       const from = truckStop ? 0.43 : -0.4;
       const slot = (q: number): [number, number] => (truckStop ? [q % 2 ? from : -from, q % 4 < 2 ? back : -back] : [from + q * 0.155, back]);
       let used = 0;
@@ -279,13 +319,20 @@ export class WorldLife {
         if (!n || used >= 6) continue;
         if (l.kind === 'heap') {
           const grow = 0.13 + n * 0.022;
-          put('heap', truckStop ? 0.43 : used ? 0.22 : -0.16, back - 0.03, [grow * (truckStop ? 0.8 : 1.5), grow * 0.72, grow], tint(0), 0.3);
+          if (freight) {
+            // mais comprido do que largo, para não sair da plataforma
+            const [u, v] = [used ? 0.22 : loads.length > 1 ? -0.18 : -0.1, edge ? 0.325 : 0.37];
+            put('heap', u, v, [Math.min(loads.length > 1 ? 0.3 : 0.55, grow * 2.1), grow * 0.72, Math.min(edge ? 0.15 : 0.2, grow)], tint(0));
+            stack(l.c, u, v, grow * 0.72);
+          } else put('heap', truckStop ? 0.43 : used ? 0.22 : -0.16, back - 0.03, [grow * (truckStop ? 0.8 : 1.5), grow * 0.72, grow], tint(0), 0.3);
           used += 3;
           continue;
         }
         if (l.kind === 'log') {
           const grow = 0.1 + n * 0.018;
-          put('log', truckStop ? 0.43 : used ? 0.22 : -0.14, back - 0.02, [truckStop ? 0.13 : 0.34, grow, grow * 1.15], tint(0));
+          const [u, v] = [truckStop ? 0.43 : used ? 0.22 : -0.14, edge ? 0.325 : back - 0.02];
+          put('log', u, v, [truckStop ? 0.13 : 0.34, grow, Math.min(edge ? 0.19 : 1, grow * 1.15)], tint(0));
+          stack(l.c, u, v, grow * 0.91);
           used += 3;
           continue;
         }
@@ -296,10 +343,13 @@ export class WorldLife {
           if (l.kind === 'crate') {
             const s = 0.085 + r(1) * 0.035;
             put('crate', u, v, [s * 1.15, s, s], tint(q), (r(2) - 0.5) * 0.5);
-            if (r(3) > 0.45) put('crate', u + 0.01, v, [s * 0.8, s * 0.75, s * 0.75], tint(q + 1), 0.5, s);
+            const two = r(3) > 0.45;
+            if (two) put('crate', u + 0.01, v, [s * 0.8, s * 0.75, s * 0.75], tint(q + 1), 0.5, s);
+            stack(l.c, u, v, two ? s * 1.75 : s);
           } else if (l.kind === 'cow') put('cow', u, v - 0.01, [0.115, 0.115, 0.115], tint(q), r(2) * 6.28);
           else if (l.kind === 'barrel') for (let j = 0; j < 3; j++) put('barrel', u + (j - 1) * 0.044, v + (j % 2 ? -0.038 : 0), [0.046, 0.066, 0.046], tint(q + (j === 1 ? 1 : 0)));
           else for (let j = 0; j < 3; j++) put('sack', u + (j - 1) * 0.036, v + (j % 2) * 0.03, [0.056, 0.06, 0.05], tint(q + j), j * 1.3 + seed, j === 1 ? 0.028 : 0);
+          if (l.kind === 'sack') stack(l.c, u, v, 0.07);
         }
       }
     });
@@ -307,7 +357,7 @@ export class WorldLife {
   }
 
   dispose() {
-    for (const b of [this.bodies, this.heads, ...Object.values(this.piles)]) b.dispose();
+    for (const b of [this.shades, this.bodies, this.heads, ...Object.values(this.piles)]) b.dispose();
     this.group.removeFromParent();
   }
 }

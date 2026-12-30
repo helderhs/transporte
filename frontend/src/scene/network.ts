@@ -724,10 +724,15 @@ function buildStation3D(parent: THREE.Group, fine: THREE.Group, w: World, x: num
   fine.add(details);
   // luz embaixo do beiral do armazém e postes nas plataformas abertas
   if (freight.shed) props.lamp.push(at(-0.25, 0.505, -0.225).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
-  if (freight.crane || freight.step % 2) return;
-  const v = freight.more ? 0.5 : 0.455;
-  props.post.push(at(0, 0.14, v));
-  props.lamp.push(at(0, 0.59, v));
+  if (freight.step % 2) return;
+  if (freight.more) {
+    props.post.push(at(0, 0.14, 0.5));
+    props.lamp.push(at(0, 0.59, 0.5));
+  } else {
+    // na borda da frente o guindaste passa rente: a luz fica baixa, em cima do parapeito
+    props.post.push(at(0, 0.14, 0.488).scale(new THREE.Vector3(0.45, 0.4, 0.45)));
+    props.lamp.push(at(0, 0.325, 0.488).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
+  }
   // o clarão no chão não passa da beirada da plataforma
   const wide = freight.more ? 0.6 : 0.3;
   props.glow.push(at(0, 0.143, freight.more ? 0.5 : 0.34).multiply(new THREE.Matrix4().makeRotationFromQuaternion(g.quaternion)).scale(new THREE.Vector3(1, 1, wide)).multiply(FLAT));

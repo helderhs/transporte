@@ -3,11 +3,12 @@ import { CATCHMENT_RADIUS } from '@engine/economy/Economy';
 import { TRACK_X } from '@engine/rail/track';
 import { Obj, type Station } from '@engine/world/types';
 import type { World } from '@engine/world/World';
+import { CONTACT_STRIP, contactStrip, joinStrips } from './contact';
 import { markShared } from './dispose';
 
 /**
- * Estação de carga: um armazém só, no fundo, e dali para a frente plataformas abertas, para os trens e a carga ficarem à vista. O
- * guindaste atravessa todas as vias. Tudo em medidas a partir do meio do tile, com os trilhos ao longo de x e o fundo em -z.
+ * Estação de carga: um armazém só, no fundo, e dali para a frente plataformas abertas, para os trens e a carga ficarem à vista. Os
+ * guindastes, que se mexem, estão em `cranes.ts`; aqui ficam só os trilhos deles. Tudo em medidas a partir do meio do tile, com os trilhos ao longo de x e o fundo em -z.
  */
 
 /**
@@ -56,42 +57,71 @@ export interface FreightTile {
   ends: [boolean, boolean];
   /** há mais uma via da mesma estação para o lado da frente */
   more: boolean;
+  /** tem o caminho dos guindastes (a plataforma tem mais de um quadro) */
   crane: boolean;
   /** posição ao longo da plataforma, para as peças que não se repetem em todo quadro */
   step: number;
 }
 
-/** De quantos em quantos quadros há um guindaste. A ferrovia é refeita até 5 quadros além de uma obra: não passe disso. */
-const CRANE_EVERY = 5;
+/** Quadros com o mesmo valor formam uma estação de carga só, lado a lado ou em fila ('' = não é de carga). */
+function kind(w: World, x: number, y: number) {
+  if (!w.inside(x, y)) return '';
+  const i = w.idx(x, y);
+  if (w.obj[i] !== Obj.Station || !isFreightStation(w, x, y)) return '';
+  return `${stationTurned(w, x, y, w.objData[i])} ${w.railOwner[i]} ${w.surfaceZ(x + 0.5, y + 0.5)}`;
+}
 
 export function freightTile(w: World, x: number, y: number): FreightTile {
-  const kind = (tx: number, ty: number) => {
-    if (!w.inside(tx, ty)) return '';
-    const i = w.idx(tx, ty);
-    if (w.obj[i] !== Obj.Station || !isFreightStation(w, tx, ty)) return '';
-    return `${stationTurned(w, tx, ty, w.objData[i])} ${w.railOwner[i]} ${w.surfaceZ(tx + 0.5, ty + 0.5)}`;
-  };
-  const me = kind(x, y);
+  const me = kind(w, x, y);
   const turned = stationTurned(w, x, y, w.objData[w.idx(x, y)]);
   const [bx, by] = freightBack(turned);
   // o +x do desenho
   const [ax, ay] = turned ? [0, -1] : [1, 0];
-  const at = (k: number) => kind(x + ax * k, y + ay * k) === me;
-  const reach = (dir: 1 | -1) => {
-    let n = 0;
-    while (n < CRANE_EVERY && at(dir * (n + 1))) n++;
-    return n;
-  };
-  const [before, after] = [reach(-1), reach(1)];
-  // a conta parte do mapa, e não da ponta: assim o guindaste cai na mesma coluna em todas as vias
-  const step = turned ? -y : x;
-  const slot = (s: number) => (((s % CRANE_EVERY) + CRANE_EVERY) % CRANE_EVERY) === 2;
-  const length = before + after + 1;
-  // na ponta só se não houver outro lugar
-  let crane = slot(step) && !(!before && after >= CRANE_EVERY) && !(!after && before >= CRANE_EVERY);
-  // plataforma curta que nenhum lugar certo alcança: no meio dela
-  if (!slot(step) && length > 1 && length < CRANE_EVERY && before === length >> 1) crane = !Array.from({ length }, (_, k) => slot(step - before + k)).includes(true);
-  return { shed: kind(x + bx, y + by) !== me, ends: [!before, !after], more: kind(x - bx, y - by) === me, crane: crane && length > 1, step };
+  const [before, after] = [-1, 1].map((k) => kind(w, x + ax * k, y + ay * k) === me);
+  return { shed: kind(w, x + bx, y + by) !== me, ends: [!before, !after], more: kind(w, x - bx, y - by) === me, crane: before || after, step: turned ? -y : x };
+}
+
+/** Trecho de plataforma que um guindaste percorre inteiro: do armazém à última via, com o mesmo número de vias de ponta a ponta. */
+export interface CraneRun {
+  turned: boolean;
+  owner: number;
+  /** altura do chão, em níveis */
+  base: number;
+  /** a via do armazém (o y do tile, ou o x na estação virada) e quantas vias há dali para a frente */
+  row: number;
+  rows: number;
+  /** quadros da ponta à ponta, contados por `FreightTile.step` */
+  from: number;
+  to: number;
+}
+
+export function craneRuns(w: World, st: Station): CraneRun[] {
+  const lanes = new Map<string, { run: CraneRun; steps: number[] }>();
+  for (const { x, y } of platformsOf(w, st)) {
+    if (!isFreightStation(w, x, y) || !freightTile(w, x, y).shed) continue;
+    const i = w.idx(x, y);
+    const turned = stationTurned(w, x, y, w.objData[i]);
+    const [bx, by] = freightBack(turned);
+    const me = kind(w, x, y);
+    let rows = 1;
+    while (kind(w, x - bx * rows, y - by * rows) === me) rows++;
+    const row = turned ? x : y;
+    const key = `${me} ${row} ${rows}`;
+    let lane = lanes.get(key);
+    if (!lane) lanes.set(key, (lane = { run: { turned, owner: w.railOwner[i], base: w.surfaceZ(x + 0.5, y + 0.5), row, rows, from: 0, to: 0 }, steps: [] }));
+    lane.steps.push(turned ? -y : x);
+  }
+  const out: CraneRun[] = [];
+  for (const { run, steps } of lanes.values()) {
+    steps.sort((a, b) => a - b);
+    let from = 0;
+    for (let k = 1; k <= steps.length; k++) {
+      if (steps[k] === steps[k - 1] + 1) continue;
+      if (k - from > 1) out.push({ ...run, from: steps[from], to: steps[k - 1] });
+      from = k;
+    }
+  }
+  return out;
 }
 
 const solid = (color: number, metal = false) => markShared(new THREE.MeshStandardMaterial({ color, roughness: metal ? 0.45 : 0.85, metalness: metal ? 0.6 : 0 }));
@@ -137,11 +167,52 @@ const under = (z: number) => {
 };
 const BODY = extrude([[WALL.back, 0.14], [WALL.front, 0.14], [WALL.front, under(WALL.front)], [RIDGE.z, RIDGE.y], [WALL.back, under(WALL.back)]], 1);
 const THICK = 0.024;
+
+/** Caminho dos guindastes: o trilho na borda da última plataforma (z) e a viga em cima do beiral (z e topo); e a altura das vigas dele. */
+export const RAIL_Z = 0.45;
+export const RUNWAY = { z: -0.175, y: under(-0.175) + THICK + 0.024 };
+export const CRANE_TOP = 0.86;
+
 const roofGeo = (length: number) =>
   extrude([[EAVE.back.z, EAVE.back.y], [RIDGE.z, RIDGE.y], [EAVE.front.z, EAVE.front.y], [EAVE.front.z, EAVE.front.y + THICK], [RIDGE.z, RIDGE.y + THICK * 1.3], [EAVE.back.z, EAVE.back.y + THICK]], length);
 const ROOF_GEO = roofGeo(1);
 /** no fim do armazém o telhado passa um pouco da parede */
 const ROOF_LIP = roofGeo(0.03);
+
+/** As sombras de contato de um quadro (ver `contact.ts`), guardadas por combinação de peças. */
+const shades = new Map<string, THREE.BufferGeometry>();
+function shadeOf({ shed, ends }: FreightTile) {
+  const key = [shed, ...ends].join();
+  let g = shades.get(key);
+  if (g) return g;
+  const list: THREE.BufferGeometry[] = [];
+  const along = (y: number, z: number, out: [number, number, number], from = 0, half = 0.5, x = 0) => list.push(contactStrip([x - half, y, z], [x + half, y, z], out, from));
+  // embaixo da beirada das plataformas, na mureta e no chão da via
+  for (const s of [-1, 1]) {
+    along(0.121, s * 0.1885, [0, -0.09, 0]);
+    along(0.007, s * 0.1885, [0, 0, -s * 0.1]);
+  }
+  if (shed) {
+    // pé do armazém e o fundo do beiral
+    along(0.1434, -0.279, [0, 0, 0.15]);
+    along(0.638, -0.2884, [0, -0.2, 0]);
+    // dos dois lados de cada pilar e em volta do portão
+    const wall = -0.2884;
+    const upright = (x: number, out: number, y0: number, y1: number, from: number) => list.push(contactStrip([x, y0, wall], [x, y1, wall], [out, 0, 0], from));
+    upright(ends[0] ? -0.44 : -0.47, 0.06, 0.188, 0.56, 0.2);
+    upright(ends[1] ? 0.44 : 0.47, -0.06, 0.188, 0.56, 0.2);
+    for (const s of [-1, 1]) upright(s * 0.18, s * 0.04, 0.188, 0.41, 0.2);
+    along(0.189, wall, [0, 0.05, 0], 0.3);
+    along(0.41, wall, [0, 0.03, 0], 0.2, 0.18);
+    // em volta do lanternim, nas duas águas
+    for (const [z, slope, s] of [[RIDGE.z + 0.031, EAVE.front, 1], [RIDGE.z - 0.031, EAVE.back, -1]] as const) {
+      const drop = (RIDGE.y + THICK * 1.3 - slope.y - THICK) / Math.abs(slope.z - RIDGE.z);
+      along(RIDGE.y + THICK * 1.3 - drop * 0.031 + 0.004, z, [0, -drop * 0.06, s * 0.06], 0.1, 0.29);
+    }
+  }
+  shades.set(key, (g = joinStrips(list)));
+  return g;
+}
 
 /** Um quadro da estação de carga. `paint` = a tinta da companhia; `fine` recebe as miudezas, que só se desenham de perto. */
 export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE.Group): THREE.Group {
@@ -171,7 +242,7 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
   const shape = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.x = x;
-    m.castShadow = true;
+    m.castShadow = mat !== CONTACT_STRIP;
     into.add(m);
   };
 
@@ -190,7 +261,16 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
   }
 
   if (t.shed) shed(t);
-  if (t.crane) crane(t);
+  if (t.crane) {
+    if (!t.more) box(STEEL, [1, 0.008, 0.014], [0, 0.144, RAIL_Z]);
+    if (t.shed) {
+      box(STEEL, [1, 0.022, 0.026], [0, RUNWAY.y - 0.011, RUNWAY.z]);
+      small(() => {
+        for (const x of [-0.42, 0, 0.42]) box(STEEL, [0.03, 0.03, 0.05], [x, RUNWAY.y - 0.032, RUNWAY.z]);
+      });
+    }
+  }
+  small(() => shape(shadeOf(t), CONTACT_STRIP));
   return g;
 
   function shed({ ends, step }: FreightTile) {
@@ -256,42 +336,5 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
       ring(0.05, STONE, 0.001);
       ring(0.037, FREIGHT_GLASS, 0.004);
     });
-  }
-
-  /** O pedaço do guindaste que passa sobre este quadro. */
-  function crane({ shed: wall, more }: FreightTile) {
-    const top = 0.86;
-    const z0 = wall ? -0.27 : -0.5;
-    const z1 = more ? 0.5 : 0.46;
-    for (const x of [-0.065, 0.065]) {
-      box(paint, [0.03, 0.022, z1 - z0], [x, top, (z0 + z1) / 2], true);
-      box(paint, [0.022, 0.016, z1 - z0], [x, top - 0.09, (z0 + z1) / 2], true);
-      const n = Math.round((z1 - z0) / 0.125);
-      for (let k = 0; k < n; k++) {
-        const [a, b] = [z0 + ((z1 - z0) * k) / n, z0 + ((z1 - z0) * (k + 1)) / n];
-        beam(paint, [x, k % 2 ? top - 0.09 : top, a], [x, k % 2 ? top : top - 0.09, b], 0.012);
-      }
-    }
-    if (wall) {
-      // do lado do armazém ele se apoia no telhado, sobre uma sapata
-      const foot = under(-0.27) + THICK;
-      box(STEEL, [0.21, 0.03, 0.05], [0, foot + 0.012, -0.27]);
-      for (const x of [-0.065, 0.065]) box(paint, [0.034, top - foot, 0.036], [x, (top + foot) / 2, -0.27], true);
-    }
-    if (!more) {
-      // pórtico: duas pernas abertas sobre rodas
-      for (const s of [-1, 1]) {
-        beam(paint, [s * 0.065, top, 0.44], [s * 0.15, 0.175, 0.44], 0.034, 0.034, true);
-        box(DARK, [0.05, 0.036, 0.026], [s * 0.15, 0.158, 0.44]);
-      }
-      box(paint, [0.34, 0.026, 0.034], [0, 0.182, 0.44], true);
-      box(paint, [0.24, 0.018, 0.022], [0, 0.46, 0.44]);
-      // carro com a cabine, o cabo e o gancho
-      box(STEEL, [0.17, 0.034, 0.12], [0, top + 0.028, 0.02], true);
-      box(STONE, [0.07, 0.07, 0.075], [0.125, top - 0.05, 0.02], true);
-      box(FREIGHT_GLASS, [0.072, 0.036, 0.077], [0.126, top - 0.045, 0.02]);
-      box(DARK, [0.008, 0.2, 0.008], [0, top - 0.09, 0.02]);
-      box(EDGE, [0.05, 0.04, 0.03], [0, top - 0.2, 0.02], true);
-    }
   }
 }
