@@ -3,7 +3,7 @@ import { CompanyVehicle } from '../sim/CompanyVehicle';
 import { setTrainOrder, trainOrder } from '../sim/pbs';
 import { RoadVehicle } from '../sim/RoadVehicle';
 import { Train } from '../sim/Train';
-import type { Company } from '../world/company';
+import { newBook, YEAR, type Company } from '../world/company';
 import { World } from '../world/World';
 import { Game } from './Game';
 import { SOLO, type WorldSettings } from './settings';
@@ -210,10 +210,10 @@ export function loadGame(bytes: Uint8Array): Game {
     at += size;
   }
   w.companies = s.companies;
-  // mundos gravados antes do ranking não tinham estes dois
-  for (const c of w.companies) {
-    c.profit ??= 0;
-    c.months ??= [];
+  // mundo gravado antes das finanças: as contas começam agora, e o que os veículos já renderam fica fora do ano que se mostra
+  if (w.companies.some((c) => !c.books)) {
+    w.companies = w.companies.map(({ id, name, color, money }) => ({ id, name, color, money, books: [newBook()] }));
+    for (const v of [...s.trains, ...s.fleet]) v.marks = Array(YEAR).fill(v.profit);
   }
   for (const k of LISTS) (w as unknown as Saved['lists'])[k] = s.lists[k] ?? [];
   for (const i of s.signalTiles) w.signalTiles.add(i);

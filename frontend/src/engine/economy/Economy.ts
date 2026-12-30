@@ -24,6 +24,8 @@ export function cargoRoute(c: CargoId): { from: string[]; to: string[] } {
 export interface DeliveryResult {
   income: number;
   delivered: CargoCount;
+  /** quanto do pagamento veio de cada carga */
+  paid: CargoCount;
 }
 
 /**
@@ -255,7 +257,7 @@ export class Economy {
   unload(holds: Hold[], stId: number, all = false): DeliveryResult {
     const w = this.w;
     const st = w.stations[stId];
-    const out: DeliveryResult = { income: 0, delivered: {} };
+    const out: DeliveryResult = { income: 0, delivered: {}, paid: {} };
     if (!st) return out;
     for (const h of holds) {
       if (h.amount <= 0) continue;
@@ -273,7 +275,9 @@ export class Economy {
       const a = src ? this.center(src) : this.center(st);
       const b = this.center(st);
       const dist = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-      out.income += payment(h.cargo, h.amount, dist, this.day - h.day);
+      const pay = payment(h.cargo, h.amount, dist, this.day - h.day);
+      out.income += pay;
+      out.paid[h.cargo] = (out.paid[h.cargo] ?? 0) + pay;
       out.delivered[h.cargo] = (out.delivered[h.cargo] ?? 0) + h.amount;
       const ind = this.buyer(st, h.cargo);
       if (ind) {

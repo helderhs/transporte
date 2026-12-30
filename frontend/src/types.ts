@@ -5,6 +5,7 @@ import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders'
 import type { SignalKind } from '@engine/rail/signalPlan';
 import type { WorldSettings } from '@engine/game/settings';
 import type { IndustryKind } from '@engine/world/industry';
+import type { Book } from '@engine/world/company';
 import type { WorldStatus } from './session/Session';
 
 export type Tool =
@@ -27,8 +28,8 @@ export type LightingMode = 'auto' | 'day' | 'golden' | 'night';
 /** Abas da lista à direita. */
 export type ListTab = 'fleet' | 'stations' | 'towns' | 'industries' | 'companies';
 
-/** Diálogos no meio da tela; só o mapa e a oficina deixam o jogo andando atrás. */
-export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop' | 'ranking';
+/** Diálogos no meio da tela; só o mapa, a oficina e as finanças deixam o jogo andando atrás. */
+export type DialogId = 'menu' | 'help' | 'newmap' | 'map' | 'workshop' | 'ranking' | 'finances';
 
 /** O que pode ser aberto e localizado no mapa. */
 export type PlaceKind = 'station' | 'industry' | 'town' | 'railDepot' | 'depot';
@@ -90,7 +91,10 @@ export interface VehicleRowData {
   load: number;
   capacity: number;
   unit: string;
+  /** o que rendeu, já sem o custo dele: desde a compra, nos últimos doze meses e neste */
   profit: number;
+  year: number;
+  month: number;
   stopped: boolean;
   inDepot?: boolean;
   reliability: number;
@@ -138,6 +142,18 @@ export interface CompanyRowData {
   online: boolean;
   trains: number;
   road: number;
+}
+
+/** As contas da companhia de quem joga nesta tela. */
+export interface FinanceData {
+  /** do mês mais antigo ao que corre */
+  books: readonly Book[];
+  /** quanto a frota renderia se fosse vendida hoje */
+  fleet: number;
+  /** o que custa por mês manter rodando os veículos que estão na rua agora */
+  fixed: number;
+  /** quanto do preço cada veículo já devolveu (1 = se pagou) e se é novo demais para julgar */
+  vehicles: Record<string, { paid: number; fresh: boolean }>;
 }
 
 /** Uma companhia no ranking do mundo. */
@@ -379,6 +395,10 @@ export interface GameUIState {
   dialog: DialogId | null;
   /** só com o ranking aberto; fechado, vem vazio */
   ranking: RankingRowData[];
+  /** lucro por mês, em média, no último ano (null = nada rodou ainda) */
+  monthly: number | null;
+  /** só com as finanças abertas */
+  finances: FinanceData | null;
   workshop: WorkshopData | null;
   steps: FirstSteps;
 }

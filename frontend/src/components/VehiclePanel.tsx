@@ -277,9 +277,9 @@ export function VehiclePanel(p: VehiclePanelProps) {
             <em style={{ width: `${row.reliability}%`, background: row.reliability < 60 ? '#ff7056' : row.reliability < 78 ? '#f5c04e' : '#7ce897' }} />
           </i>
         </div>
-        <div>
-          <span>Receita</span>
-          <b className={row.profit > 0 ? 'pos' : ''}>{fmtMoney(row.profit)}</b>
+        <div title={`Nos últimos 12 meses, já sem o custo dele\nNeste mês: ${fmtMoney(row.month)}\nDesde a compra: ${fmtMoney(row.profit)}`}>
+          <span>Lucro no ano</span>
+          <b className={row.year > 0 ? 'pos' : row.year < 0 ? 'neg' : ''}>{fmtMoney(row.year)}</b>
           <small>{v.serviceIn < 0 ? 'Revisão vencida' : `Revisão em ${v.serviceIn} d`}</small>
         </div>
       </div>

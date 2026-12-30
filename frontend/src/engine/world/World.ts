@@ -102,14 +102,9 @@ export class World {
   /** id de quem está construindo: nesta tela, o jogador; no servidor, quem deu a ordem que está sendo cumprida */
   player = 1;
 
-  /** Caixa de quem está construindo. */
+  /** Caixa de quem está construindo. Só muda por `book` (`company.ts`), que anota o motivo. */
   get money() {
     return this.companies[this.player - 1]?.money ?? 0;
-  }
-
-  set money(v: number) {
-    const c = this.companies[this.player - 1];
-    if (c) c.money = v;
   }
 
   private listeners = new Set<(x: number, y: number) => void>();

@@ -98,6 +98,7 @@ export interface ArrivalEvent {
   stationId: number;
   income: number;
   delivered: Partial<Record<CargoId, number>>;
+  paid: Partial<Record<CargoId, number>>;
 }
 
 export interface TrainNotice {
@@ -128,6 +129,8 @@ export class Train {
   ahead: Seg[] = [];
   deadEnd = false;
   profit = 0;
+  /** `profit` em cada virada de mês (ver `earnings`) */
+  marks: number[] = [];
   lastStationPos: { x: number; y: number } | null = null;
   smokeTimer = 0;
   /** segundos parado em sinal vermelho */
@@ -376,7 +379,7 @@ export class Train {
     const o = this.orders.length ? this.orders[this.cur] : null;
     const order = o && o.kind === 'station' && o.target === sid ? o : null;
     const unload = order?.unload ?? 'normal';
-    const res = unload === 'none' ? { income: 0, delivered: {} } : eco.unload(this.holds, sid, unload === 'unload');
+    const res = unload === 'none' ? { income: 0, delivered: {}, paid: {} } : eco.unload(this.holds, sid, unload === 'unload');
     if (st) eco.visit(st, this.cargos, this.maxSpeed * KMH_PER_TILE);
     this.loadMode = order?.load ?? (this.fullLoad ? 'full' : 'normal');
     this.orderFull = !!order && order.load === 'full';
@@ -392,7 +395,7 @@ export class Train {
     this.loadedLast = this.loadMode === 'none' ? 0 : 1;
     const income = Math.round(res.income * eco.w.settings.trainIncome);
     this.profit += income;
-    return { train: this, stationId: sid, income, delivered: res.delivered };
+    return { train: this, stationId: sid, income, delivered: res.delivered, paid: res.paid };
   }
 
   /** Carrega aos poucos; retorna true quando o trem pode partir. */

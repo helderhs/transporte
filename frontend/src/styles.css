@@ -79,6 +79,7 @@ kbd {
 
 .muted { color: var(--muted); }
 .pos { color: var(--good); }
+.neg { color: var(--bad); }
 .num { text-align: right; }
 
 /* Painéis opacos: desfocar o fundo obrigaria a GPU a refazer o filtro a cada quadro do jogo. */
@@ -189,8 +190,12 @@ kbd {
 .menu-btn:hover { background: var(--hover); }
 .menu-btn svg { width: 2rem; height: 2rem; }
 
-.cash { font-size: 1.125rem; font-weight: 700; color: var(--good); }
-.cash.neg { color: var(--bad); }
+.cash { display: grid; align-content: center; height: 2.35rem; margin: 0 -0.4rem; padding: 0 0.4rem; border-radius: 0.3rem; line-height: 1.1; text-align: left; white-space: nowrap; }
+.cash:hover { background: var(--hover); }
+.cash b { font-size: 1.125rem; color: var(--good); }
+.cash.neg b { color: var(--bad); }
+.cash small { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.cash small.neg { color: var(--bad); }
 /* ao lado da placa da companhia: embaixo cairia sobre a janela aberta */
 .cash-gain {
   position: absolute;
@@ -339,6 +344,96 @@ kbd {
 @media (max-width: 1000px) { .rank-months { display: none; } .ranking tbody th { width: 26%; } }
 @media (max-width: 860px) { .ranking .rank-road, .ranking .rank-stations { display: none; } }
 @media (prefers-reduced-motion: reduce) { .rank-bar i { transition: none; } }
+
+/* finanças */
+.modal.finances { --in: #3fa66a; --out: #e8735c; display: flex; flex-direction: column; width: 68rem; max-width: calc(100vw - 3rem); height: 46rem; max-height: calc(100vh - 3rem); overflow: hidden; }
+.finances .modal-head { margin-bottom: 0.5rem; }
+.fin-tabs { flex: none; align-self: flex-start; margin-bottom: 0.8rem; }
+.fin-tabs em { min-width: 1.15rem; padding: 0 0.25rem; border-radius: 1rem; background: #c5402d; color: #fff; font-size: 0.75rem; text-align: center; }
+.fin-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fin-top { display: grid; grid-template-columns: 1fr auto; gap: 0.8rem; }
+.fin-verdict { display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 1rem; border-radius: 0.5rem; background: var(--raised); }
+.fin-verdict > svg { flex: none; }
+.fin-verdict.gain > svg, .fin-verdict.gain strong { color: var(--good); }
+.fin-verdict.loss { background: #46261f; }
+.fin-verdict.loss > svg, .fin-verdict.loss strong { color: var(--bad); }
+.modal .fin-verdict h3 { margin: 0; font-size: 1rem; }
+.fin-verdict strong { display: block; font-size: 1.625rem; line-height: 1.2; }
+.fin-verdict strong small { color: var(--text); font-size: 0.9375rem; font-weight: var(--regular); }
+.fin-verdict p { margin-top: 0.15rem; color: var(--muted); }
+.fin-verdict.loss p { color: #f0cfc6; }
+.fin-top dl { display: grid; align-content: center; min-width: 17rem; padding: 0.4rem 1rem; border-radius: 0.5rem; background: var(--raised); }
+.fin-top dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding: 0.28rem 0; }
+.fin-top dt { color: var(--muted); }
+.fin-top dd { font-weight: 700; }
+.fin-cols { display: grid; grid-template-columns: 1.12fr 1fr; gap: 1.8rem; margin-top: 0.9rem; }
+.fin-table { width: 100%; border-collapse: collapse; }
+.fin-table th { font-weight: var(--regular); text-align: left; }
+.fin-table thead th { color: var(--muted); font-size: 0.875rem; font-weight: 600; }
+.fin-table .num { padding-left: 0.8rem; text-align: right; white-space: nowrap; }
+.fin-table td, .fin-table tbody th { height: 1.7rem; }
+.fin-table .fin-title th { height: 2.3rem; vertical-align: bottom; padding-bottom: 0.15rem; font-weight: 700; }
+.fin-table tbody tr:not(.fin-title, .fin-total) th { padding-left: 0.9rem; color: var(--muted); }
+.fin-table tbody:first-of-type .fin-title th { height: 1.6rem; }
+.fin-table .fin-total > * { height: 2.2rem; border-top: 1px solid var(--line); font-weight: 700; }
+.fin-chart { margin: 0; }
+.fin-chart figcaption { display: flex; align-items: center; gap: 0.9rem; color: var(--muted); font-size: 0.875rem; }
+.fin-chart figcaption b { flex: 1; color: var(--text); font-size: 1rem; }
+.fin-chart figcaption span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.fin-chart figcaption i { width: 0.65rem; height: 0.65rem; border-radius: 0.125rem; }
+.fin-chart .in { background: var(--in); }
+.fin-chart .out { background: var(--out); }
+.fin-chart figcaption i.net { height: 0.2rem; background: var(--text); }
+.fin-plot { position: relative; margin-top: 0.5rem; padding-top: 1.1rem; }
+.fin-max { position: absolute; top: 0; left: 0; color: var(--muted); font-size: 0.75rem; }
+.fin-bars { position: relative; display: grid; height: 11rem; border-top: 1px dashed var(--line); }
+.fin-zero { position: absolute; inset: auto 0; height: 1px; background: #6b7a85; }
+.fin-bars > div { position: relative; border-radius: 0.2rem; }
+.fin-bars > div.on { background: var(--raised); }
+.fin-bars > div > i { position: absolute; left: 14%; right: 14%; max-width: 1.6rem; margin: 0 auto; }
+.fin-bars > div > .in { border-radius: 0.2rem 0.2rem 0 0; }
+.fin-bars > div > .out { margin-top: 1px; border-radius: 0 0 0.2rem 0.2rem; }
+/* o contorno separa o traço do lucro das barras por baixo dele */
+.fin-bars > div > .net { left: 4%; right: 4%; height: 0.2rem; margin-top: -0.1rem; border-radius: 0.1rem; background: var(--text); box-shadow: 0 0 0 1.5px var(--panel); }
+.fin-read { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; margin-top: 0.4rem; padding: 0.3rem 0.6rem; border-radius: 0.3rem; background: var(--sunk); font-size: 0.875rem; text-align: right; white-space: nowrap; }
+.fin-read b:first-child { text-align: left; }
+.modal .fin-cargo h3 { margin: 0.9rem 0 0.35rem; }
+.fin-cargo h3 small { color: var(--muted); font-size: 0.875rem; font-weight: var(--regular); }
+.fin-cargo > div { display: grid; grid-template-columns: 8.4rem 1fr 6.2rem 2.4rem; align-items: center; gap: 0.6rem; height: 1.65rem; }
+.fin-cargo > div > span { display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+.fin-cargo > div > i { height: 0.5rem; }
+.fin-cargo em { display: block; min-width: 2px; height: 100%; border-radius: 0 0.25rem 0.25rem 0; }
+.fin-cargo b, .fin-cargo div small { text-align: right; }
+.fin-cargo div small { color: var(--muted); font-size: 0.875rem; }
+.fin-foot { margin-top: 0.8rem; color: var(--muted); font-size: 0.875rem; }
+.fin-lead { flex: none; margin-bottom: 0.6rem; color: var(--muted); }
+.fin-empty { padding: 1rem 0; color: var(--muted); }
+.fin-vehicles { width: 100%; border-collapse: collapse; }
+.fin-vehicles thead th { position: sticky; top: 0; z-index: 1; padding: 0.35rem 0.6rem; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); font-size: 0.875rem; text-align: left; white-space: nowrap; }
+.fin-vehicles thead button { display: inline-flex; align-items: center; gap: 0.15rem; color: var(--muted); font-weight: 600; }
+.fin-vehicles thead button svg { visibility: hidden; }
+.fin-vehicles thead button svg.up { transform: rotate(180deg); }
+.fin-vehicles thead button:hover, .fin-vehicles thead button.on { color: var(--text); }
+.fin-vehicles thead button.on svg { visibility: visible; }
+.fin-vehicles .num { text-align: right; white-space: nowrap; }
+.fin-vehicles tbody tr { cursor: pointer; }
+.fin-vehicles tbody tr + tr { border-top: 1px solid var(--line); }
+.fin-vehicles tbody tr:hover { background: var(--raised); }
+.fin-vehicles tbody td, .fin-vehicles tbody th { height: 3rem; padding: 0.25rem 0.6rem; font-weight: var(--regular); text-align: left; }
+.fin-vehicles tbody td.num { padding-right: 1.3rem; text-align: right; }
+.fin-vehicles tbody td.year { font-weight: 700; }
+.fin-vehicles tbody th { display: flex; align-items: center; gap: 0.6rem; }
+.fin-vehicles tbody th svg { flex: none; color: var(--muted); }
+.fin-vehicles tbody th button { font-weight: 700; }
+.fin-vehicles tbody th small { display: block; color: var(--muted); font-size: 0.875rem; }
+.fin-dot { flex: none; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: #8394a1; }
+.fin-dot.gain { background: var(--in); }
+/* quem dá prejuízo também muda de forma, para não depender só da cor */
+.fin-dot.loss { border-radius: 0.1rem; background: var(--out); transform: rotate(45deg) scale(0.9); }
+.fin-paid i { display: inline-block; width: 5rem; height: 0.35rem; margin-right: 0.6rem; border-radius: 0.2rem; background: var(--sunk); vertical-align: middle; overflow: hidden; }
+.fin-paid em { display: block; height: 100%; background: var(--muted); }
+.fin-paid em.full { background: var(--in); }
+@media (max-width: 1000px) { .fin-cols, .fin-top { grid-template-columns: 1fr; } .fin-paid i { display: none; } }
 
 /* o que é de outra companhia */
 .owned { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: var(--sunk); }

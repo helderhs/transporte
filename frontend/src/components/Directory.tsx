@@ -91,7 +91,7 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, row }: L
 const FLEET_COLS: Column<VehicleRowData>[] = [
   { label: 'Veículo', get: (v) => v.name },
   { label: 'Situação', get: (v) => TONE_ORDER[v.tone] },
-  { label: 'Receita', num: true, get: (v) => v.profit },
+  { label: 'Lucro', num: true, get: (v) => v.year },
 ];
 
 type FleetKind = 'rail' | 'road';
@@ -107,6 +107,10 @@ function Pace({ v }: { v: VehicleRowData }) {
   if (v.eta !== null) return <em title={`Previsão de chegada. Agora a ${v.speedKmh} km/h`}>{fmtEta(v.eta)}</em>;
   return v.speedKmh > 0 ? <em>{v.speedKmh} km/h</em> : null;
 }
+
+const Profit = ({ v }: { v: VehicleRowData }) => (
+  <b className={v.year > 0 ? 'pos' : v.year < 0 ? 'neg' : 'muted'} title="Lucro nos últimos 12 meses, já sem o custo dele">{fmtMoney(v.year)}</b>
+);
 
 /** Linha da frota, com o botão que leva a câmera para a cabine antes do nome (por cima da linha, que já é um botão). */
 function FleetItem(p: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void; onRide: (key: string) => void }) {
@@ -130,7 +134,7 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
         <ConsistStrip cars={v.cars} />
         <span className="fleet-top">
           <b>{v.name}</b>
-          <b className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</b>
+          <Profit v={v} />
         </span>
         <span className={`fleet-status tone-${v.tone}`}>
           <i className="tone-dot" />
@@ -145,7 +149,7 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
     <button className={`fleet-row ${selected ? 'selected' : ''}`} onClick={() => onSelect(v.key)}>
       <span className="fleet-top">
         <b>{v.name}</b>
-        <b className={v.profit > 0 ? 'pos' : 'muted'}>{fmtMoney(v.profit)}</b>
+        <Profit v={v} />
       </span>
       <span className={`fleet-status tone-${v.tone}`}>
         <i className="tone-dot" />

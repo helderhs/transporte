@@ -6,6 +6,7 @@ import { BuildDock } from './components/BuildDock';
 import { Chat } from './components/Chat';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
+import { Finances } from './components/Finances';
 import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
@@ -18,7 +19,7 @@ import { SidePanels } from './components/SidePanels';
 import { SkyClock } from './components/SkyClock';
 import { VehiclePanel } from './components/VehiclePanel';
 import { Workshop } from './components/Workshop';
-import { fmtDate, fmtHour, fmtMoney, hexColor } from './format';
+import { fmtDate, fmtHour, fmtMoney, fmtMoneyShort, hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
 import type { Session } from './session/Session';
@@ -91,12 +92,14 @@ const INITIAL: GameUIState = {
   ride: null,
   dialog: null,
   ranking: [],
+  monthly: null,
+  finances: null,
   workshop: null,
   steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, running: false, earned: false },
 };
 
-/** Caixa da companhia; o que entra aparece por um instante logo abaixo. */
-function Cash({ value }: { value: number }) {
+/** Caixa da companhia, com o ritmo dela embaixo; o que entra aparece por um instante ao lado. Abre as finanças. */
+function Cash({ value, monthly, onOpen }: { value: number; monthly: number | null; onOpen: () => void }) {
   const last = useRef(value);
   const [gain, setGain] = useState({ id: 0, value: 0 });
   useEffect(() => {
@@ -105,10 +108,11 @@ function Cash({ value }: { value: number }) {
     if (d > 0) setGain((g) => ({ id: g.id + 1, value: d }));
   }, [value]);
   return (
-    <span className={`cash ${value < 0 ? 'neg' : ''}`} title="Caixa da companhia">
-      {fmtMoney(value)}
+    <button className={`cash ${value < 0 ? 'neg' : ''}`} onClick={onOpen} title={`Finanças (F)${monthly === null ? '' : '\nEmbaixo: lucro ou prejuízo por mês, em média, nos últimos 12 meses'}`} aria-label={`Caixa: ${fmtMoney(value)}. Abrir as finanças`}>
+      <b>{fmtMoney(value)}</b>
+      {monthly !== null && <small className={monthly < 0 ? 'neg' : ''}>{fmtMoneyShort(monthly)}/mês</small>}
       {gain.value > 0 && <i key={gain.id} className="cash-gain" onAnimationEnd={() => setGain({ ...gain, value: 0 })}>+{fmtMoney(gain.value)}</i>}
-    </span>
+    </button>
   );
 }
 
@@ -221,7 +225,7 @@ export default function App({ open, onLeave }: AppProps) {
           <Logo size={32} />
           <span className="company-name">{world ? ui.company.name : 'Kargo Lines'}</span>
         </button>
-        <Cash key={ui.seed} value={ui.money} />
+        <Cash key={ui.seed} value={ui.money} monthly={ui.monthly} onOpen={() => s()?.setDialog('finances')} />
         {prefs.fps && <span className="fps">{ui.fps} FPS</span>}
       </div>
 
@@ -375,6 +379,20 @@ export default function App({ open, onLeave }: AppProps) {
         <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} rules={ui.rules} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
       )}
       {ui.dialog === 'ranking' && world && <Ranking rows={ui.ranking} world={world.name} onClose={closeDialog} />}
+      {ui.finances && (
+        <Finances
+          data={ui.finances}
+          fleet={ui.vehicles}
+          money={ui.money}
+          monthly={ui.monthly}
+          calendar={ui.rules.calendar}
+          onSelect={(key) => {
+            closeDialog();
+            select(key);
+          }}
+          onClose={closeDialog}
+        />
+      )}
       {ui.dialog === 'help' && <HelpDialog onClose={closeDialog} />}
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}

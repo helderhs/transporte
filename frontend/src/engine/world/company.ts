@@ -1,3 +1,5 @@
+import type { CargoCount } from '../economy/cargo';
+
 /**
  * Companhias: cada jogador tem a sua, com nome, cor e caixa. A ferrovia é de quem construiu (`world.railOwner`) e nunca se liga à de
  * outra; nas ruas todos andam, mas só quem fez um trecho o demole (`world.roadOwner`).
@@ -8,20 +10,63 @@ export interface Company {
   name: string;
   color: number;
   money: number;
-  /** o que o mês que corre rendeu: fretes menos o custo de cada dia e as revisões (obras e compras não entram) */
-  profit: number;
-  /** o mesmo nos últimos meses fechados, do mais antigo ao mais novo */
-  months: number[];
+  /** as contas de cada mês, do mais antigo ao que corre */
+  books: Book[];
 }
 
-/** Meses fechados que se guardam: com o que corre, um ano. */
-const MONTHS_KEPT = 11;
+/** O que as linhas rendem e custam. É daqui que sai o lucro. */
+export const OPERATION = ['trains', 'road', 'trainUpkeep', 'roadUpkeep', 'service'] as const;
+/** O que se gasta (ou recupera) para crescer: não é lucro nem prejuízo. */
+export const INVESTMENT = ['works', 'bought', 'sold', 'town'] as const;
+export type Entry = (typeof OPERATION)[number] | (typeof INVESTMENT)[number];
 
-export const newCompany = (id: number, name: string, color: number, money: number): Company => ({ id, name, color, money, profit: 0, months: [] });
+/** As contas de um mês: o que entrou é positivo, o que saiu é negativo. Somadas, dão exatamente o que o caixa mudou. */
+export interface Book extends Record<Entry, number> {
+  /** a receita (`trains` + `road`) por carga */
+  cargo: CargoCount;
+}
+
+/** Meses guardados, contando o que corre: dois anos, para comparar um com o outro. */
+export const MONTHS_KEPT = 24;
+export const YEAR = 12;
+
+const sum = (b: Book, entries: readonly Entry[]) => entries.reduce((n, k) => n + b[k], 0);
+export const profitOf = (b: Book) => sum(b, OPERATION);
+export const cashOf = (b: Book) => sum(b, OPERATION) + sum(b, INVESTMENT);
+
+/** Lucro por mês, em média, nos últimos doze. `elapsed` = quanto já passou do mês que corre (0 a 1). null = cedo para dizer. */
+export function monthlyProfit(books: readonly Book[], elapsed: number): number | null {
+  const year = books.slice(-YEAR);
+  // quem começa gasta uns dias rodando antes da primeira entrega, e isso ainda não é prejuízo
+  const paid = year.some((b) => b.trains + b.road);
+  if (!paid && (books.length <= 3 || year.every((b) => !profitOf(b)))) return null;
+  return year.reduce((n, b) => n + profitOf(b), 0) / Math.max(1, year.length - 1 + elapsed);
+}
+
+export const newBook = (): Book => ({ trains: 0, road: 0, trainUpkeep: 0, roadUpkeep: 0, service: 0, works: 0, bought: 0, sold: 0, town: 0, cargo: {} });
+export const newCompany = (id: number, name: string, color: number, money: number): Company => ({ id, name, color, money, books: [newBook()] });
+
+/** Movimenta o caixa e anota por quê (negativo = saiu). */
+export function book(c: Company, why: Entry, amount: number) {
+  c.money += amount;
+  c.books[c.books.length - 1][why] += amount;
+}
+
+/** Anota de que cargas veio uma receita. `paid` = o que cada uma valeu antes do multiplicador; a soma fecha com `total`. */
+export function bookCargo(c: Company, total: number, paid: CargoCount) {
+  const into = c.books[c.books.length - 1].cargo;
+  const parts = Object.entries(paid) as [keyof CargoCount, number][];
+  const whole = parts.reduce((n, [, v]) => n + v, 0);
+  let left = total;
+  parts.forEach(([cargo, v], k) => {
+    const part = k === parts.length - 1 ? left : Math.round((total * v) / whole);
+    left -= part;
+    into[cargo] = (into[cargo] ?? 0) + part;
+  });
+}
 
 export function closeMonth(c: Company) {
-  c.months = [...c.months, c.profit].slice(-MONTHS_KEPT);
-  c.profit = 0;
+  c.books = [...c.books, newBook()].slice(-MONTHS_KEPT);
 }
 
 export const COMPANY_COLORS: readonly { name: string; hex: number }[] = [

@@ -11,7 +11,8 @@ import { releaseAll } from '../sim/pbs';
 import { RoadVehicle, trafficKey, type RoadTraffic } from '../sim/RoadVehicle';
 import { closedCrossings, Train, trainInDepot, updateTrain, type TrainNotice } from '../sim/Train';
 import type { VehicleKind } from '../sim/vehicleKinds';
-import { closeMonth, COMPANY_COLORS, freeColor, newCompany, type Company } from '../world/company';
+import type { CargoCount } from '../economy/cargo';
+import { book, bookCargo, closeMonth, COMPANY_COLORS, freeColor, newCompany, YEAR, type Company, type Entry } from '../world/company';
 import {
   applyRoad,
   applyTrack,
@@ -127,6 +128,9 @@ export function runningCost(w: World, v: Orderable) {
   return Math.round(v.consist.reduce((n, c) => n + CAR_SPECS[c.spec].cost, 0) * RUNNING * w.settings.trainUpkeep);
 }
 
+/** O que um veículo rendeu, já sem o custo dele, neste mês e nos últimos doze. */
+export const earnings = (v: Orderable) => ({ month: v.profit - (v.marks.at(-1) ?? 0), year: v.profit - (v.marks.length < YEAR ? 0 : v.marks[0]) });
+
 /**
  * Um mundo em andamento: o mapa, os veículos, a economia e as companhias. É o mesmo no servidor e na tela de cada jogador: partindo do
  * mesmo ponto e recebendo os mesmos comandos nos mesmos passos (`tick`), todos chegam ao mesmo lugar. Por isso nada aqui pode
@@ -231,6 +235,11 @@ export class Game {
     return this.world.companies[id - 1];
   }
 
+  /** Quanto já passou do mês das contas (0 a 1). */
+  get monthElapsed() {
+    return (this.day % 30) / 30;
+  }
+
   /** Quanto vale uma companhia: o caixa mais o que a frota dela renderia se fosse vendida hoje. */
   worth(id: number) {
     let sum = this.company(id)?.money ?? 0;
@@ -318,6 +327,11 @@ export class Game {
     if (t) adjustRating(w, t, w.player, RATING_TREE_DOWN);
   }
 
+  /** Cobra de quem está construindo (`cost` negativo = devolve). */
+  private pay(cost: number, why: Entry) {
+    book(this.company(this.world.player)!, why, -cost);
+  }
+
   /** Uma obra só: confere, cobra e constrói. */
   private build(c: Check, at: { x: number; y: number }, make: () => Partial<Outcome> | void): Outcome {
     const w = this.world;
@@ -325,7 +339,7 @@ export class Game {
     if (c.noop) return done({ ok: false });
     const cost = buildPrice(w.settings, c.cost);
     if (w.money < cost) return refused(POOR);
-    w.money -= cost;
+    this.pay(cost, 'works');
     return done({ spent: cost, at, map: true, ...(make() ?? {}) });
   }
 
@@ -345,7 +359,7 @@ export class Game {
         out.error = POOR;
         break;
       }
-      w.money -= cost;
+      this.pay(cost, 'works');
       out.spent += cost;
       this.cutTree(p.x, p.y);
       make(p);
@@ -433,7 +447,7 @@ export class Game {
         if (this.fleet.filter((v) => v.owner === w.player).length >= w.settings.maxRoad) return refused('Limite de veículos', `Neste mundo cada companhia tem no máximo ${w.settings.maxRoad} ônibus e caminhões.`);
         const cost = roadPrice(w.settings, cmd.cargo);
         if (w.money < cost) return refused(POOR);
-        w.money -= cost;
+        this.pay(cost, 'bought');
         const id = this.nextRoadId++;
         const spec = ROAD_VEHICLE_SPEC[cmd.cargo];
         const v = new CompanyVehicle(id, `${spec.label} ${id}`, cmd.cargo, w.player, d.id, d.x, d.y, d.dir, spec.reliability, this.day);
@@ -488,7 +502,7 @@ export class Game {
         const cost = cmd.type === 'fund' ? FUND_BUILDINGS_COST : AD_CAMPAIGN_COST;
         if (w.money < cost) return refused(POOR);
         const t = initTown(t0);
-        w.money -= cost;
+        this.pay(cost, 'town');
         if (cmd.type === 'fund') {
           t.funded = FUND_DAYS;
           t.growIn = Math.min(t.growIn, 3);
@@ -535,7 +549,7 @@ export class Game {
     if (ok.some((t) => Math.max(Math.abs(t.x - ok[0].x), Math.abs(t.y - ok[0].y)) >= STATION_SPREAD)) return refused('Estação grande demais');
     for (const t of ok) this.cutTree(t.x, t.y);
     const id = buildStation(w, ok, axis);
-    w.money -= total;
+    this.pay(total, 'works');
     return done({ error, spent: total, at: ok[ok.length - 1], id, name: w.stations[id].name, map: true });
   }
 
@@ -565,7 +579,7 @@ export class Game {
         out.error = POOR;
         break;
       }
-      w.money -= c.cost;
+      this.pay(c.cost, 'works');
       out.spent += c.cost;
       const i = w.idx(t.x, t.y);
       if (w.obj[i] === Obj.House) {
@@ -672,7 +686,8 @@ export class Game {
         if (cmd.orders) editOrders(w, this.trains, t, { type: 'copy', from: like }, this.day);
       }
     }
-    w.money -= cost;
+    // tirar peças do trem devolve dinheiro
+    this.pay(cost, cost < 0 ? 'sold' : 'bought');
     return done({ spent: cost, at: { x: d.x, y: d.y }, id: d.id, key: `t${t.id}`, name: t.name });
   }
 
@@ -691,7 +706,7 @@ export class Game {
       refund = roadResale(w.settings, v.type);
       this.fleet = this.fleet.filter((x) => x !== v);
     }
-    w.money += refund;
+    this.pay(-refund, 'sold');
     this.events.gone?.(key);
     return done({ spent: -refund, key, name: v.name });
   }
@@ -711,12 +726,13 @@ export class Game {
     return { at: (k) => map.get(k) };
   }
 
-  private earn(owner: number, amount: number, why: 'income' | 'service', at?: { x: number; y: number }) {
+  /** O que um veículo ganhou ou gastou. `paid` = de que cargas veio. */
+  private earn(owner: number, amount: number, why: Entry, at?: { x: number; y: number }, paid?: CargoCount) {
     const c = this.company(owner);
     if (!c) return;
-    c.money += amount;
-    c.profit += amount;
-    if (at) this.events.money?.(owner, at.x, at.y, amount, why);
+    book(c, why, amount);
+    if (paid) bookCargo(c, amount, paid);
+    if (at) this.events.money?.(owner, at.x, at.y, amount, paid ? 'income' : 'service');
   }
 
   /** Um passo da simulação: trens, trânsito, acidentes, economia e cidades. */
@@ -726,7 +742,7 @@ export class Game {
       const ev = updateTrain(w, t, dt, this.rng, this.trains, this.eco);
       if (!ev || ev.income <= 0) continue;
       const tiles = w.stations[ev.stationId]?.tiles ?? [];
-      this.earn(t.owner, ev.income, 'income', tiles[Math.floor(tiles.length / 2)]);
+      this.earn(t.owner, ev.income, 'trains', tiles[Math.floor(tiles.length / 2)], ev.paid);
     }
     this.trainCrashes();
     w.closedCrossings = closedCrossings(w, this.trains);
@@ -734,7 +750,7 @@ export class Game {
     for (const c of this.cars) c.update(w, dt, this.rng, traffic);
     for (const v of this.fleet) {
       const ev = v.update(w, dt, this.rng, traffic, this.eco);
-      if (ev && ev.income > 0) this.earn(v.owner, ev.income, 'income', w.stations[ev.stationId]?.tiles[0]);
+      if (ev && ev.income > 0) this.earn(v.owner, ev.income, 'road', w.stations[ev.stationId]?.tiles[0], { [v.hold.cargo]: 1 });
     }
     this.crossingCrashes();
     this.drainNotices();
@@ -746,7 +762,10 @@ export class Game {
     if (day === this.townDay) return;
     this.townDay = day;
     this.payRunning();
-    if (this.townMonth >= 0 && Math.floor(day / 30) !== this.townMonth) for (const c of w.companies) closeMonth(c);
+    if (this.townMonth >= 0 && Math.floor(day / 30) !== this.townMonth) {
+      for (const c of w.companies) closeMonth(c);
+      for (const v of [...this.trains, ...this.fleet]) v.marks = [...v.marks, v.profit].slice(-YEAR);
+    }
     this.tickTowns();
   }
 
@@ -756,7 +775,7 @@ export class Game {
       if (v instanceof Train ? v.inDepot || v.state === 'crashed' : v.inDepotId >= 0) continue;
       const cost = runningCost(this.world, v);
       v.profit -= cost;
-      this.earn(v.owner, -cost, 'service');
+      this.earn(v.owner, -cost, v instanceof Train ? 'trainUpkeep' : 'roadUpkeep');
     }
   }
 
@@ -834,7 +853,9 @@ export class Game {
         const n = v.notices.shift()!;
         if (n.kind === 'serviced') {
           const train = v instanceof Train;
-          this.earn(v.owner, -servicePrice(w, train), 'service', (train ? w.railDepots : w.depots)[n.depot ?? -1]);
+          const price = servicePrice(w, train);
+          v.profit -= price;
+          this.earn(v.owner, -price, 'service', (train ? w.railDepots : w.depots)[n.depot ?? -1]);
         } else this.events.notice?.(v, n);
       }
     }

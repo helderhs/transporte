@@ -2,6 +2,9 @@ const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL
 const date = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' });
 
 export const fmtMoney = (v: number) => money.format(v);
+const short = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
+/** "R$ 12,3 mil", com o sinal à vista. */
+export const fmtMoneyShort = (v: number) => (v > 0 ? '+' : '') + (Math.abs(v) < 1000 ? fmtMoney(v) : short.format(v));
 /** Dia do jogo (0 = 1º de janeiro de 1950) por extenso curto. */
 export const fmtDate = (day: number) => date.format(new Date(1950, 0, 1 + day)).replace(/\./g, '');
 const hour = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });

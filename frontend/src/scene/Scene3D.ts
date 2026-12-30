@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { CARGO, CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import type { Economy } from '@engine/economy/Economy';
 import { MAX_PIECES, type Command, type OrderCommand } from '@engine/game/commands';
-import { Game, roadPrice, roadResale, runningCost, SIM_STEP, vehicleKey, type GameEvents, type Outcome } from '@engine/game/Game';
+import { earnings, Game, roadPrice, roadResale, runningCost, SIM_STEP, vehicleKey, type GameEvents, type Outcome } from '@engine/game/Game';
 import { buildPrice, SOLO } from '@engine/game/settings';
 import {
   bit,
@@ -53,7 +53,7 @@ import {
   stationAxisFor,
   structureTiles,
 } from '@engine/world/construction';
-import { COMPANY_COLORS, type Company } from '@engine/world/company';
+import { COMPANY_COLORS, monthlyProfit, profitOf, YEAR, type Company } from '@engine/world/company';
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
@@ -67,6 +67,7 @@ import type {
   CompanyRowData,
   DialogId,
   DirectoryData,
+  FinanceData,
   RankingRowData,
   GameUIState,
   HoverTileData,
@@ -1984,7 +1985,7 @@ export class Scene3D {
     if (this.dialog) {
       // o mapa grande não para o jogo: a pausa continua valendo nele
       const map = this.dialog === 'map';
-      if (k === 'escape' || (map && k === 'n') || (this.dialog === 'ranking' && k === 'j')) this.setDialog(null);
+      if (k === 'escape' || (map && k === 'n') || (this.dialog === 'ranking' && k === 'j') || (this.dialog === 'finances' && k === 'f')) this.setDialog(null);
       if (!map || (k !== ' ' && k !== 'g')) return;
     }
     if (this.rideKey) {
@@ -2008,6 +2009,7 @@ export class Scene3D {
     if (k === 'c' && this.selectedKey) this.ride(this.selectedKey);
     else if (k === 'n') this.setDialog('map');
     else if (k === 'j' && this.session.status) this.setDialog('ranking');
+    else if (k === 'f') this.setDialog('finances');
     else if (k === 'g') this.toggleRelief();
     else if (k === 'r') this.rotateStationAxis();
     else if (k === ' ') {
@@ -2384,7 +2386,7 @@ export class Scene3D {
 
   /** Menu e diálogos pausam o jogo de quem joga sozinho; fechar devolve a velocidade de antes. Um mundo de vários não para por isso. */
   setDialog(d: DialogId | null) {
-    const stops = (x: DialogId | null) => !this.session.status && x !== null && x !== 'map' && x !== 'workshop';
+    const stops = (x: DialogId | null) => !this.session.status && x !== null && x !== 'map' && x !== 'workshop' && x !== 'finances';
     if (stops(d) && !stops(this.dialog)) {
       this.resumeSpeed = this.speed;
       this.session.setSpeed(0);
@@ -3012,7 +3014,7 @@ export class Scene3D {
   private buildRanking(): RankingRowData[] {
     if (this.dialog !== 'ranking') return [];
     return this.world.companies.map((c) => {
-      const months = [...c.months, c.profit];
+      const months = c.books.slice(-YEAR).map(profitOf);
       return {
         ...this.companyRow(c),
         stations: this.world.stations.filter((s) => !s.removed && s.tiles.length && s.owner === c.id).length,
@@ -3022,6 +3024,24 @@ export class Scene3D {
         profit: months.reduce((sum, v) => sum + v, 0),
       };
     });
+  }
+
+  private buildFinances(): FinanceData | null {
+    if (this.dialog !== 'finances') return null;
+    const { me } = this.session;
+    const c = this.game.company(me)!;
+    const all = [...this.myTrains, ...this.myFleet];
+    return {
+      books: c.books,
+      fleet: this.game.worth(me) - c.money,
+      fixed: all.reduce((n, v) => n + (v.inDepotId >= 0 || v.state === 'crashed' ? 0 : runningCost(this.world, v) * 30), 0),
+      vehicles: Object.fromEntries(
+        all.map((v) => {
+          const price = v instanceof Train ? v.consist.reduce((n, car) => n + car.price, 0) : roadPrice(this.world.settings, v.type);
+          return [vehicleKey(v), { paid: price ? v.profit / price : 1, fresh: v.marks.length < 3 }];
+        }),
+      ),
+    };
   }
 
   /** Só a aba aberta é montada; as outras informam apenas a quantidade. */
@@ -3077,6 +3097,7 @@ export class Scene3D {
       cargoColor: spec.css,
       unit: spec.unit,
       profit: v.profit,
+      ...earnings(v),
       stopped: v.stopped,
       reliability: Math.round(v.reliability),
     };
@@ -3269,6 +3290,8 @@ export class Scene3D {
       ride: this.rideKey ? { key: this.rideKey, view: this.rider.view } : null,
       dialog: this.dialog,
       ranking: this.buildRanking(),
+      monthly: monthlyProfit(own.books, this.game.monthElapsed),
+      finances: this.buildFinances(),
       workshop: this.buildWorkshopData(),
       steps: {
         openedVehicle: this.openedVehicle,

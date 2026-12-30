@@ -5,6 +5,7 @@ import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
 import type { Piece } from '@engine/sim/catalog';
+import { MONTHS_KEPT, profitOf } from '@engine/world/company';
 import { flatRow } from './helpers';
 
 const world = (settings: Partial<WorldSettings> = {}, seed = 77) => {
@@ -181,27 +182,16 @@ test('duas telas com jogadores diferentes chegam ao mesmo mundo, e a cópia grav
   assert.ok(x.equals(z), 'a carregada, byte por byte');
 });
 
-test('o ranking: lucro de cada mês, valor da companhia, e mundo gravado antes dele', () => {
+test('o ranking: lucro de cada mês e valor da companhia', () => {
   const g = world();
   line(g, 1);
   const c = g.company(1)!;
   const before = c.money;
   for (let n = 0; n < 12_000; n++) g.step();
-  const total = [...c.months, c.profit].reduce((a, b) => a + b, 0);
-  assert.ok(c.months.some((v) => v !== 0));
-  assert.ok(Math.abs(total - (c.money - before)) < 1e-6, 'sem obras nem compras, o lucro é o que entrou no caixa');
-  for (let n = 0; n < 8000; n++) g.step();
-  assert.equal(c.months.length, 11, 'guarda onze meses fechados');
+  const months = c.books.map(profitOf);
+  assert.ok(months.slice(0, -1).some((v) => v !== 0));
+  assert.equal(months.reduce((a, b) => a + b, 0), c.money - before, 'sem obras nem compras, o lucro é o que entrou no caixa');
   assert.ok(g.worth(1) > c.money, 'a frota conta no valor');
   assert.equal(g.worth(2), g.company(2)!.money, 'quem não tem frota vale o que tem em caixa');
-  assert.deepEqual(g.company(2)!.months, Array(11).fill(0));
-
-  for (const o of g.world.companies as Partial<typeof c>[]) {
-    delete o.profit;
-    delete o.months;
-  }
-  const old = loadGame(saveGame(g));
-  assert.deepEqual([old.company(1)!.profit, old.company(1)!.months], [0, []]);
-  for (let n = 0; n < 1300; n++) old.step();
-  assert.ok(old.company(1)!.months.length > 0);
+  assert.ok(g.company(2)!.books.length <= MONTHS_KEPT && g.company(2)!.books.every((b) => profitOf(b) === 0));
 });

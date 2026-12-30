@@ -184,6 +184,8 @@ export class CompanyVehicle extends RoadVehicle {
   state: 'run' | 'load' | 'broken' | 'service' = 'service';
   timer = 0;
   profit = 0;
+  /** `profit` em cada virada de mês (ver `earnings`) */
+  marks: number[] = [];
   /** ponto de destino (-1 nenhum) */
   target = -1;
   /** garagem de destino (revisão ou ordem), -1 nenhuma */
