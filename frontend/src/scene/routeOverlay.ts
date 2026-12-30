@@ -33,7 +33,8 @@ export class RouteOverlay {
         uniform vec3 uColor;
         varying vec2 vUv;
         void main() {
-          float d = fract(vUv.x * 0.9 - abs(vUv.y) * 0.32 - uTime * 0.9);
+          // a ponta da seta fica no meio da via, à frente das beiradas: aponta para onde o trem vai
+          float d = fract(vUv.x * 0.9 + abs(vUv.y) * 0.32 - uTime * 0.9);
           float chevron = smoothstep(0.0, 0.06, d) * smoothstep(0.5, 0.44, d);
           float edge = smoothstep(1.0, 0.8, abs(vUv.y));
           gl_FragColor = vec4(uColor, edge * mix(0.3, 0.95, chevron));

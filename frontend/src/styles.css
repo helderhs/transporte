@@ -686,11 +686,12 @@ kbd {
 .toolbar-hint { min-width: 0; }
 .toolbar-price { color: var(--accent); font-weight: 600; white-space: nowrap; }
 
-.sig { width: 0.5rem; height: 0.75rem; border-radius: 0.2rem; background: #1a1d22; border: 2px solid #8b98a3; }
-.sig-entry { border-color: #f5c518; }
-.sig-exit { border-color: #f2f2f2; }
-.sig-combo { border-top-color: #f5c518; border-bottom-color: #f2f2f2; }
-.sig-path { border-color: #4b97ff; }
+.stepper { display: flex; align-items: center; gap: 0.3rem; white-space: nowrap; }
+.stepper button { display: grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 0.25rem; background: var(--raised); }
+.stepper button:hover:not(:disabled) { background: var(--hover); }
+.stepper button:disabled { opacity: 0.4; }
+.stepper b { min-width: 1.3rem; text-align: center; font-variant-numeric: tabular-nums; }
+.toolbar-switch { display: flex; align-items: center; gap: 0.45rem; white-space: nowrap; }
 
 /* ------------------------------------------------------------ minimapa e câmera */
 
@@ -976,6 +977,12 @@ kbd {
 }
 @media (max-width: 1540px) {
   [data-ui='large'] .has-options .toolbar-hint { display: none; }
+}
+/* muitas opções: em vez de esconder a dica, a faixa ganha uma segunda linha */
+.toolbar.wide { flex-wrap: wrap; row-gap: 0.25rem; }
+.wide .toolbar-hint { white-space: nowrap; }
+@media (min-width: 1131px) {
+  .toolbar.wide .toolbar-hint { display: inline; }
 }
 @media (max-width: 1130px) {
   .sky-clock svg { display: none; }

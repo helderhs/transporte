@@ -29,11 +29,13 @@ export class World {
   readonly variant: Uint8Array;
   /** bits de peças de trilho (ver rail/track.ts) */
   readonly track: Uint8Array;
-  /** sinais: 2 bits por peça de trilho (0 nenhum, 1 duas vias, 2 mão única e0→e1, 3 mão única e1→e0) */
+  /** sinais: 2 bits por peça de trilho (o valor está explicado em sim/signals.ts) */
   readonly signal: Uint16Array;
-  /** tipo do sinal: 3 bits por peça (0 bloco, 1 entrada, 2 saída, 3 combo, 4 caminho/PBS) */
-  readonly signalType: Uint32Array;
-  /** reservas de caminho dos sinais PBS: chave do trecho (tile, peça, camada) → id do trem */
+  /** quantas vezes a ferrovia mudou: quem guarda algo calculado dela confere aqui */
+  rev = 0;
+  /** tiles que tinham trilho da última vez em que mudaram */
+  private readonly railed: Uint8Array;
+  /** o que cada trem ocupa ou reservou: chave do trecho (tile, peça, camada) → id do trem × 4 + borda por onde ele entra */
   readonly reservations = new Map<number, number>();
   /** bits das bordas conectadas por estrada */
   readonly road: Uint8Array;
@@ -110,7 +112,7 @@ export class World {
     this.variant = new Uint8Array(n);
     this.track = new Uint8Array(n);
     this.signal = new Uint16Array(n);
-    this.signalType = new Uint32Array(n);
+    this.railed = new Uint8Array(n);
     this.road = new Uint8Array(n);
     this.roadTown = new Uint8Array(n);
     this.roadOwner = new Uint8Array(n);
@@ -240,24 +242,15 @@ export class World {
     return (this.signal[i] >> (piece * 2)) & 3;
   }
 
-  signalTypeAt(i: number, piece: number) {
-    return (this.signalType[i] >>> (piece * 3)) & 7;
-  }
-
-  setSignal(x: number, y: number, piece: number, mode: number, type?: number) {
+  setSignal(x: number, y: number, piece: number, v: number) {
     const i = this.idx(x, y);
-    this.signal[i] = (this.signal[i] & ~(3 << (piece * 2))) | ((mode & 3) << (piece * 2));
-    if (type !== undefined || !mode) {
-      const t = mode ? (type ?? 0) : 0;
-      this.signalType[i] = ((this.signalType[i] & ~(7 << (piece * 3))) | ((t & 7) << (piece * 3))) >>> 0;
-    }
+    this.signal[i] = (this.signal[i] & ~(3 << (piece * 2))) | (v << (piece * 2));
     if (this.signal[i]) this.signalTiles.add(i);
     else this.signalTiles.delete(i);
   }
 
   clearSignals(i: number) {
     this.signal[i] = 0;
-    this.signalType[i] = 0;
     this.signalTiles.delete(i);
   }
 
@@ -291,6 +284,11 @@ export class World {
   }
 
   touch(x: number, y: number) {
+    const i = this.idx(x, y);
+    if (this.track[i] || this.railed[i]) {
+      this.rev++;
+      this.railed[i] = this.track[i] ? 1 : 0;
+    }
     for (const fn of this.listeners) fn(x, y);
   }
 }

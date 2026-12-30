@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { structureInward } from '@engine/rail/graph';
 import { leadsEdge, straightTrack, trackLinked } from '@engine/rail/curve';
-import { bit, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
+import { bit, LAYER_GROUND, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
+import { dirKey, SIG_BOTH, signalFroms } from '@engine/sim/signals';
 import { bakeMeshes } from './bake';
 import { buildFences } from './fence';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
@@ -91,14 +92,23 @@ export function bridgeVisualY(w: World, x: number, y: number, z: number, onBridg
   return z * ELEV;
 }
 
+/** Um semáforo: vale para um sentido só; o sinal de mão dupla tem dois. */
 interface SignalEntry {
-  x: number;
-  y: number;
-  piece: number;
-  from: number;
-  to: number;
-  /** aceso agora; `null` = ainda não pintado */
-  red: boolean | null;
+  /** o trecho e o sentido (`dirKey`) */
+  key: number;
+  /** verde agora; `null` = ainda não pintado */
+  open: boolean | null;
+}
+
+/** Onde fica o semáforo de quem entra na peça pela borda `from`: à direita dele, logo na entrada. `yaw` = o rumo desse trem. */
+export function signalPose(x: number, y: number, piece: number, from: number) {
+  const [e0, e1] = PIECE_EDGES[piece];
+  const a = EDGE_MID[from];
+  const b = EDGE_MID[from === e0 ? e1 : e0];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const hu = (b[0] - a[0]) / len;
+  const hv = (b[1] - a[1]) / len;
+  return { x: x + a[0] + hu * 0.18 - hv * 0.24, z: y + a[1] + hv * 0.18 + hu * 0.24, yaw: Math.atan2(-hv, hu) };
 }
 
 interface CrossingGateEntry {
@@ -115,13 +125,14 @@ export interface NetworkResult {
   props: Record<PropKind, THREE.Matrix4[]>;
   /** longe da câmera os dormentes somem */
   setDetail: (level: DetailLevel) => void;
-  updateSignals: (redFn: (s: SignalEntry) => boolean) => void;
+  /** `closed` = os semáforos fechados (`closedSignals`); os outros ficam verdes */
+  updateSignals: (closed: ReadonlySet<number>) => void;
   updateCrossings: (closed: Set<number>, time: number) => void;
   dispose: () => void;
 }
 
-/** Poste, lâmpada, clarão no chão, poste de telégrafo e para-choque: um desenho de cada para o mapa inteiro. */
-const PROP_KINDS = ['post', 'lamp', 'glow', 'telegraph', 'buffer'] as const;
+/** Poste, lâmpada, clarão no chão, poste de telégrafo, para-choque e sinais: um desenho de cada para o mapa inteiro. */
+const PROP_KINDS = ['post', 'lamp', 'glow', 'telegraph', 'buffer', 'oneWay', 'twoWay'] as const;
 export type PropKind = (typeof PROP_KINDS)[number];
 export type NetworkPools = Record<PropKind, InstancePool>;
 
@@ -134,6 +145,8 @@ export function createNetworkPools(tex: ProceduralTextures): NetworkPools {
     glow: new InstancePool(new THREE.PlaneGeometry(1.05, 1.05), m.glow),
     telegraph: new InstancePool(makeTelegraphGeo(), painted, true),
     buffer: new InstancePool(makeBufferGeo(), painted, true),
+    oneWay: new InstancePool(makeSignalGeo(false), painted, true),
+    twoWay: new InstancePool(makeSignalGeo(true), painted, true),
   };
 }
 
@@ -181,6 +194,31 @@ function makeBufferGeo() {
     ]),
     [new THREE.BoxGeometry(0.032, 0.052, 0.25), 0xc9352b, -0.015, 0.135, 0],
     [new THREE.BoxGeometry(0.036, 0.016, 0.16), 0xf2eee4, -0.016, 0.135, 0],
+  ]);
+}
+
+/** alturas das lentes, a vermelha em cima */
+const LENS_Y = [0.565, 0.455];
+
+/** Sinal virado para quem vem de -x. O de mão única tem nas costas a placa de sentido proibido. */
+export function makeSignalGeo(both: boolean) {
+  const steel = 0x5b656f;
+  const black = 0x15181c;
+  const disc = (r: number, h: number) => new THREE.CylinderGeometry(r, r, h, 20).rotateZ(Math.PI / 2);
+  const back: Parameters<typeof paintedGeo>[0] = both
+    ? [[new THREE.BoxGeometry(0.012, 0.232, 0.112), 0x39424d, 0.004, 0.51, 0]]
+    : [
+        [disc(0.082, 0.012), 0xf4f4f0, 0.008, 0.51, 0],
+        [disc(0.073, 0.018), 0xd0271d, 0.01, 0.51, 0],
+        [new THREE.BoxGeometry(0.024, 0.026, 0.1), 0xf4f4f0, 0.01, 0.51, 0],
+      ];
+  return paintedGeo([
+    [new THREE.CylinderGeometry(0.034, 0.042, 0.04, 8), 0x9a958a, 0, 0.02, 0],
+    [new THREE.CylinderGeometry(0.013, 0.017, 0.44, 6), steel, 0, 0.24, 0],
+    [new THREE.BoxGeometry(0.012, 0.262, 0.142), 0xe8ecef, -0.004, 0.51, 0],
+    [new THREE.BoxGeometry(0.03, 0.24, 0.12), black, -0.022, 0.51, 0],
+    ...LENS_Y.map((y): Parameters<typeof paintedGeo>[0][number] => [new THREE.BoxGeometry(0.06, 0.01, 0.086), black, -0.06, y + 0.044, 0]),
+    ...back,
   ]);
 }
 
@@ -312,7 +350,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   /** tile em construção: a pista acompanha só os cantos dele */
   let cur: [number, number] = [0, 0];
   const roads = new StripBuilder((px, pz) => zLocal(cur[0], cur[1], px - cur[0], pz - cur[1]));
-  const props: NetworkResult['props'] = { post: [], lamp: [], glow: [], telegraph: [], buffer: [] };
+  const props = Object.fromEntries(PROP_KINDS.map((k) => [k, [] as THREE.Matrix4[]])) as NetworkResult['props'];
   const gates: CrossingGateEntry[] = [];
   /** o que se mexe ou pisca fica fora da malha única do bloco */
   const live = new Set<THREE.Object3D>();
@@ -467,45 +505,20 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   // sinais ferroviários
   const signals: SignalEntry[] = [];
   const lenses: THREE.Matrix4[] = [];
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x3a414c, roughness: 0.45, metalness: 0.65 });
-  const headMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.5 });
-  const poleGeo = new THREE.CylinderGeometry(0.02, 0.026, 0.48, 6);
-  const headGeo = new THREE.BoxGeometry(0.11, 0.2, 0.09);
 
   for (const i of w.signalTiles) {
     const x = i % N;
     const y = (i / N) | 0;
     if (x < bx0 || x > bx1 || y < by0 || y > by1) continue;
     for (let p = 0; p < 6; p++) {
-      const mode = w.signalAt(i, p);
-      if (!mode) continue;
-      const [e0, e1] = PIECE_EDGES[p];
-      const dirs: [number, number][] = mode === 1 ? [[e0, e1], [e1, e0]] : mode === 2 ? [[e0, e1]] : [[e1, e0]];
-      for (const [from, to] of dirs) {
-        const A = EDGE_MID[from];
-        const B = EDGE_MID[to];
-        const L = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1;
-        const hu = (B[0] - A[0]) / L;
-        const hv = (B[1] - A[1]) / L;
-        const px = x + A[0] + hu * 0.18 - hv * 0.24;
-        const pz = y + A[1] + hv * 0.18 + hu * 0.24;
-        const py = zOf(px, pz);
-
-        const sg = new THREE.Group();
-        sg.position.set(px, py, pz);
-        sg.rotation.y = Math.atan2(-hv, hu);
-
-        const pole = new THREE.Mesh(poleGeo, poleMat);
-        pole.position.y = 0.24;
-        pole.castShadow = true;
-        const head = new THREE.Mesh(headGeo, headMat);
-        head.position.set(0, 0.46, 0);
-        head.castShadow = true;
-        sg.add(pole, head);
-        sg.updateMatrix();
-        for (const ly of [0.5, 0.41]) lenses.push(new THREE.Matrix4().makeTranslation(-0.048, ly, 0).premultiply(sg.matrix));
-        group.add(sg);
-        signals.push({ x, y, piece: p, from, to, red: null });
+      const v = w.signalAt(i, p);
+      if (!v) continue;
+      for (const from of signalFroms(p, v)) {
+        const at = signalPose(x, y, p, from);
+        const m = new THREE.Matrix4().makeRotationY(at.yaw).setPosition(at.x, zOf(at.x, at.z), at.z);
+        props[v === SIG_BOTH ? 'twoWay' : 'oneWay'].push(m);
+        for (const ly of LENS_Y) lenses.push(new THREE.Matrix4().makeTranslation(-0.05, ly, 0).premultiply(m));
+        signals.push({ key: dirKey(w, { x, y, piece: p, layer: LAYER_GROUND, from }), open: null });
       }
     }
   }
@@ -550,13 +563,13 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       for (const m of fences.near) m.visible = level === 0;
       for (const m of fences.far) m.visible = level > 0;
     },
-    updateSignals: (redFn) => {
+    updateSignals: (closed) => {
       signals.forEach((s, k) => {
-        const red = redFn(s);
-        if (red === s.red) return;
-        s.red = red;
-        lights!.setColorAt(k * 2, red ? SIGNAL_ON.red : SIGNAL_OFF.red);
-        lights!.setColorAt(k * 2 + 1, red ? SIGNAL_OFF.green : SIGNAL_ON.green);
+        const open = !closed.has(s.key);
+        if (open === s.open) return;
+        s.open = open;
+        lights!.setColorAt(k * 2, open ? SIGNAL_OFF.red : SIGNAL_ON.red);
+        lights!.setColorAt(k * 2 + 1, open ? SIGNAL_ON.green : SIGNAL_OFF.green);
         lights!.instanceColor!.needsUpdate = true;
       });
     },

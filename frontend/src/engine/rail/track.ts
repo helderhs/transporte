@@ -41,6 +41,17 @@ export function pieceForEdges(a: number, b: number): number {
   return -1;
 }
 
+/** A peça não divide nenhuma borda com outra do mesmo tile (não faz parte de uma junção). */
+export function pieceIsolated(bits: number, piece: number) {
+  const [a, b] = PIECE_EDGES[piece];
+  for (let q = 0; q < 6; q++) {
+    if (q === piece || !(bits & bit(q))) continue;
+    const [c, d] = PIECE_EDGES[q];
+    if (c === a || c === b || d === a || d === b) return false;
+  }
+  return true;
+}
+
 export function countPieces(bits: number) {
   let n = 0;
   for (let p = 0; p < 6; p++) if (bits & (1 << p)) n++;

@@ -3,14 +3,15 @@ import { type CargoId, type Hold } from '../economy/cargo';
 import type { Economy } from '../economy/Economy';
 import { curveAt, segCurve, type TrackCurve } from '../rail/curve';
 import { depotChain, goalTest, isHiddenLayer, isInwardDepotSeg, nextSegs, segPoint, trackZ, type Goal } from '../rail/graph';
+import type { Line } from '../rail/layout';
 import { findRoute, routeLength, sameSeg } from '../rail/route';
-import { bit, LAYER_DEPOT, LAYER_GROUND, type Seg } from '../rail/track';
+import { bit, LAYER_DEPOT, LAYER_GROUND, reverseSeg, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
 import { CAR_SPECS, CARGO_WEIGHT, carSprite, type Car, type CarSpec, type CarSpecId } from './catalog';
-import { nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
-import { releaseAhead, releaseSeg, reservePath } from './pbs';
-import { isPathSignal, segKey, SIG_COMBO, SIG_ENTRY, signalAgainst, signalFacing, signalRed, signalTypeOf } from './signals';
+import { evalCond, nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
+import { backHome, blockerId, busyCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
+import { railNet, segKey, signalAgainst } from './signals';
 
 export type { LoadMode, Order, UnloadMode } from './orders';
 
@@ -33,13 +34,20 @@ export const KMH_PER_TILE = 40;
 
 // física (aceleração "realista" simplificada do OpenTTD): força = potência / velocidade
 const K_POWER = 0.08;
-const V_MIN = 0.5;
+const V_MIN = 0.35;
 const ROLL = 0.02;
 const AIR = 0.012;
-const GRAV = 0.45;
+const GRAV = 0.55;
+/** o quanto o morro freia mais depressa do que só o peso faria: sem isso, numa rampa curta o embalo escondia a subida */
+const HILL_DRAG = 4;
 const MAX_ACCEL = 1;
+/**
+ * Quanto a inclinação segura o trem. A raiz faz a subida pesar desde o primeiro vagão na rampa: em proporção direta, um morro
+ * de 1 nível, menor que o trem, quase não mudava a velocidade.
+ */
+const hillPull = (slope: number) => GRAV * (slope > 0 ? Math.sqrt(slope) : slope);
 /** nunca para de vez numa subida: rasteja */
-const CRAWL = 0.15;
+const CRAWL = 0.25;
 
 // curvas: limites em tiles/s
 const CURVE_45 = 2.4;
@@ -49,10 +57,17 @@ const CURVE_90 = 0.9;
 // manutenção (valores inspirados no OpenTTD)
 export const DEFAULT_SERVICE_INTERVAL = 150; // dias
 const RELIABILITY_DECAY = 0.2; // % por dia
+/** Quanto a mais o trem se desgasta num dia inteiro de subida, com todos os vagões na rampa. */
+const CLIMB_WEAR = 2.5;
 const BREAKDOWN_TIME = 4.5; // s
 const SERVICE_TIME = 2.5; // s
 /** distância máxima (tiles de trilho) para procurar depósito na manutenção automática */
 const SERVICE_SEARCH = 140;
+// travados um na frente do outro: segundos parados até um deles voltar, se der, e até avisar o jogador
+const TURN_AFTER = 25;
+/** Parado num sinal que não abre: de quantos em quantos segundos ele vê se é o caso de dar meia-volta (ver `wayAround`). */
+const BACK_AFTER = 6;
+const STUCK_AFTER = 40;
 /** tempo que os destroços ficam nos trilhos */
 export const CRASH_TIME = 9;
 
@@ -86,9 +101,14 @@ export interface ArrivalEvent {
 }
 
 export interface TrainNotice {
-  /** `parked` = chegou à oficina, como o jogador pediu, e ficou parado lá dentro */
-  kind: 'breakdown' | 'serviced' | 'parked';
+  /**
+   * `parked` = chegou à oficina, como o jogador pediu, e ficou parado lá dentro; `unsignalled` = não sai do depósito porque há
+   * outro trem numa linha sem sinais; `stuck` = este e os outros (`trains`) estão um na frente do outro; `tooLong` = não tem como
+   * dar meia-volta na estação onde parou
+   */
+  kind: 'breakdown' | 'serviced' | 'parked' | 'unsignalled' | 'stuck' | 'noLoop' | 'tooLong';
   depot?: number;
+  trains?: number[];
 }
 
 export class Train {
@@ -97,6 +117,10 @@ export class Train {
   /** quanto a locomotiva está puxando agora: 0 = parada ou freando, 1 = força total (para o som) */
   work = 0;
   timer = 0;
+  /** quanto da força da rampa ele vence agora, por tonelada: 0 = no plano ou descendo, 1 = o trem todo numa subida */
+  climb = 0;
+  /** o mesmo, somado desde a última virada do dia: 1 = subiu o dia inteiro */
+  climbed = 0;
   /** segundos que faltam para a locomotiva terminar de trocar de ponta (estado `turn`) */
   swap = 0;
   /** quantos veículos, a partir da frente, trocaram de ponta na última inversão */
@@ -108,6 +132,7 @@ export class Train {
   smokeTimer = 0;
   /** segundos parado em sinal vermelho */
   waiting = 0;
+  held = 0;
   /** sem ordens: esperar até encher nas estações que fornecem a carga */
   fullLoad = false;
   /** lista de ordens (vazia = para em toda estação, como antes) */
@@ -129,13 +154,26 @@ export class Train {
   legStart = -1;
   arrivedAt = 0;
 
-  // ---- sinais de caminho (PBS)
-  /** trechos reservados por este trem */
+  // ---- sinais (pbs.ts)
+  /** trechos ocupados ou reservados por este trem */
   resv = new Set<number>();
-  /** esperando num sinal de caminho sem caminho livre */
+  /** sem caminho livre pela frente: espera */
   pbsWait = false;
   /** segundos até tentar reservar de novo */
   pbsRetry = 0;
+  reach = -1;
+  best: Seg[] = [];
+  asks: Line | null = null;
+  pass: Seg[] = [];
+  leads = false;
+  home: Seg[] = [];
+  yielding: 'turn' | 'back' | 'home' | null = null;
+  avoid = -1;
+  shun = 0;
+  /** quantas vezes deu meia-volta à toa desde a última parada: nem ele nem o outro tinham para onde ir */
+  jams = 0;
+  /** estação onde ele não coube para voltar: a cauda ficou além do desvio (-1 = nenhuma) */
+  tooLong = -1;
 
   // ---- manutenção
   /** confiabilidade atual (0–100 %); cai com o tempo, volta ao máximo na revisão */
@@ -151,6 +189,8 @@ export class Train {
   /** o jogador chamou para a oficina: ao entrar num depósito, fica parado lá dentro */
   toShop = false;
   notices: TrainNotice[] = [];
+  /** hora (em dias) do último passo */
+  clock = 0;
   /** último dia (inteiro) processado por daily() */
   lastDay = -1;
 
@@ -260,6 +300,29 @@ export class Train {
     return { kind: o.kind, id: o.target };
   }
 
+  /**
+   * Por onde o trem ainda vai, depois do que já está em `ahead`: o destino e, enquanto ele for só de passagem (`pass`), o
+   * da ordem seguinte.
+   */
+  goals(w: World): { goal: Goal; pass: boolean }[] {
+    if (this.serviceDepot >= 0) return [{ goal: { kind: 'depot', id: this.serviceDepot }, pass: false }];
+    const out: { goal: Goal; pass: boolean }[] = [];
+    const n = this.orders.length;
+    for (let k = 0, i = this.cur; k < n; k++) {
+      const o = this.orders[i % n];
+      if (o.kind === 'jump') {
+        i = evalCond(o, this.condCtx(this.lastDay)) ? Math.max(0, Math.min(n - 1, o.target)) : i + 1;
+        continue;
+      }
+      const goal: Goal = { kind: o.kind, id: o.target };
+      const pass = passesBy(o);
+      if (!pass || !this.ahead.some(goalTest(w, goal))) out.push({ goal, pass });
+      if (!pass) break;
+      i++;
+    }
+    return out;
+  }
+
   /** Valores para as ordens condicionais. */
   condCtx(day: number): CondContext {
     const l = this.load;
@@ -287,30 +350,19 @@ export class Train {
   }
 
   /**
-   * Esquece o planejamento (trilhos mudaram, ordens mudaram...). O trecho já reservado por um sinal
-   * de caminho continua valendo (o trem já passou pelo sinal), se os trilhos ainda existirem.
+   * Esquece o planejamento (trilhos mudaram, ordens mudaram...). O que ele já reservou continua valendo, se os trilhos
+   * ainda existirem: pode não dar tempo de frear.
    */
-  replan(w?: World) {
-    let keep = 0;
-    if (w && this.resv.size) {
-      while (keep < this.ahead.length) {
-        const s = this.ahead[keep];
-        if (!this.resv.has(segKey(w, s))) break;
-        if (s.layer === LAYER_GROUND && !(w.track[w.idx(s.x, s.y)] & bit(s.piece))) break;
-        keep++;
-      }
-    }
-    this.ahead = this.ahead.slice(0, keep);
-    if (w) {
-      // libera o resto da reserva
-      const ok = new Set([...this.segs, ...this.ahead].map((s) => segKey(w, s)));
-      for (const k of [...this.resv]) {
-        if (ok.has(k)) continue;
-        if (w.reservations.get(k) === this.id) w.reservations.delete(k);
-        this.resv.delete(k);
-      }
-    }
+  replan(w: World) {
+    const exists = (s: Seg) => s.layer !== LAYER_GROUND || (w.track[w.idx(s.x, s.y)] & bit(s.piece)) !== 0;
+    const cut = this.ahead.findIndex((s) => !this.resv.has(segKey(w, s)) || !exists(s));
+    if (cut >= 0) this.ahead = this.ahead.slice(0, cut);
+    const { pass } = this;
+    const going =
+      cut < 0 && this.home.every(exists) && pass.every((s) => exists(s) && !signalAgainst(w, s)) && (!pass.length || railNet(w, pass[0]).guarded);
+    releaseExcept(w, this, [...this.segs, ...this.ahead], going);
     this.route = [];
+    this.reach = -1;
     this.deadEnd = false;
     this.lost = false;
     this.pbsWait = false;
@@ -328,6 +380,9 @@ export class Train {
     this.orderFull = !!order && order.load === 'full';
     this.lastStation = sid;
     this.leftStation = false;
+    this.jams = 0;
+    this.avoid = -1;
+    this.shun = 0;
     if (order) ttArrive(this, eco.day);
     this.state = 'load';
     this.timer = MIN_DWELL;
@@ -383,7 +438,7 @@ export class Train {
     while (this.segs.length > 1 && this.segs[0].layer !== LAYER_DEPOT) {
       const gone = this.segs.shift()!;
       this.head -= gone.len;
-      if (this.resv.size) releaseSeg(w, this, gone);
+      releaseSeg(w, this, gone);
     }
     const s = this.segs[this.segs.length - 1];
     const d = w.railDepotAt(s.x, s.y);
@@ -431,7 +486,9 @@ export class Train {
   /** Coisas que acontecem uma vez por dia de jogo: desgaste, quebras e manutenção automática. */
   daily(w: World, day: number, rng: Rng) {
     if (this.inDepot || this.state === 'crashed') return;
-    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY);
+    // subir morro puxando peso gasta mais a locomotiva
+    this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * (1 + CLIMB_WEAR * Math.min(1, this.climbed)));
+    this.climbed = 0;
     // quebra: chance cresce conforme a confiabilidade cai (só andando)
     if (this.state === 'run' && this.speed > 0.2 && this.reliability < 85) {
       const p = ((85 - this.reliability) / 85) ** 2 * 0.09;
@@ -451,12 +508,12 @@ export class Train {
     }
     if (this.serviceDepot >= 0) return;
     if (this.toShop) this.goToShop(w);
-    // hora da revisão: procura o depósito mais próximo à frente
-    else if (this.depotTarget < 0 && day - this.lastService >= this.serviceInterval) {
+    // hora da revisão: procura o depósito mais próximo à frente (menos quando está só voltando para dar passagem)
+    else if (this.depotTarget < 0 && this.yielding !== 'turn' && this.yielding !== 'back' && day - this.lastService >= this.serviceInterval) {
       const best = this.nearestDepot(w, this.segs[this.segs.length - 1], SERVICE_SEARCH);
       if (best >= 0) {
         this.serviceDepot = best;
-        this.replan();
+        this.replan(w);
       }
     }
   }
@@ -606,8 +663,8 @@ export class Train {
     return out;
   }
 
-  /** Força de rampa (positiva = subida) somando o peso de cada veículo sobre a inclinação embaixo dele. */
-  private gradeForce(w: World) {
+  /** Inclinação sob o trem (1 = ele todo numa subida, negativa = descida), pelo peso de cada veículo que está na rampa. */
+  private slope(w: World) {
     let f = 0;
     for (let i = 0; i < this.consist.length; i++) {
       const car = this.consist[i];
@@ -619,7 +676,7 @@ export class Train {
       if (car.hold) m += car.hold.amount * CARGO_WEIGHT[car.hold.cargo];
       f += (m * (z1 - z0)) / 0.3;
     }
-    return f * GRAV;
+    return f / this.mass;
   }
 
   /** Aceleração disponível agora (tiles/s²), pela potência, peso, atrito e rampa. */
@@ -627,8 +684,10 @@ export class Train {
     const m = this.mass;
     const v = this.speed;
     const F = (this.power * K_POWER) / Math.max(v, V_MIN);
-    const R = m * (ROLL + AIR * v * v) + this.gradeForce(w);
-    return Math.min(MAX_ACCEL, (F - R) / m);
+    const slope = this.slope(w);
+    this.climb = Math.max(0, slope);
+    const a = F / m - (ROLL + AIR * v * v) - hillPull(slope);
+    return a < 0 && slope > 0 ? a * HILL_DRAG : Math.min(MAX_ACCEL, a);
   }
 
   /** Quanto da troca de ponta da locomotiva já passou (1 = não está trocando). */
@@ -727,15 +786,18 @@ function curveTarget(t: Train) {
 
 // ------------------------------------------------------------ paradas e planejamento
 
-/** O trem deve parar no fim deste trecho? */
-function isStopSeg(w: World, t: Train, s: Seg) {
+/** Ordem que o trem cumpre sem parar: ponto de passagem ou estação "via". */
+const passesBy = (o: Order) => o.kind === 'waypoint' || (o.kind === 'station' && !!o.via);
+
+/** O trem deve parar no fim deste trecho? (`next` = a estação da ordem seguinte, quando a atual é só de passagem) */
+function isStopSeg(w: World, t: Train, s: Seg, next = -1) {
   if (s.layer !== LAYER_GROUND) return false;
   const i = w.idx(s.x, s.y);
   const sid = w.station[i];
   if (sid < 0 || w.obj[i] !== Obj.Station) return false;
   if (t.orders.length || t.serviceDepot >= 0) {
     // com ordens: só para na estação da ordem atual (passa direto pelas outras e pelas "via")
-    if (sid !== t.target || (t.serviceDepot < 0 && t.order?.via)) return false;
+    if (sid !== (t.serviceDepot < 0 && t.order?.via ? -1 : t.target) && sid !== next) return false;
     if (sid === t.lastStation && !t.leftStation) return false;
   } else if (sid === t.lastStation) return false;
   const nx = s.x + EDGE_DX[s.to];
@@ -749,24 +811,53 @@ function plan(w: World, t: Train, rng: Rng, trains: readonly Train[]) {
   for (const a of t.ahead) dist += a.len;
   t.deadEnd = false;
   t.pbsWait = false;
+  if (dist >= LOOKAHEAD) return;
   const depot = t.depotTarget;
-  const goal = t.goal;
+  let next = -1;
+  if (t.serviceDepot < 0 && t.order && passesBy(t.order)) {
+    const end = t.goals(w).pop();
+    if (end && !end.pass && end.goal.kind === 'station') next = end.goal.id;
+  }
+  const wait = () => {
+    t.pbsWait = true;
+    if (t.pbsRetry <= 0) t.pbsRetry = 0.4;
+  };
   while (dist < LOOKAHEAD) {
-    if (isStopSeg(w, t, last)) return;
+    if (isStopSeg(w, t, last, next)) return;
+    if (backHome(w, t, last)) {
+      t.deadEnd = true;
+      return;
+    }
     const opts = nextSegs(w, last, depot).filter((o) => !signalAgainst(w, o));
     if (!opts.length) {
       t.deadEnd = true;
       return;
     }
     let pick = opts[0];
+    const net = railNet(w, pick);
+    if (net.guarded && !isInwardDepotSeg(w, pick)) {
+      // linha com sinais: só anda pelo que reservou
+      const path = t.pbsRetry > 0 ? null : reservePath(w, t, last, (s) => isStopSeg(w, t, s, next));
+      if (!path) return wait();
+      for (const s of path) {
+        t.ahead.push(s);
+        dist += s.len;
+      }
+      last = path[path.length - 1] ?? last;
+      continue;
+    }
+    // sem sinais, um trem só sai do depósito com a linha vazia, como no OpenTTD
+    if (last.layer === LAYER_DEPOT && pick.layer !== LAYER_DEPOT) {
+      const here = (s: Seg) => s.layer !== LAYER_DEPOT && railNet(w, s) === net;
+      if (t.pbsRetry > 0 || trains.some((o) => o !== t && (o.segs.some(here) || o.ahead.some(here)))) return wait();
+    }
     if (opts.length > 1) {
       let routed: Seg | undefined;
+      const goal = t.goals(w)[0]?.goal;
       if (goal) {
         // segue o caminho calculado até o destino; recalcula se saiu dele
         if (!t.route.length || !opts.some((o) => sameSeg(o, t.route[0]))) {
-          // sinais vermelhos pesam no caminho (escolhe a plataforma livre num pátio com pré-sinais)
-          const red = (n: Seg) => (signalFacing(w, n) && !isPathSignal(w, n) && signalRed(w, trains, t, n) ? 12 : 0);
-          t.route = findRoute(w, last, goalTest(w, goal), 40000, undefined, red) ?? [];
+          t.route = findRoute(w, last, goalTest(w, goal), undefined, (s) => busyCost(w, s, t.id)) ?? [];
           t.lost = !t.route.length;
         }
         routed = opts.find((o) => t.route.length && sameSeg(o, t.route[0]));
@@ -778,71 +869,109 @@ function plan(w: World, t: Train, rng: Rng, trains: readonly Train[]) {
         pick = straight && rng.chance(0.55) ? straight : rng.pick(opts);
       }
     }
-    // sinal de caminho: só passa com um caminho reservado até o próximo ponto seguro
-    if (isPathSignal(w, pick) && !t.resv.has(segKey(w, pick))) {
-      const path = t.pbsRetry > 0 ? null : reservePath(w, t, trains, pick);
-      if (!path) {
-        t.pbsWait = true;
-        if (t.pbsRetry <= 0) t.pbsRetry = 0.4;
-        return;
-      }
-      t.route = [];
-      for (const s of path) {
-        t.ahead.push(s);
-        dist += s.len;
-      }
-      last = path[path.length - 1];
-      continue;
-    }
     // avança no caminho planejado
     if (t.route.length && sameSeg(pick, t.route[0])) t.route.shift();
     else if (t.route.length) t.route = [];
-    // passou por um pré-sinal de entrada: recalcula o caminho no pátio com os aspectos atuais das saídas
-    if (signalFacing(w, pick)) {
-      const ty = signalTypeOf(w, pick);
-      if (ty === SIG_ENTRY || ty === SIG_COMBO) t.route = [];
-    }
     t.ahead.push(pick);
     dist += pick.len;
     last = pick;
   }
 }
 
-/** Ao sair de uma parada: se o destino só é alcançável pelo outro lado, o trem inverte. */
-function shouldReverseForRoute(w: World, t: Train) {
+/** O destino só é alcançável pelo outro lado? (`anyway` = basta ser alcançável também por lá) */
+function shouldReverseForRoute(w: World, t: Train, anyway = false) {
   const goal = t.goal;
   if (!goal) return false;
   const test = goalTest(w, goal);
   const front = t.segs[t.segs.length - 1];
-  if (findRoute(w, front, test)) return false;
+  if (!anyway && findRoute(w, front, test)) return false;
   const back = t.reversedFront();
   return test(back) || !!findRoute(w, back, test);
 }
 
+/** Quem está no caminho deste trem parado. */
+function blockerOf(w: World, t: Train, trains: readonly Train[]): Train | undefined {
+  const id = blockerId(w, t, t.ahead[t.ahead.length - 1] ?? t.segs[t.segs.length - 1]);
+  return id < 0 ? undefined : trains.find((o) => o.id === id);
+}
+
+/** Os trens que se travaram em círculo, um esperando o outro (vazio = este só está na fila de alguém que vai sair). */
+function deadlock(w: World, t: Train, trains: readonly Train[]): Train[] {
+  const ring = [t];
+  for (;;) {
+    const o = blockerOf(w, ring[ring.length - 1], trains);
+    if (o === t) return ring;
+    if (!o || !o.waiting || o.inDepot || ring.includes(o)) return [];
+    ring.push(o);
+  }
+}
+
+/** Parado à espera de caminho: percebe quando ninguém mais vai sair do lugar sozinho. */
+function waitForPath(w: World, t: Train, dt: number, trains: readonly Train[]) {
+  const before = t.waiting;
+  let met: ReturnType<typeof facing> = null;
+  let around: ReturnType<typeof wayAround> = null;
+  t.waiting += dt;
+  const reached = (s: number) => before < s && t.waiting >= s;
+  const every = (s: number) => Math.floor(before / s) < Math.floor(t.waiting / s);
+  if (t.inDepot) {
+    const out = nextSegs(w, t.segs[t.segs.length - 1])[0];
+    if (reached(1) && out && !railNet(w, out).guarded) t.notices.push({ kind: 'unsignalled' });
+  } else if (every(1) && (met = facing(w, t))) {
+    const { from, jam } = met;
+    // da segunda vez sem ninguém ter chegado a lugar nenhum, os dois vão continuar indo e voltando: um aviso só
+    if (jam && ++t.jams === 2 && !trains.some((o) => o.id === from.id && o.jams > 1)) t.notices.push({ kind: 'noLoop', trains: [t.id, from.id] });
+    t.yielding = 'turn';
+    t.waiting = 0;
+    t.state = 'turn';
+    t.timer = 0.5;
+  } else if (every(BACK_AFTER) && !((blockerOf(w, t, trains)?.speed ?? 0) > 0) && (around = wayAround(w, t, t.waiting >= 2 * BACK_AFTER))) {
+    if (around === 'home') t.yielding = 'turn';
+    t.waiting = 0;
+    t.state = 'turn';
+    t.timer = 0.5;
+  } else if (reached(TURN_AFTER)) {
+    if (!deadlock(w, t, trains).length || !shouldReverseForRoute(w, t, true)) return;
+    t.waiting = 0;
+    t.state = 'turn';
+    t.timer = 0.5;
+  } else if (reached(STUCK_AFTER)) {
+    const ring = deadlock(w, t, trains);
+    // um aviso só, com todos eles
+    if (ring.length && ring.every((o) => o.id >= t.id)) t.notices.push({ kind: 'stuck', trains: ring.map((o) => o.id) });
+  }
+}
+
+/** O caminho de volta sai de um desvio que está debaixo do trem: ele precisaria caber entre o desvio e o fim da plataforma. */
+function sitsOnSwitch(w: World, t: Train) {
+  const goal = t.goal;
+  if (!goal) return false;
+  const test = goalTest(w, goal);
+  if (findRoute(w, t.segs[t.segs.length - 1], test) || findRoute(w, t.reversedFront(), test)) return false;
+  return t.segs.some((s) => findRoute(w, reverseSeg(s), test));
+}
+
 type StopKind = 'station' | 'end' | 'signal' | 'depot' | 'none';
 
-/** Distância até o próximo ponto de parada obrigatória (estação, sinal vermelho, depósito ou fim de linha). */
-function stopDistance(w: World, t: Train, trains: readonly Train[]): { d: number; kind: StopKind; mode: number } {
+/** Distância até o próximo ponto de parada obrigatória (estação, caminho ocupado, depósito ou fim de linha). */
+function stopDistance(w: World, t: Train): { d: number; kind: StopKind } {
   // entrando no galpão: para quando o trem inteiro estiver lá dentro
   let acc = 0;
   for (const s of t.segs) {
-    if (isInwardDepotSeg(w, s)) return { d: Math.max(0, t.length - (t.head - acc)), kind: 'depot', mode: 0 };
+    if (isInwardDepotSeg(w, s)) return { d: Math.max(0, t.length - (t.head - acc)), kind: 'depot' };
     acc += s.len;
   }
   const front = t.segs[t.segs.length - 1];
   let d = t.chainLen() - t.head;
-  if (isStopSeg(w, t, front)) return { d, kind: 'station', mode: 0 };
+  if (isStopSeg(w, t, front)) return { d, kind: 'station' };
   for (const a of t.ahead) {
-    if (isInwardDepotSeg(w, a)) return { d: d + t.length, kind: 'depot', mode: 0 };
-    const mode = signalFacing(w, a);
-    // sinais de caminho só entram em `ahead` depois de reservados
-    if (mode && !isPathSignal(w, a) && signalRed(w, trains, t, a)) return { d, kind: 'signal', mode };
+    if (isInwardDepotSeg(w, a)) return { d: d + t.length, kind: 'depot' };
     d += a.len;
-    if (isStopSeg(w, t, a)) return { d, kind: 'station', mode: 0 };
+    if (isStopSeg(w, t, a)) return { d, kind: 'station' };
   }
-  if (t.pbsWait) return { d, kind: 'signal', mode: 0 };
-  if (t.deadEnd) return { d, kind: 'end', mode: 0 };
-  return { d: Infinity, kind: 'none', mode: 0 };
+  if (t.pbsWait) return { d, kind: 'signal' };
+  if (t.deadEnd) return { d, kind: 'end' };
+  return { d: Infinity, kind: 'none' };
 }
 
 export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: readonly Train[], eco: Economy): ArrivalEvent | null {
@@ -851,7 +980,10 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
     return null;
   }
   t.work = 0;
+  const passed = Math.min(0.2, eco.day - t.clock);
+  t.clock = eco.day;
   if (t.pbsRetry > 0) t.pbsRetry -= dt;
+  if (t.waiting > 0 || t.home.length || t.yielding) t.held += dt;
   const day = Math.floor(eco.day);
   if (day !== t.lastDay) {
     t.lastDay = day;
@@ -866,20 +998,25 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
     t.departed(eco.day);
     t.state = 'run';
     t.ahead = [];
-    releaseAhead(w, t);
+    releaseExcept(w, t, t.segs);
     if (shouldReverseForRoute(w, t)) {
+      t.tooLong = -1;
       t.state = 'turn';
       t.timer = 0.6;
       return null;
     }
+    const long = sitsOnSwitch(w, t) ? t.lastStation : -1;
+    if (long >= 0 && long !== t.tooLong) t.notices.push({ kind: 'tooLong' });
+    t.tooLong = long;
   } else if (t.state === 'turn' || t.state === 'service') {
     if (t.swap <= 0) {
       t.timer -= dt;
       if (t.timer > 0) return null;
       // saindo da revisão, a meia-volta é lá dentro
+      const { yielding } = t;
       t.reverse();
-      releaseAhead(w, t);
-      t.ahead = [];
+      releaseExcept(w, t, t.segs, yielding === 'turn');
+      t.yielding = yielding === 'turn' ? 'back' : yielding === 'back' ? 'home' : null;
     } else t.swap -= dt;
     // parado enquanto a locomotiva troca de ponta
     if (t.swap > 0) return null;
@@ -906,19 +1043,24 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   if (!t.leftStation && (head.layer !== LAYER_GROUND || w.station[w.idx(head.x, head.y)] !== t.lastStation)) t.leftStation = true;
 
   plan(w, t, rng, trains);
-  const stop = stopDistance(w, t, trains);
+  const stop = stopDistance(w, t);
   let target = t.stopped || !t.hasEngine ? 0 : t.maxSpeed;
   target = Math.min(target, curveTarget(t));
   // pouco confiável anda mais devagar até a revisão (como um motor gasto)
   if (t.reliability < 40) target = Math.min(target, t.maxSpeed * 0.8);
   if (Number.isFinite(stop.d)) target = Math.min(target, Math.max(0.3, Math.sqrt(2 * DECEL * Math.max(0, stop.d - 0.02))));
   if (t.stopped || !t.hasEngine) target = 0;
-  t.work = t.speed < target ? 1 : t.speed > target ? 0.1 : target > 0 ? 0.45 : 0;
-  if (t.speed < target) {
-    // acelera conforme potência e peso (sobe rampa devagar); nunca para de vez numa subida
-    const a = t.accel(w);
-    t.speed = Math.min(target, Math.max(Math.min(CRAWL, target), t.speed + a * dt));
-  } else t.speed = Math.max(target, t.speed - DECEL * 1.6 * dt);
+  t.climb = 0;
+  if (target > 0 && t.speed <= target) {
+    // acelera conforme potência e peso, e perde velocidade na subida mesmo que viesse no máximo; nunca para de vez nela
+    const next = t.speed + t.accel(w) * dt;
+    t.work = next < target ? 1 : Math.max(0.45, Math.min(1, 0.45 + t.climb));
+    t.speed = Math.min(target, Math.max(Math.min(CRAWL, target), next));
+    t.climbed += t.climb * passed;
+  } else {
+    t.work = target > 0 || t.speed > 0 ? 0.1 : 0;
+    t.speed = Math.max(target, t.speed - DECEL * 1.6 * dt);
+  }
 
   let move = t.speed * dt;
   let arrived = false;
@@ -931,6 +1073,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   while (t.head > C + 1e-6 && t.ahead.length) {
     const s = t.ahead.shift()!;
     t.segs.push(s);
+    claim(w, t, s);
     C += s.len;
   }
   if (t.head > C) t.head = C;
@@ -939,7 +1082,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   while (t.segs.length > 1 && t.head - t.length > t.segs[0].len + 0.05) {
     t.head -= t.segs[0].len;
     const gone = t.segs.shift()!;
-    if (t.resv.size) releaseSeg(w, t, gone);
+    releaseSeg(w, t, gone);
   }
 
   if (!arrived) {
@@ -948,13 +1091,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   }
   t.speed = 0;
   if (stop.kind === 'signal') {
-    // espera no vermelho; em sinal de duas vias, desiste e inverte depois de um tempo (evita impasse)
-    t.waiting += dt;
-    if (stop.mode === 1 && t.waiting > 12) {
-      t.waiting = 0;
-      t.state = 'turn';
-      t.timer = 0.5;
-    }
+    waitForPath(w, t, dt, trains);
     return null;
   }
   t.waiting = 0;
@@ -1152,5 +1289,5 @@ export function trainSpecs(cars: readonly { spec: CarSpecId; cargo: CargoId | nu
     }
     return hi;
   };
-  return { length, power, mass, maxSpeed, slowest, flat: hold(0), climb: hold(mass * Math.min(1, HILL / length) * GRAV), capacity };
+  return { length, power, mass, maxSpeed, slowest, flat: hold(0), climb: hold(mass * hillPull(Math.min(1, HILL / length))), capacity };
 }

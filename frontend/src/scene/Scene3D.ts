@@ -13,13 +13,13 @@ import {
   LAYER_BRIDGE,
   LAYER_DEPOT,
   LAYER_TUNNEL,
-  makeSeg,
   type Seg,
   pickPiece,
   railDragPath,
   type Placement,
 } from '@engine/rail/track';
-import { segPoint, trackZ } from '@engine/rail/graph';
+import { nextSegs, segPoint, trackZ } from '@engine/rail/graph';
+import { applySignals, GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
 import { curveAt, segCurve } from '@engine/rail/curve';
 import { crossingHits, resolveCollisions } from '@engine/sim/accidents';
 import { assemble, assemblyCost, assemblyIssue, CAR_SPECS, carValue, isEngine, presetCars, type Car, type Piece } from '@engine/sim/catalog';
@@ -27,9 +27,9 @@ import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } fro
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
 import { editOrders, sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
 import { stationOrder, type Order } from '@engine/sim/orders';
-import { releaseAll } from '@engine/sim/pbs';
+import { releaseAll, waitsFor } from '@engine/sim/pbs';
 import { RoadVehicle, trafficKey, type RoadTraffic } from '@engine/sim/RoadVehicle';
-import { busyKeys, SIGNAL_TYPE_NAMES, signalRed } from '@engine/sim/signals';
+import { closedSignals, railNet, SIG_BOTH } from '@engine/sim/signals';
 import { closedCrossings, crossingAhead, KMH_PER_TILE, Train, trainInDepot, updateTrain } from '@engine/sim/Train';
 import {
   applyRoad,
@@ -46,12 +46,10 @@ import {
   checkRailDepot,
   checkRoad,
   checkRoadStop,
-  checkSignal,
   checkStationTile,
   checkTrack,
   checkWaypoint,
   COST,
-  cycleSignal,
   demolish,
   depotDirFor,
   bridgeHeadIssue,
@@ -62,7 +60,6 @@ import {
   railReaches,
   ROAD_ALONG_X,
   roadDragPlan,
-  SIGNAL_LABEL,
   stationAxisFor,
   structureTiles,
   type Check,
@@ -114,7 +111,7 @@ import type {
   VehiclePanelData,
   VehicleRowData,
 } from '../types';
-import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSpot, type PreviewTile } from './buildOverlay';
+import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSign, type PreviewSpot, type PreviewTile } from './buildOverlay';
 import type { PreviewArrow, PreviewModel } from './ghost';
 import { MAP_SIZE_3D } from '@engine/core/constants';
 import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
@@ -247,6 +244,8 @@ const movedPct = (out: { lastMade: number; lastMoved: number }[]) => {
 };
 
 /** até onde se procura entrada de túnel em volta do mouse, e de quão longe a ferramenta puxa para ela (tiles) */
+/** com a ferramenta de sinais, até que distância do mouse os que já existem mostram o sentido */
+const SIGNS_AROUND = 28;
 const TUNNEL_SPOTS = 10;
 const TUNNEL_SNAP = 2.6;
 /** nestas ferramentas a altura decide tudo: o chão em volta do mouse ganha a cor de cada nível */
@@ -352,7 +351,10 @@ export class Scene3D {
   private seed = 0;
   private speed = 1;
   private tool: Tool = 'pan';
-  private signalType = 0;
+  private signalKind: SignalKind = 'oneway';
+  /** `null` = o jogador ainda não escolheu: acompanha o trem mais comprido */
+  private signalGap: number | null = null;
+  private signalLanes = true;
   private bridgeKind: 'rail' | 'road' = 'rail';
   private stationMode: 'station' | 'waypoint' = 'station';
   private stationAxis: 0 | 1 = 0;
@@ -1067,15 +1069,6 @@ export class Scene3D {
     return { fx, fy, x, y };
   }
 
-  private trackPieceAt(m: { fx: number; fy: number; x: number; y: number }): number {
-    const bits = this.world.track[this.world.idx(m.x, m.y)];
-    if (!bits) return -1;
-    const pref = pickPiece(m.fx - m.x, m.fy - m.y);
-    if (bits & bit(pref)) return pref;
-    for (let p = 0; p < 6; p++) if (bits & bit(p)) return p;
-    return -1;
-  }
-
   private railPlan(): Placement[] {
     const m = this.hoverTile;
     if (!m) return [];
@@ -1173,6 +1166,35 @@ export class Scene3D {
     return { spots, plan: spots[0]?.away <= TUNNEL_SNAP ? spots[0] : planTunnel(this.world, m.x, m.y) };
   }
 
+  /** De quantos em quantos quadros vai um sinal: cabe o trem mais comprido entre dois, até o jogador escolher outro número. */
+  private get signalEvery() {
+    return this.signalGap ?? THREE.MathUtils.clamp(Math.ceil(Math.max(0, ...this.trains.map((t) => t.length))), 4, GAP_MAX);
+  }
+
+  private signalPlan(m: { fx: number; fy: number }) {
+    const from = this.dragStart ?? m;
+    return planSignals(this.world, from.fx, from.fy, m.fx, m.fy, this.signalKind, this.signalEvery, this.signalLanes);
+  }
+
+  private signalTag(p: SignalPlan): CursorTagData {
+    if (p.reason) return { text: p.reason, kind: 'error' };
+    const both = this.signalKind === 'twoway';
+    const count = (n: number) => `${n} ${n === 1 ? 'sinal' : 'sinais'}`;
+    const kind = p.cost > this.world.money ? 'error' : p.cost ? 'cost' : 'info';
+    const alone = !p.noReturn ? undefined : both ? 'Linha única: em fila, um sentido por vez' : 'Sem via de volta: os trens vão e não voltam';
+    if (!p.lanes.length) {
+      const [s] = p.spots;
+      if (!s.now) return { text: 'Tirar o sinal', kind };
+      if (!s.was) return { text: fmtMoney(p.cost), sub: alone ?? (both ? 'Sinal de mão dupla' : 'Sinal de mão única'), kind };
+      if (s.was === s.now) return { text: 'Já é de mão dupla', kind };
+      return { text: both || s.was === SIG_BOTH ? `Trocar para mão ${both ? 'dupla' : 'única'}` : 'Inverter o sentido', kind };
+    }
+    const where = p.lanes.length > 1 ? ` em ${p.lanes.length} vias` : '';
+    if (this.signalKind === 'erase') return { text: `Tirar ${count(p.removed)}${where}`, kind };
+    const changed = p.spots.some((s) => s.was !== s.now);
+    return { text: p.cost ? fmtMoney(p.cost) : changed ? 'Refazer sem custo' : 'Já está assim', sub: alone ?? `${count(p.spots.filter((s) => s.now).length)}${where}`, kind };
+  }
+
   private updatePreview() {
     const w = this.world;
     const m = this.photo ? null : this.hoverTile;
@@ -1194,6 +1216,8 @@ export class Scene3D {
     const models: PreviewModel[] = [];
     const arrows: PreviewArrow[] = [];
     let spots: PreviewSpot[] = [];
+    const signs: PreviewSign[] = [];
+    let lanes: Seg[][] = [];
     let tag: CursorTagData | null = null;
     let area: ReturnType<Economy['catchmentFor']> | null = null;
 
@@ -1235,15 +1259,27 @@ export class Scene3D {
       }
 
       case 'signal': {
-        const piece = this.trackPieceAt(m);
-        if (piece < 0) {
-          tiles.push({ x: m.x, y: m.y, color: 0xff5a52, alpha: 0.25 });
-          tag = { text: 'Clique sobre um trilho', kind: 'error' };
-        } else {
-          const c = checkSignal(w, m.x, m.y, piece);
-          pieces.push({ x: m.x, y: m.y, piece, ok: c.ok });
-          tag = costTag(c.cost, c.reason, SIGNAL_TYPE_NAMES[this.signalType]);
+        const p = this.signalPlan(m);
+        lanes = p.lanes;
+        const drawn = new Set<number>();
+        for (const s of p.spots) {
+          // ao inverter com um clique, a seta mostra o sentido de agora
+          const flip = !p.lanes.length && !!s.was && !!s.now && s.was !== SIG_BOTH && s.now !== SIG_BOTH;
+          const same = s.was === s.now || flip;
+          signs.push({ x: s.x, y: s.y, piece: s.piece, v: same ? s.was : s.now || s.was, state: same ? 'stay' : s.now ? 'new' : 'gone' });
+          drawn.add(w.idx(s.x, s.y) * 8 + s.piece);
         }
+        // o sentido dos que já estão por perto
+        for (const i of w.signalTiles) {
+          const x = i % w.size;
+          const y = Math.floor(i / w.size);
+          if (Math.abs(x - m.x) > SIGNS_AROUND || Math.abs(y - m.y) > SIGNS_AROUND) continue;
+          for (let piece = 0; piece < 6; piece++) {
+            const v = w.signalAt(i, piece);
+            if (v && !drawn.has(i * 8 + piece)) signs.push({ x, y, piece, v, state: 'stay' });
+          }
+        }
+        tag = this.signalTag(p);
         break;
       }
 
@@ -1414,7 +1450,7 @@ export class Scene3D {
       }
     }
 
-    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots);
+    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots, signs, lanes, this.signalKind === 'erase');
     // de túnel e ponte conta só a ponta que está no mouse: a outra pode ficar longe
     const near = this.tool === 'tunnel' ? models.slice(0, 1) : this.tool === 'bridge' ? models.slice(-1) : models;
     this.ghostEdge = this.ghostExtent(near, arrows);
@@ -1563,17 +1599,12 @@ export class Scene3D {
       }
 
       case 'signal': {
-        const piece = this.trackPieceAt(m);
-        if (piece < 0) err = 'Clique sobre um trilho';
-        else {
-          const c = checkSignal(w, m.x, m.y, piece);
-          if (!c.ok) err = c.reason;
-          else if (pay(c)) {
-            const r = cycleSignal(w, m.x, m.y, piece, this.signalType);
-            changed = true;
-            last = m;
-            this.toast('info', r.mode ? `Sinal ${SIGNAL_TYPE_NAMES[this.signalType]} · ${SIGNAL_LABEL[r.mode]}` : 'Sinal removido', undefined, 2200);
-          }
+        const p = this.signalPlan(m);
+        if (p.reason) err = p.reason;
+        else if (p.spots.some((s) => s.was !== s.now) && pay({ ok: true, cost: p.cost })) {
+          applySignals(w, p);
+          changed = true;
+          last = m;
         }
         break;
       }
@@ -1750,7 +1781,7 @@ export class Scene3D {
     if (spent > 0 && last) this.popupMoney(last.x, last.y, `-${fmtMoney(spent)}`, '#ffd166');
     if (err) this.toast('error', 'Não foi possível', err, 2800);
     if (changed) {
-      this.audio.play(this.tool === 'demolish' ? 'demolish' : 'build');
+      this.audio.play(this.tool === 'demolish' || (this.tool === 'signal' && this.signalKind === 'erase') ? 'demolish' : 'build');
       const labelChanged =
         this.tool === 'station' || this.tool === 'roadstop' || this.tool === 'demolish' || this.tool === 'raildepot' || this.tool === 'depot';
       if (this.dirtyBounds) this.flushDirtyChunks(labelChanged);
@@ -2121,8 +2152,10 @@ export class Scene3D {
     this.emitUI();
   }
 
-  setSignalType(t: number) {
-    this.signalType = t;
+  setSignals(o: { kind?: SignalKind; gap?: number; lanes?: boolean }) {
+    this.signalKind = o.kind ?? this.signalKind;
+    if (o.gap !== undefined) this.signalGap = THREE.MathUtils.clamp(o.gap, GAP_MIN, GAP_MAX);
+    this.signalLanes = o.lanes ?? this.signalLanes;
     this.updatePreview();
     this.emitUI();
   }
@@ -2811,7 +2844,7 @@ export class Scene3D {
     }
     w.money -= cost;
     if (cost) this.popupMoney(d.x, d.y, `${cost > 0 ? '-' : '+'}${fmtMoney(Math.abs(cost))}`, cost > 0 ? '#ffd166' : '#8fe3a4');
-    if (like && t.orders.length) this.toast('success', `Cópia de ${t.name} pronta, com as mesmas ordens`, 'Na mesma linha, dois trens precisam de sinais (2) para não bater.', 6000);
+    if (like && t.orders.length) this.toast('success', `Cópia de ${t.name} pronta, com as mesmas ordens`, 'Para os dois andarem na mesma linha, coloque sinais (2).', 6000);
     else this.toast('success', `${t.name} ${old ? 'mudou de peças' : 'pronto no depósito'}`, t.orders.length ? 'Clique em Partir para ele voltar à linha.' : 'Dê ordens ou clique em Partir.');
     this.setDialog(null);
     // trem novo: a janela do depósito mostra os que estão lá dentro
@@ -2971,21 +3004,35 @@ export class Scene3D {
 
   // ------------------------------------------------------------ build UI snapshot
 
+  /** Por que o trem está parado diante de um sinal. */
+  private waitText(t: Train, path: string): string {
+    const why = waitsFor(this.world, t);
+    if (why === 'oncoming') return 'Esperando passar quem vem de frente';
+    return why === 'platform' ? `Esperando plataforma livre em ${this.world.stations[t.goal!.id].name}` : path;
+  }
+
   private trainStatus(t: Train): { status: string; tone: VehicleRowData['tone'] } {
     const w = this.world;
     const depot = w.railDepots[t.inDepotId]?.name ?? 'depósito';
     if (t.state === 'crashed') return { status: 'Destruído num acidente', tone: 'bad' };
     if (t.state === 'service') return { status: `Em revisão · ${depot}`, tone: 'warn' };
-    if (t.inDepot) return t.stopped ? { status: `Parado · ${depot}`, tone: 'idle' } : { status: 'Saindo do depósito', tone: 'ok' };
+    if (t.inDepot && t.stopped) return { status: `Parado · ${depot}`, tone: 'idle' };
+    if (t.inDepot && !t.pbsWait) return { status: 'Saindo do depósito', tone: 'ok' };
+    if (t.inDepot) {
+      const gate = nextSegs(w, t.segs[t.segs.length - 1])[0];
+      return { status: gate && !railNet(w, gate).guarded ? 'Há outro trem na linha, que não tem sinais' : this.waitText(t, 'Esperando a saída ficar livre'), tone: 'warn' };
+    }
     if (t.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
     if (t.stopped) return { status: 'Parado', tone: 'idle' };
     const here = w.stations[t.lastStation]?.name ?? 'estação';
     if (t.state === 'load') return { status: `${t.waitingFull ? 'Esperando encher' : 'Carregando'} em ${here}`, tone: 'ok' };
+    if (t.yielding === 'turn' || t.yielding === 'back') return { status: 'Sinal fechado, voltando', tone: 'warn' };
     if (t.state === 'turn') return { status: 'Invertendo o sentido', tone: 'ok' };
-    if (t.waiting > 0.2 || t.pbsWait) return { status: 'Aguardando sinal', tone: 'warn' };
+    if (t.waiting > 0.2 || (t.pbsWait && t.speed < 0.4)) return { status: this.waitText(t, 'Esperando o caminho ficar livre'), tone: 'warn' };
     const g = t.goal;
     if (!g) return { status: 'Em viagem (sem ordens)', tone: 'warn' };
     const dest = (g.kind === 'depot' ? w.railDepots : g.kind === 'waypoint' ? w.waypoints : w.stations)[g.id]?.name ?? '—';
+    if (t.lost && t.tooLong >= 0) return { status: `Comprido demais para voltar em ${w.stations[t.tooLong]?.name ?? 'estação'}`, tone: 'bad' };
     if (t.lost) return { status: `Perdido: sem caminho até ${dest}`, tone: 'bad' };
     return { status: `${g.kind === 'depot' ? (t.toShop ? 'Indo à oficina em' : 'Indo à revisão em') : g.kind === 'waypoint' ? 'Passando por' : 'Indo para'} ${dest}`, tone: 'ok' };
   }
@@ -3314,7 +3361,9 @@ export class Scene3D {
       trainCount: this.trains.length,
       roadCount: this.fleet.length,
       tool: this.tool,
-      signalType: this.signalType,
+      signalKind: this.signalKind,
+      signalGap: this.signalEvery,
+      signalLanes: this.signalLanes,
       bridgeKind: this.bridgeKind,
       stationMode: this.stationMode,
       stationAxis: this.stationAxis,
@@ -3489,7 +3538,10 @@ export class Scene3D {
     const gone = this.trains.filter((t) => t.state === 'crashed' && t.timer <= 0);
     if (!gone.length) return;
     this.trains = this.trains.filter((t) => !gone.includes(t));
-    for (const t of gone) this.forget(`t${t.id}`);
+    for (const t of gone) {
+      releaseAll(this.world, t);
+      this.forget(`t${t.id}`);
+    }
   }
 
   private crossingCrashes() {
@@ -3518,6 +3570,27 @@ export class Scene3D {
           const p = this.vehiclePos(`${isTrain ? 't' : 'r'}${v.id}`);
           if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
           this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, p ?? undefined);
+          continue;
+        }
+        if (n.kind === 'unsignalled') {
+          const at = w.railDepots[isTrain ? v.inDepotId : -1];
+          const text = 'Já há um trem nesta linha. Com sinais (2), vários andam juntos.';
+          // vários de uma vez (cópias): basta um aviso
+          if (!this.toasts.some((t) => t.text === text)) this.toast('info', `${v.name} espera no depósito`, text, 8000, at && { x: at.x, y: at.y });
+          continue;
+        }
+        if (n.kind === 'tooLong' && isTrain) {
+          this.toast('error', `${v.name} é comprido demais para voltar em ${w.stations[v.tooLong]?.name ?? 'uma estação'}`, 'A cauda dele fica além do desvio. Faça o desvio mais longe da plataforma, ou tire vagões.', 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
+          continue;
+        }
+        if (n.kind === 'stuck') {
+          const names = (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean);
+          this.toast('error', 'Trens travados', `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]} estão um na frente do outro. Inverta um deles ou faça um desvio com sinais, para se cruzarem.`, 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
+          continue;
+        }
+        if (n.kind === 'noLoop') {
+          const names = (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean);
+          this.toast('error', 'Trens sem lugar para se cruzar', `${names.join(' e ')} se encontram de frente e voltam. Ligue mais uma plataforma à linha ou faça um desvio com sinais no caminho.`, 9000, this.vehiclePos(`t${v.id}`) ?? undefined);
           continue;
         }
         if (n.kind === 'parked') {
@@ -3731,10 +3804,8 @@ export class Scene3D {
     this.signalTimer -= dt;
     if (this.signalTimer <= 0 && this.networkChunks.size) {
       this.signalTimer = 0.2;
-      const busy = busyKeys(w, this.trains, null);
-      const redFn = (s: { x: number; y: number; piece: number; from: number; to: number }) =>
-        signalRed(w, this.trains, null, makeSeg(s.x, s.y, s.piece, s.from, s.to), busy);
-      for (const net of this.networkChunks.values()) net.updateSignals(redFn);
+      const closed = closedSignals(w, this.trains);
+      for (const net of this.networkChunks.values()) net.updateSignals(closed);
     }
     for (const net of this.networkChunks.values()) net.updateCrossings(w.closedCrossings, this.elapsed);
 
@@ -3768,7 +3839,10 @@ export class Scene3D {
           const p = t.sampleAt(w, t.carCenter(k) + (t.consist[k].flip ? -0.13 : 0.13));
           if (p.layer === LAYER_TUNNEL || p.layer === LAYER_DEPOT) continue;
           const steam = smoke === 'steam';
-          this.smoke.emit(p.x, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + 0.45, p.y, steam ? 0.44 : 0.24, steam ? 0xf8f8f4 : 0x7c828c, 2.3, 0.72);
+          // puxando ela solta mais fumaça, e mais escura numa subida; no embalo, quase nada
+          const size = (steam ? 0.44 : 0.24) * (0.7 + 0.4 * t.work + 0.35 * t.climb);
+          const color = t.climb > 0.2 ? (steam ? 0xc9c6bf : 0x45474b) : steam ? 0xf8f8f4 : 0x7c828c;
+          this.smoke.emit(p.x, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + 0.45, p.y, size, color, 2.3, 0.72);
         }
       }
       for (const sc of this.sceneryChunks.values()) {

@@ -126,7 +126,8 @@ function placeHouse(w: World, t: TownX, x: number, y: number, rng: Rng): number 
   w.townAt[i] = t.id;
   w.terrain[i] = dens === 2 ? Terrain.Paved : Terrain.Grass;
   w.touch(x, y);
-  return def.pop;
+  // praça não tem moradores, mas a cidade cresceu: 0 é "não achou lugar"
+  return def.pop || 0.001;
 }
 
 /** Prolonga uma rua da cidade de (x, y) pela borda e, se der. */

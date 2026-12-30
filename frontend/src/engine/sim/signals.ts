@@ -1,170 +1,185 @@
 import { nextSegs } from '../rail/graph';
-import { LAYER_GROUND, PIECE_EDGES, reverseSeg, type Seg } from '../rail/track';
+import { LAYER_DEPOT, LAYER_GROUND, makeSeg, PIECE_EDGES, reverseSeg, type Seg } from '../rail/track';
+import { EDGE_DX, EDGE_DY, Obj } from '../world/types';
 import type { World } from '../world/World';
 
 /**
- * Sinais, como no OpenTTD:
- *  - Cada sinal fica numa peça de trilho isolada e marca o início de um bloco.
- *  - O bloco vai da peça do sinal até o próximo sinal (exclusive), seguindo
- *    todas as ligações (desvios, túneis, pontes) — qualquer trem nele o torna "ocupado".
- *  - Mão única: o trem não pode atravessar o sinal pela traseira.
+ * Sinais, como os de caminho do OpenTTD (o único tipo que ele mostra por padrão):
+ *  - o sinal fica aberto, e só fecha enquanto há um trem no pedaço de via que ele guarda, até o próximo sinal
+ *    (`closedSignals`);
+ *  - o trem só passa por um sinal depois de reservar esse pedaço (ver pbs.ts): numa via vão em fila, um a cada sinal, e vários
+ *    cruzam o mesmo pátio ao mesmo tempo se os caminhos não se tocam;
+ *  - mão única: um semáforo só; ninguém passa ao contrário;
+ *  - mão dupla: um semáforo para cada lado. A via serve aos dois sentidos: se dois trens param de frente no mesmo sinal, um
+ *    deles dá meia-volta.
  *
- * Tipos:
- *  - bloco: vermelho se o bloco à frente estiver ocupado;
- *  - entrada (pré-sinal): também fica vermelho se TODOS os sinais de saída do bloco estiverem vermelhos
- *    (o trem não entra num pátio/estação sem plataforma livre);
- *  - saída: sinal de bloco que as entradas consultam;
- *  - combo: entrada + saída (cadeias de pré-sinais);
- *  - caminho (PBS): o trem reserva só o caminho que vai usar até o próximo sinal; vários trens
- *    cruzam o mesmo bloco ao mesmo tempo se os caminhos não se cruzam (ver pbs.ts).
+ * Basta um sinal na linha para ela toda ficar protegida: dali em diante nenhum trem anda sem reservar. Sem nenhum, os
+ * trens andam livres e podem bater.
  *
- * Modo: 0 nenhum, 1 duas vias, 2 mão única no sentido e0→e1 da peça, 3 no sentido e1→e0.
+ * O valor guardado por peça: 0 nenhum; 1 vale no sentido e0→e1 da peça, 2 no sentido e1→e0, 3 (`SIG_BOTH`) nos dois.
  */
+export const SIG_BOTH = 3;
 
-export const SIG_BLOCK = 0;
-export const SIG_ENTRY = 1;
-export const SIG_EXIT = 2;
-export const SIG_COMBO = 3;
-export const SIG_PATH = 4;
-export const SIGNAL_TYPES = [SIG_BLOCK, SIG_ENTRY, SIG_EXIT, SIG_COMBO, SIG_PATH] as const;
-export const SIGNAL_TYPE_NAMES = ['Bloco', 'Entrada', 'Saída', 'Combo', 'Caminho (PBS)'];
-export const SIGNAL_TYPE_KEYS = ['block', 'entry', 'exit', 'combo', 'path'];
+/** O semáforo de quem entra na peça pela borda `from`. */
+export const signalBit = (piece: number, from: number) => (PIECE_EDGES[piece][0] === from ? 1 : 2);
 
-export interface HasSegs {
-  id?: number;
-  segs: Seg[];
-}
+/** Sinal que vale para quem percorre a peça de `from` para a outra borda, ou nos dois sentidos. */
+export const signalFor = (piece: number, from: number, both: boolean) => (both ? SIG_BOTH : signalBit(piece, from));
+
+/** Por quais bordas chega quem precisa obedecer ao sinal `v`: uma para cada semáforo. */
+export const signalFroms = (piece: number, v: number) => PIECE_EDGES[piece].filter((e) => v & signalBit(piece, e));
 
 /** Chave de um trecho sem sentido: (tile, peça, camada). */
-export const segKey = (w: World, s: Seg) => (w.idx(s.x, s.y) * 8 + s.piece) * 4 + s.layer;
+export const segKey = (w: World, s: Pick<Seg, 'x' | 'y' | 'piece' | 'layer'>) => (w.idx(s.x, s.y) * 8 + s.piece) * 4 + s.layer;
+
+/** Chave de um trecho com sentido (a de cima + a borda de entrada). */
+export const dirKey = (w: World, s: Omit<Seg, 'to' | 'len'>) => segKey(w, s) * 4 + s.from;
 
 /** Peças paralelas que não se tocam no mesmo tile (diagonais opostas). */
 const PARALLEL: Record<number, number> = { 2: 3, 3: 2, 4: 5, 5: 4 };
 
-/** Chaves das peças do mesmo tile que se cruzam fisicamente com `s` (inclui a própria). */
-export function overlapKeys(w: World, s: Seg): number[] {
-  const base = w.idx(s.x, s.y) * 8;
-  if (s.layer !== LAYER_GROUND) return [(base + s.piece) * 4 + s.layer];
+/** Peças do mesmo tile que se cruzam fisicamente com `s` (inclui a própria). */
+function overlaps(w: World, s: Seg): number[] {
+  if (s.layer !== LAYER_GROUND) return [s.piece];
   const bits = w.track[w.idx(s.x, s.y)];
   const out: number[] = [];
-  for (let p = 0; p < 6; p++) {
-    if (p !== s.piece && (!(bits & (1 << p)) || PARALLEL[s.piece] === p)) continue;
-    out.push((base + p) * 4 + s.layer);
+  for (let p = 0; p < 6; p++) if (p === s.piece || (bits & (1 << p) && PARALLEL[s.piece] !== p)) out.push(p);
+  return out;
+}
+
+export function overlapKeys(w: World, s: Seg): number[] {
+  const base = w.idx(s.x, s.y) * 8;
+  return overlaps(w, s).map((p) => (base + p) * 4 + s.layer);
+}
+
+/** O sinal que está no trecho (0 = nenhum). */
+export const signalOn = (w: World, s: Seg) => (s.layer === LAYER_GROUND ? w.signalAt(w.idx(s.x, s.y), s.piece) : 0);
+
+/** Há um sinal valendo para quem percorre o trecho `s`? */
+export function signalFacing(w: World, s: Seg): boolean {
+  return (signalOn(w, s) & signalBit(s.piece, s.from)) !== 0;
+}
+
+/** O trecho entra na contramão de um sinal de mão única? */
+export function signalAgainst(w: World, s: Seg): boolean {
+  const v = signalOn(w, s);
+  return v !== 0 && !(v & signalBit(s.piece, s.from));
+}
+
+/** Uma malha ferroviária: todos os trilhos ligados entre si. */
+export interface RailNet {
+  /** tem pelo menos um sinal */
+  guarded: boolean;
+}
+
+const nets = new WeakMap<World, { rev: number; of: Map<number, RailNet> }>();
+
+/** A malha a que o trecho pertence. Fica guardada até o mapa mudar. */
+export function railNet(w: World, at: Seg): RailNet {
+  // por dentro do galpão não se chega ao portão pelos trilhos de fora
+  const start = at.layer === LAYER_DEPOT ? { ...at, layer: LAYER_GROUND } : at;
+  let cache = nets.get(w);
+  if (!cache || cache.rev !== w.rev) nets.set(w, (cache = { rev: w.rev, of: new Map() }));
+  const { of } = cache;
+  const known = of.get(segKey(w, start));
+  if (known) return known;
+  const net: RailNet = { guarded: false };
+  const stack = [start];
+  of.set(segKey(w, start), net);
+  while (stack.length) {
+    const s = stack.pop()!;
+    if (signalOn(w, s)) net.guarded = true;
+    const near = [...nextSegs(w, s), ...nextSegs(w, reverseSeg(s))];
+    // trilhos que só se cruzam contam como ligados: é ali que os trens batem
+    if (s.layer === LAYER_GROUND) for (const p of overlaps(w, s)) near.push(makeSeg(s.x, s.y, p, PIECE_EDGES[p][0], PIECE_EDGES[p][1]));
+    for (const n of near) {
+      const k = segKey(w, n);
+      if (of.has(k)) continue;
+      of.set(k, net);
+      stack.push(n);
+    }
+  }
+  return net;
+}
+
+/** A plataforma acaba neste trecho? É onde um trem para. */
+function platformEnd(w: World, s: Seg): boolean {
+  const i = w.idx(s.x, s.y);
+  if (s.layer !== LAYER_GROUND || w.obj[i] !== Obj.Station) return false;
+  const x = s.x + EDGE_DX[s.to];
+  const y = s.y + EDGE_DY[s.to];
+  return !w.inside(x, y) || w.station[w.idx(x, y)] !== w.station[i];
+}
+
+/**
+ * Percorre o pedaço de via que o semáforo da entrada de `start` guarda: até os próximos sinais, os fins de plataforma e os fins
+ * de linha. Para no primeiro deles a que se chega sem passar por onde `visit` devolve false; devolve se chegou a algum.
+ */
+function crossBlock(w: World, start: Seg, visit: (s: Seg) => boolean, whole: boolean): boolean {
+  const seen = new Set<number>();
+  const stack = [start];
+  let out = false;
+  while (stack.length && (whole || !out)) {
+    const s = stack.pop()!;
+    const k = dirKey(w, s);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (!visit(s)) continue;
+    const next = platformEnd(w, s) ? [] : nextSegs(w, s).filter((o) => !signalAgainst(w, o));
+    if (!next.length) out = true;
+    for (const o of next) {
+      if (signalFacing(w, o)) out = true;
+      else stack.push(o);
+    }
   }
   return out;
 }
 
-function modeOf(w: World, s: Seg) {
-  return s.layer === LAYER_GROUND ? w.signalAt(w.idx(s.x, s.y), s.piece) : 0;
-}
+/** Os semáforos que guardam cada trecho, por `segKey`. Fica guardado até a ferrovia mudar. */
+const guards = new WeakMap<World, { rev: number; of: Map<number, Seg[]> }>();
 
-export function signalTypeOf(w: World, s: Seg) {
-  return s.layer === LAYER_GROUND ? w.signalTypeAt(w.idx(s.x, s.y), s.piece) : 0;
-}
-
-/** Modo do sinal se ele vale para quem percorre o trecho `s` (0 = não há sinal para este sentido). */
-export function signalFacing(w: World, s: Seg): number {
-  const mode = modeOf(w, s);
-  if (!mode) return 0;
-  const e0 = PIECE_EDGES[s.piece][0];
-  if (mode === 1) return 1;
-  if (mode === 2) return s.from === e0 ? 2 : 0;
-  return s.from !== e0 ? 3 : 0;
-}
-
-/** O trecho atravessa um sinal de mão única pela traseira? (proibido) */
-export function signalAgainst(w: World, s: Seg): boolean {
-  const mode = modeOf(w, s);
-  if (mode < 2) return false;
-  const e0 = PIECE_EDGES[s.piece][0];
-  return mode === 2 ? s.from !== e0 : s.from === e0;
-}
-
-/** Há um sinal de caminho (PBS) valendo para quem percorre `s`? */
-export function isPathSignal(w: World, s: Seg) {
-  return signalFacing(w, s) !== 0 && signalTypeOf(w, s) === SIG_PATH;
-}
-
-/** Sentidos que a peça permite para efeito visual: 'both', 'fwd' (e0→e1) ou 'back' (e1→e0). */
-export function signalDirection(mode: number): 'both' | 'fwd' | 'back' | null {
-  return mode === 1 ? 'both' : mode === 2 ? 'fwd' : mode === 3 ? 'back' : null;
-}
-
-/** Trechos ocupados por outros trens + reservados por outros trens (chaves sem sentido). */
-export function busyKeys(w: World, trains: readonly HasSegs[], self: HasSegs | null): Set<number> {
-  const occ = new Set<number>();
-  for (const t of trains) {
-    if (t === self) continue;
-    for (const s of t.segs) occ.add(segKey(w, s));
-  }
-  if (w.reservations.size) {
-    const me = self?.id;
-    for (const [k, id] of w.reservations) if (id !== me) occ.add(k);
-  }
-  return occ;
-}
-
-interface BlockInfo {
-  occupied: boolean;
-  /** sinais de saída/combo na fronteira do bloco, virados para fora */
-  exits: Seg[];
-}
-
-/** Percorre o bloco que começa na peça do sinal `start` (percorrida em start.from → start.to). */
-function blockInfo(w: World, busy: Set<number>, start: Seg, wantExits: boolean): BlockInfo {
-  const info: BlockInfo = { occupied: false, exits: [] };
-  const k0 = segKey(w, start);
-  if (busy.has(k0)) {
-    info.occupied = true;
-    return info;
-  }
-  const seen = new Set<number>([k0 * 4 + start.from]);
-  // expande para a frente a partir do sinal; depois em ambos os sentidos
-  const queue: Seg[] = [start];
-  let guard = 0;
-  while (queue.length && guard++ < 20000) {
-    const s = queue.pop()!;
-    for (const n of nextSegs(w, s)) {
-      const k = segKey(w, n);
-      const dk = k * 4 + n.from;
-      if (seen.has(dk)) continue;
-      seen.add(dk);
-      if (modeOf(w, n)) {
-        // outro sinal: fronteira do bloco
-        if (wantExits && signalFacing(w, n)) {
-          const ty = signalTypeOf(w, n);
-          if (ty === SIG_EXIT || ty === SIG_COMBO) info.exits.push(n);
-        }
-        continue;
+function guardsOf(w: World): Map<number, Seg[]> {
+  const known = guards.get(w);
+  if (known?.rev === w.rev) return known.of;
+  const of = new Map<number, Seg[]>();
+  for (const i of w.signalTiles) {
+    for (let p = 0; p < 6; p++) {
+      const v = w.signalAt(i, p);
+      if (!v) continue;
+      for (const from of signalFroms(p, v)) {
+        const [a, b] = PIECE_EDGES[p];
+        const light = makeSeg(i % w.size, (i / w.size) | 0, p, from, from === a ? b : a);
+        crossBlock(w, light, (s) => {
+          const k = segKey(w, s);
+          const at = of.get(k);
+          if (!at) of.set(k, [light]);
+          else if (at[at.length - 1] !== light) at.push(light);
+          return true;
+        }, true);
       }
-      if (busy.has(k)) {
-        info.occupied = true;
-        if (!wantExits) return info;
-      }
-      queue.push(n, reverseSeg(n));
     }
   }
-  return info;
-}
-
-/** O bloco que começa na peça do sinal `start` está ocupado? */
-export function blockOccupied(w: World, trains: readonly HasSegs[], self: HasSegs | null, start: Seg): boolean {
-  const busy = busyKeys(w, trains, self);
-  if (!busy.size) return false;
-  return blockInfo(w, busy, start, false).occupied;
+  guards.set(w, { rev: w.rev, of });
+  return of;
 }
 
 /**
- * Aspecto do sinal (vermelho?) para quem percorre `seg`. Sinais de caminho ficam vermelhos até um trem
- * reservar o caminho por eles.
+ * Semáforos fechados agora (chave = `dirKey`); os outros estão abertos. Fecha o sinal que não tem por onde deixar passar, porque
+ * há um trem em cima do pedaço de via que ele guarda, e o que está segurando um trem. O que um trem só reservou, sem ter entrado
+ * ainda, não fecha nada: quem vier contra ele fecha o sinal ao ter de esperar.
  */
-export function signalRed(w: World, trains: readonly HasSegs[], self: HasSegs | null, seg: Seg, busy?: Set<number>, depth = 0): boolean {
-  const type = signalTypeOf(w, seg);
-  if (type === SIG_PATH) return !w.reservations.has(segKey(w, seg));
-  const b = busy ?? busyKeys(w, trains, self);
-  const pre = type === SIG_ENTRY || type === SIG_COMBO;
-  const info = blockInfo(w, b, seg, pre);
-  if (info.occupied) return true;
-  if (pre && info.exits.length && depth < 5) return info.exits.every((e) => signalRed(w, trains, self, e, b, depth + 1));
-  return false;
+export function closedSignals(w: World, trains: readonly { segs: Seg[]; ahead: Seg[]; pbsWait: boolean }[]): Set<number> {
+  const out = new Set<number>();
+  if (!w.signalTiles.size) return out;
+  const busy = new Set<number>();
+  for (const t of trains) for (const s of t.segs) if (s.layer !== LAYER_DEPOT) for (const k of overlapKeys(w, s)) busy.add(k);
+  const near = new Set<Seg>();
+  const of = guardsOf(w);
+  for (const k of busy) for (const light of of.get(k) ?? []) near.add(light);
+  for (const light of near) if (!crossBlock(w, light, (s) => !busy.has(segKey(w, s)), false)) out.add(dirKey(w, light));
+  for (const t of trains) {
+    if (t.pbsWait) for (const s of nextSegs(w, t.ahead[t.ahead.length - 1] ?? t.segs[t.segs.length - 1])) if (signalFacing(w, s)) out.add(dirKey(w, s));
+  }
+  for (const t of trains) for (const s of t.ahead) if (signalFacing(w, s)) out.delete(dirKey(w, s));
+  return out;
 }

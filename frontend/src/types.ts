@@ -2,6 +2,7 @@ import type { CargoId } from '@engine/economy/cargo';
 import type { CarSpecId } from '@engine/sim/catalog';
 import type { RoadCargo } from '@engine/sim/CompanyVehicle';
 import type { CondCmp, CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
+import type { SignalKind } from '@engine/rail/signalPlan';
 import type { IndustryKind } from '@engine/world/industry';
 
 export type Tool =
@@ -295,7 +296,11 @@ export interface GameUIState {
   /** ônibus e caminhões da companhia (o trânsito das cidades não conta) */
   roadCount: number;
   tool: Tool;
-  signalType: number;
+  signalKind: SignalKind;
+  /** de quantos em quantos quadros o arrasto põe um sinal */
+  signalGap: number;
+  /** o arrasto vale também para as vias ao lado */
+  signalLanes: boolean;
   bridgeKind: 'rail' | 'road';
   stationMode: 'station' | 'waypoint';
   stationAxis: 0 | 1;

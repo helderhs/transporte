@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { pieceGeom } from '@engine/rail/track';
+import { signalFroms, SIG_BOTH } from '@engine/sim/signals';
+import { LAYER_GROUND, pieceGeom, type Seg } from '@engine/rail/track';
+import { EDGE_MID } from '@engine/world/types';
 import type { World } from '@engine/world/World';
-import { GhostModels, type PreviewArrow, type PreviewModel } from './ghost';
+import { GhostModels, type PreviewArrow, type PreviewModel, type SignState } from './ghost';
+import { signalPose } from './network';
 import { ELEV } from './terrain';
 
 export interface PreviewTile {
@@ -37,6 +40,15 @@ export interface PreviewSpot {
   y: number;
   dir: number;
   level: number;
+}
+
+/** Sinal `v` (ver sim/signals.ts) numa peça de trilho. */
+export interface PreviewSign {
+  x: number;
+  y: number;
+  piece: number;
+  v: number;
+  state: SignState;
 }
 
 export interface PreviewCorner {
@@ -109,6 +121,9 @@ export class BuildOverlay {
     models: PreviewModel[] = [],
     arrows: PreviewArrow[] = [],
     spots: PreviewSpot[] = [],
+    signs: PreviewSign[] = [],
+    lanes: Seg[][] = [],
+    erase = false,
   ) {
     this.clear();
 
@@ -117,7 +132,6 @@ export class BuildOverlay {
     for (const p of models) this.ghosts.add(p, p.level === undefined ? top(p.x, p.y) : p.level * ELEV);
     for (const s of spots) this.ghosts.addSpot(s.x, s.y, s.dir, s.level);
     for (const a of arrows) this.ghosts.addArrow(a, top(a.x, a.y));
-    this.ghosts.commit();
 
     const zLocal = (tx: number, ty: number, u: number, v: number) => {
       if (!w.inside(tx, ty)) return 0;
@@ -132,6 +146,30 @@ export class BuildOverlay {
             : hS + (hW - hS) * (1 - u) + (hE - hS) * (1 - v);
       return h * ELEV;
     };
+
+    // deitado sobre a peça, do lado `from` para o outro, acompanhando a rampa
+    const onTrack = (s: { x: number; y: number; piece: number }, from: number, lift: number, stretch = 1) => {
+      const g = pieceGeom(s.piece);
+      const a = EDGE_MID[from];
+      const b = a === g.a ? g.b : g.a;
+      const ay = zLocal(s.x, s.y, a[0], a[1]);
+      const by = zLocal(s.x, s.y, b[0], b[1]);
+      const ux = (b[0] - a[0]) / g.len;
+      const uz = (b[1] - a[1]) / g.len;
+      const rise = (by - ay) / g.len;
+      const mid = [s.x + (a[0] + b[0]) / 2, (ay + by) / 2 + lift, s.y + (a[1] + b[1]) / 2];
+      return new THREE.Matrix4().set(ux * stretch, 0, -uz, mid[0], rise * stretch, 1, 0, mid[1], uz * stretch, 0, ux, mid[2], 0, 0, 0, 1);
+    };
+    for (const lane of lanes) for (const s of lane) if (s.layer === LAYER_GROUND) this.ghosts.addStrip(onTrack(s, s.from, 0.075, s.len), erase);
+    for (const s of signs) {
+      const froms = signalFroms(s.piece, s.v);
+      const posts = froms.map((from) => {
+        const at = signalPose(s.x, s.y, s.piece, from);
+        return new THREE.Matrix4().makeRotationY(at.yaw).setPosition(at.x, zLocal(s.x, s.y, at.x - s.x, at.z - s.y), at.z);
+      });
+      this.ghosts.addSign(s.v === SIG_BOTH, s.state, onTrack(s, froms[0], 0.1), posts);
+    }
+    this.ghosts.commit();
 
     for (const t of tiles) {
       if (!w.inside(t.x, t.y)) continue;

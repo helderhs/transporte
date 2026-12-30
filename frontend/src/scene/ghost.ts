@@ -3,7 +3,7 @@ import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { markShared } from './dispose';
 import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
-import { type BridgeMaterials, buildBridgeDeck3D, buildBridgeHead3D, buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, stationModel } from './network';
+import { type BridgeMaterials, buildBridgeDeck3D, buildBridgeHead3D, buildDepot3D, buildRoadStop3D, buildTunnelPortal3D, makeSignalGeo, stationModel } from './network';
 import { GAUGE } from './rails';
 import { ELEV } from './terrain';
 
@@ -33,6 +33,9 @@ export interface PreviewArrow {
   ok: boolean;
 }
 
+/** Sinal na prévia: um que já existe e fica, um novo (ou virado), ou um que sai. */
+export type SignState = 'stay' | 'new' | 'gone';
+
 // sem luz de propósito: a prévia precisa ser legível também à noite
 const GHOST_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88 }));
 // o portal fica dentro da encosta, que só é escavada na obra: puxado para a câmera, aparece inteiro e continua com frente e fundo
@@ -47,6 +50,8 @@ PORTAL_MAT.onBeforeCompile = (shader) => {
 };
 PORTAL_MAT.customProgramCacheKey = () => 'portal';
 const ARROW_MAT = markShared(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
+
+const STRIP_MAT = markShared(new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false }));
 
 const FREE = new THREE.Color(0.8, 0.95, 1.12);
 const BLOCKED = new THREE.Color(1.15, 0.36, 0.32);
@@ -70,12 +75,14 @@ function ghostGeometry(root: THREE.Object3D) {
     if (!mat.transparent) {
       const color = mat.color.r < 0 ? COMPANY_TINT : mat.color;
       const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
+      const own = mat.vertexColors ? geo.attributes.color : null;
       nm.getNormalMatrix(mesh.matrixWorld);
       for (let k = 0; k < geo.attributes.position.count; k++) {
         v.fromBufferAttribute(geo.attributes.position, k).applyMatrix4(mesh.matrixWorld);
         n.fromBufferAttribute(geo.attributes.normal, k).applyMatrix3(nm).normalize();
         const light = 0.66 + 0.34 * Math.max(0, n.y) + 0.1 * n.x + 0.05 * n.z;
         pos.push(v.x, v.y, v.z);
+        if (own) color.fromBufferAttribute(own, k);
         col.push(color.r * light, color.g * light, color.b * light);
       }
       if (geo !== mesh.geometry) geo.dispose();
@@ -189,12 +196,42 @@ function spotGeometry() {
   return geo;
 }
 
+/** Seta deitada sobre o trilho, no sentido dos trens que obedecem ao sinal; o de mão dupla tem ponta também atrás. */
+function signArrowGeometry(both: boolean) {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const shape = (g: number, lift: number, c: number) => {
+    const tri = (...pts: [number, number][]) => {
+      for (const [x, z] of pts) {
+        pos.push(x, lift, z);
+        col.push(c, c, c);
+      }
+    };
+    // a ponta; na de mão dupla, uma igual para cada lado
+    const [tip, neck, half] = both ? [0.4, 0.15, 0.19] : [0.33, 0.04, 0.215];
+    const tail = both ? -neck : -0.31 - g;
+    for (const e of both ? [1, -1] : [1]) tri([e * (tip + g * 1.7), 0], [e * (neck - g * 0.5), e * (-half - g * 1.6)], [e * (neck - g * 0.5), e * (half + g * 1.6)]);
+    tri([neck, 0.075 + g], [neck, -0.075 - g], [tail, -0.075 - g]);
+    tri([neck, 0.075 + g], [tail, -0.075 - g], [tail, 0.075 + g]);
+  };
+  shape(0.035, 0, 0.05);
+  shape(0, 0.002, 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+
 /** As maquetes e as setas da prévia de construção, num desenho por tipo. */
 export class GhostModels {
   readonly group = new THREE.Group();
   private models = new Map<GhostKind, LiveBatch>();
   private arrows: LiveBatch;
   private spots: LiveBatch;
+  /** sinais, [mão única, mão dupla]: a maquete e a seta */
+  private signs: LiveBatch[];
+  private signArrows: LiveBatch[];
+  private strips: LiveBatch;
   private geos: THREE.BufferGeometry[] = [];
   private m = new THREE.Matrix4();
   private tilt = new THREE.Matrix4();
@@ -204,6 +241,9 @@ export class GhostModels {
     this.arrows = this.batch(arrowGeometry(), ARROW_MAT, 11);
     this.spots = this.batch(spotGeometry(), ARROW_MAT, 9);
     for (const kind of Object.keys(MODELS) as GhostKind[]) this.models.set(kind, this.batch(ghostGeometry(MODELS[kind]()), kind === 'portal' ? PORTAL_MAT : GHOST_MAT, 10));
+    this.signArrows = [false, true].map((both) => this.batch(signArrowGeometry(both), ARROW_MAT, 11));
+    this.signs = [false, true].map((both) => this.batch(ghostGeometry(new THREE.Mesh(makeSignalGeo(both), new THREE.MeshStandardMaterial({ vertexColors: true }))), GHOST_MAT, 10));
+    this.strips = this.batch(new THREE.PlaneGeometry(1, 0.34).rotateX(-Math.PI / 2), STRIP_MAT, 9);
     this.commit();
   }
 
@@ -235,15 +275,29 @@ export class GhostModels {
     this.arrows.add(this.place(a.x, a.y, z + 0.1, a.dir), !a.ok ? BLOCKED : a.linked ? LINKED : WHITE);
   }
 
+  /** Seta de um sinal (`on` = deitada no trilho) e, se ele ainda não existe, a maquete (`posts` = o pé de cada poste). */
+  addSign(both: boolean, state: SignState, on: THREE.Matrix4, posts: THREE.Matrix4[]) {
+    const k = both ? 1 : 0;
+    this.signArrows[k].add(on, state === 'new' ? LINKED : state === 'gone' ? BLOCKED : WHITE);
+    if (state === 'new') for (const post of posts) this.signs[k].add(post, FREE);
+  }
+
+  /** Pedaço de via que faz parte do arrasto (`gone` = o que há nela sai). */
+  addStrip(on: THREE.Matrix4, gone: boolean) {
+    this.strips.add(on, gone ? BLOCKED : LINKED);
+  }
+
+  private get batches() {
+    return [this.arrows, this.spots, this.strips, ...this.signArrows, ...this.signs, ...this.models.values()];
+  }
+
   /** Mostra o que entrou desde a última vez (nada = apaga). */
   commit() {
-    this.arrows.commit();
-    this.spots.commit();
-    for (const b of this.models.values()) b.commit();
+    for (const b of this.batches) b.commit();
   }
 
   dispose() {
-    for (const b of [this.arrows, this.spots, ...this.models.values()]) b.dispose();
+    for (const b of this.batches) b.dispose();
     for (const g of this.geos) g.dispose();
   }
 }

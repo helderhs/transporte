@@ -1,4 +1,4 @@
-import { axisPiece, bit, PIECE_EDGES, TRACK_X, TRACK_Y } from '../rail/track';
+import { axisPiece, bit, PIECE_EDGES, pieceIsolated, TRACK_X, TRACK_Y } from '../rail/track';
 import { HOUSES } from './houses';
 import { STATION_SUFFIX } from './names';
 import { EDGE_DX, EDGE_DY, NE, NW, Obj, opposite, SE, SW, Terrain, type Bridge, type StationKind } from './types';
@@ -197,22 +197,10 @@ export function applyTrack(w: World, x: number, y: number, piece: number) {
 
 // ------------------------------------------------------------------ sinais
 
-function pieceIsolated(bits: number, piece: number) {
-  const [a, b] = PIECE_EDGES[piece];
-  for (let q = 0; q < 6; q++) {
-    if (q === piece || !(bits & bit(q))) continue;
-    const [c, d] = PIECE_EDGES[q];
-    if (c === a || c === b || d === a || d === b) return false;
-  }
-  return true;
-}
-
 function signalsStillValid(w: World, i: number) {
   for (let p = 0; p < 6; p++) if (w.signalAt(i, p) && !pieceIsolated(w.track[i], p)) return false;
   return true;
 }
-
-export const SIGNAL_LABEL = ['Sem sinal', 'duas vias', 'mão única', 'mão única (invertido)'];
 
 export function checkSignal(w: World, x: number, y: number, piece: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
@@ -225,24 +213,6 @@ export function checkSignal(w: World, x: number, y: number, piece: number): Chec
   if (w.road[i]) return fail('Não é possível colocar sinal na passagem de nível');
   if (!pieceIsolated(w.track[i], piece)) return fail('Sinais não podem ficar em junções');
   return { ok: true, cost: w.signalAt(i, piece) ? 0 : COST.signal };
-}
-
-/**
- * Clique com a ferramenta de sinais: se já há um sinal de outro tipo, troca o tipo (mantém o sentido);
- * senão alterna nenhum → duas vias → mão única → mão única (inverso) → nenhum. Retorna o novo modo.
- */
-export function cycleSignal(w: World, x: number, y: number, piece: number, type = 0) {
-  const i = w.idx(x, y);
-  const cur = w.signalAt(i, piece);
-  if (cur && w.signalTypeAt(i, piece) !== type) {
-    w.setSignal(x, y, piece, cur, type);
-    w.touch(x, y);
-    return { mode: cur, converted: true };
-  }
-  const mode = (cur + 1) & 3;
-  w.setSignal(x, y, piece, mode, type);
-  w.touch(x, y);
-  return { mode, converted: false };
 }
 
 // ------------------------------------------------------------------ estações ferroviárias

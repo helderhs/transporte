@@ -52,7 +52,9 @@ const INITIAL: GameUIState = {
   trainCount: 0,
   roadCount: 0,
   tool: 'pan',
-  signalType: 0,
+  signalKind: 'oneway',
+  signalGap: 4,
+  signalLanes: true,
   bridgeKind: 'rail',
   stationMode: 'station',
   stationAxis: 0,
@@ -264,7 +266,7 @@ export default function App() {
       <BuildDock
         ui={ui}
         onTool={(t) => s()?.setTool(t)}
-        onSignalType={(t) => s()?.setSignalType(t)}
+        onSignals={(o) => s()?.setSignals(o)}
         onBridgeKind={(k) => s()?.setBridgeKind(k)}
         onStationMode={(m) => s()?.setStationMode(m)}
         onRotateAxis={() => s()?.rotateStationAxis()}

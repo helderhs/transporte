@@ -1,6 +1,6 @@
-import { ArrowDownToLine, ArrowUpToLine, BusFront, Equal, Hand, Package, RotateCw } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeftRight, ArrowRight, ArrowUpToLine, BusFront, Equal, Eraser, Hand, Minus, Package, Plus, RotateCw } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { SIGNAL_TYPE_KEYS, SIGNAL_TYPE_NAMES } from '@engine/sim/signals';
+import { GAP_MAX, GAP_MIN, type SignalKind } from '@engine/rail/signalPlan';
 import { COST } from '@engine/world/construction';
 import { DIG_COST, FILL_COST, TERRAFORM_COST } from '@engine/world/terraform';
 import { fmtMoney } from '../format';
@@ -31,7 +31,7 @@ const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: Too
     label: 'Ferrovia',
     tools: [
       { id: 'rail', label: 'Trilhos', key: '1', icon: <RailIcon />, hint: 'Arraste para traçar trilhos retos ou em diagonal.', price: each(COST.track, 'quadro') },
-      { id: 'signal', label: 'Sinais', key: '2', icon: <SignalIcon />, hint: 'Clique num trilho; clique de novo para mudar o sentido.', price: each(COST.signal, 'sinal') },
+      { id: 'signal', label: 'Sinais', key: '2', icon: <SignalIcon />, hint: 'Arraste pela via no sentido em que os trens vão andar.', price: each(COST.signal, 'sinal') },
       { id: 'bridge', label: 'Ponte', key: '3', icon: <BridgeIcon />, hint: 'Arraste de uma margem à outra. Uma pode ser 1 nível mais alta.', price: `${fmtMoney(COST.bridgeHead)} por cabeceira + ${fmtMoney(COST.bridgeSpan)} por vão` },
       { id: 'tunnel', label: 'Túnel', key: '4', icon: <TunnelIcon />, hint: 'Clique perto de uma seta: ali cabe a entrada.', price: `${fmtMoney(COST.tunnelPortal)} por boca + ${fmtMoney(COST.tunnelTile)} por quadro` },
       { id: 'station', label: 'Estação', key: '5', icon: <StationIcon />, hint: 'Arraste para aumentar. Os trens entram pelas setas.', price: each(COST.station, 'quadro') },
@@ -57,18 +57,16 @@ const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: Too
   },
 ];
 
-const SIGNAL_HINTS = [
-  'Verde quando o trecho até o próximo sinal está livre.',
-  'Verde se alguma saída adiante também estiver.',
-  'Vai na entrada de cada plataforma, depois de um sinal de entrada.',
-  'Vale como entrada e como saída.',
-  'O trem reserva o caminho dele: vários cruzam o mesmo pátio.',
-];
+const SIGNAL_HINTS: Record<SignalKind, string> = {
+  oneway: 'Clique, ou arraste pela via no sentido dos trens.',
+  twoway: 'Um sinal para cada lado: os trens andam nos dois sentidos.',
+  erase: 'Clique num sinal ou arraste pela via.',
+};
 
 export interface BuildDockProps {
   ui: GameUIState;
   onTool: (t: Tool) => void;
-  onSignalType: (t: number) => void;
+  onSignals: (o: { kind?: SignalKind; gap?: number; lanes?: boolean }) => void;
   onBridgeKind: (k: 'rail' | 'road') => void;
   onStationMode: (m: 'station' | 'waypoint') => void;
   onRotateAxis: () => void;
@@ -96,13 +94,29 @@ function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
   let options: ReactNode = null;
 
   if (tool.id === 'signal') {
-    hint = SIGNAL_HINTS[ui.signalType];
+    const gap = ui.signalGap;
+    hint = SIGNAL_HINTS[ui.signalKind];
+    if (ui.signalKind === 'erase') price = undefined;
     options = (
-      <Choice
-        value={ui.signalType}
-        onPick={p.onSignalType}
-        options={SIGNAL_TYPE_NAMES.map((name, k) => [k, <><i className={`sig sig-${SIGNAL_TYPE_KEYS[k]}`} />{name.replace(' (PBS)', '')}</>])}
-      />
+      <>
+        <Choice
+          value={ui.signalKind}
+          onPick={(kind) => p.onSignals({ kind })}
+          options={[['oneway', <><ArrowRight size={15} /> Mão única</>], ['twoway', <><ArrowLeftRight size={15} /> Mão dupla</>], ['erase', <><Eraser size={15} /> Apagar</>]]}
+        />
+        {ui.signalKind !== 'erase' && (
+          <div className="stepper" role="group" aria-label="Distância entre os sinais">
+            A cada
+            <button aria-label="Menos" disabled={gap <= GAP_MIN} onClick={() => p.onSignals({ gap: gap - 1 })}><Minus size={14} /></button>
+            <b>{gap}</b>
+            <button aria-label="Mais" disabled={gap >= GAP_MAX} onClick={() => p.onSignals({ gap: gap + 1 })}><Plus size={14} /></button>
+            {gap === 1 ? 'quadro' : 'quadros'}
+          </div>
+        )}
+        <button className="toolbar-switch" role="switch" aria-checked={ui.signalLanes} title="Vale também para as vias paralelas: as encostadas e as que deixam um quadro de espaço" onClick={() => p.onSignals({ lanes: !ui.signalLanes })}>
+          <i className="switch" /> Vias ao lado
+        </button>
+      </>
     );
   } else if (tool.id === 'bridge') {
     options = <Choice value={ui.bridgeKind} onPick={p.onBridgeKind} options={[['rail', <><RailIcon size={15} /> Trem</>], ['road', <><RoadIcon size={15} /> Estrada</>]]} />;
@@ -142,7 +156,7 @@ function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
   }
 
   return (
-    <div className={`toolbar panel ${options ? 'has-options' : ''}`}>
+    <div className={`toolbar panel ${options ? 'has-options' : ''} ${tool.id === 'signal' ? 'wide' : ''}`}>
       <b className="toolbar-name">{tool.label}</b>
       {options}
       <span className="toolbar-hint">{hint}</span>

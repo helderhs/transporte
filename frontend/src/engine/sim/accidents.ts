@@ -1,6 +1,6 @@
 import type { World } from '../world/World';
 import { CompanyVehicle } from './CompanyVehicle';
-import { releaseAll } from './pbs';
+import { releaseExcept } from './pbs';
 import type { RoadVehicle } from './RoadVehicle';
 import { carPoints, CRASH_TIME, findCollisions, type Train } from './Train';
 
@@ -40,7 +40,8 @@ export function resolveCollisions(w: World, trains: readonly Train[]): TrainCras
       t.speed = 0;
       t.ahead = [];
       t.route = [];
-      releaseAll(w, t);
+      // os destroços continuam no caminho até sumirem
+      releaseExcept(w, t, t.segs);
     }
     const p = a.sampleAt(w, a.head - 0.2);
     out.push({ a, b, dead, x: p.x, y: p.y, z: p.z, layer: p.layer });
