@@ -352,6 +352,8 @@ kbd {
   animation: rise 0.14s ease-out;
 }
 
+/* com a faixa da ferramenta à vista, a janela para antes dela */
+.app:has(.toolbar) .win { max-height: calc(100vh - 13.2rem); }
 .win-head { display: flex; align-items: center; gap: 0.15rem; flex: none; padding: 0.55rem 0.5rem 0.55rem 0.8rem; border-radius: 0.5rem 0.5rem 0 0; background: var(--plate, var(--raised)); }
 .win-head.tone-rail { --plate: var(--rail); }
 .win-head.tone-train { --plate: var(--train); }
@@ -510,7 +512,10 @@ kbd {
 
 /* ------------------------------------------------------------ barra de construção */
 
-.dock-wrap { position: absolute; left: 50%; bottom: var(--gap); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 0.4rem; }
+/* só os painéis pegam o mouse; o vão entre eles é mapa */
+.dock-wrap { pointer-events: none; }
+.dock, .toolbar { pointer-events: auto; }
+.dock-wrap { position: absolute; left: 50%; width: max-content; bottom: var(--gap); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 0.4rem; }
 
 .dock { display: flex; padding: 0.3rem 0.35rem 0.35rem; }
 .dock-group + .dock-group { margin-left: 0.35rem; padding-left: 0.35rem; border-left: 1px solid var(--line); }
@@ -567,6 +572,9 @@ kbd {
 /* com a ferramenta ligada, a faixa acima da barra já diz tudo */
 .dock-wrap:has(.toolbar) .dock-tip { display: none; }
 
+/* a legenda das alturas fica ao lado da faixa e, sem largura (o minimapa está à direita), sobe para cima dela */
+.dock-top { display: flex; flex-wrap: wrap-reverse; justify-content: center; gap: 0.4rem; max-width: max(24rem, calc(100vw - 32rem)); }
+.dock-top .toolbar { max-width: 100%; }
 .toolbar { display: flex; align-items: center; gap: 0.75rem; min-height: 2.6rem; padding: 0.3rem 0.9rem; max-width: calc(100vw - 2rem); }
 .toolbar-name { font-size: 1rem; color: var(--glyph); }
 .toolbar-hint { min-width: 0; }
@@ -643,8 +651,7 @@ kbd {
 
 /* ------------------------------------------------------------ terreno sob o mouse, cursor e avisos */
 
-.ground-info { position: absolute; left: var(--gap); bottom: var(--gap); display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; pointer-events: none; }
-.relief-scale { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.6rem 0.4rem 0.75rem; }
+.relief-scale { display: flex; align-items: center; gap: 0.6rem; min-height: 2.6rem; padding: 0.3rem 0.9rem; pointer-events: none; }
 .relief-scale ol { display: flex; margin: 0; padding: 0; list-style: none; }
 .relief-scale li { display: grid; place-items: center; width: 1.25rem; height: 1.25rem; color: #10171c; font-size: 0.8125rem; font-weight: 700; line-height: 1; }
 .relief-scale li:first-child { border-radius: 0.2rem 0 0 0.2rem; }
@@ -652,7 +659,7 @@ kbd {
 .relief-scale li.dark { color: #fff; }
 .relief-scale li.at { z-index: 1; border-radius: 0.2rem; box-shadow: 0 0 0 2px #fff; }
 .relief-scale li.at + li.at { margin-left: 3px; }
-.tile-info { padding: 0.4rem 0.75rem; }
+.tile-info { position: absolute; left: var(--gap); bottom: var(--gap); padding: 0.4rem 0.75rem; pointer-events: none; }
 .tile-info b { display: block; }
 .tile-info span { color: var(--muted); font-size: 0.875rem; }
 .tile-info em { margin-left: 0.6rem; opacity: 0.7; }
@@ -831,13 +838,13 @@ kbd {
 
 /* sem largura para a barra e o minimapa lado a lado: o minimapa sobe */
 @media (max-width: 1240px) {
-  .minimap, .ground-info { bottom: 6rem; }
+  .minimap { bottom: 6rem; }
   .dir { max-height: calc(100vh - 25rem); }
   .company-name { display: none; }
   .menu-btn { padding-right: 0.4rem; }
 }
 @media (max-width: 1500px) {
-  [data-ui='large'] :is(.minimap, .ground-info) { bottom: 6rem; }
+  [data-ui='large'] .minimap { bottom: 6rem; }
   [data-ui='large'] .dir { max-height: calc(100vh - 25rem); }
   [data-ui='large'] .company-name { display: none; }
 }
@@ -855,6 +862,13 @@ kbd {
   [data-ui='large'] .dir { width: 19rem; }
   [data-ui='large'] .clock-date svg { display: none; }
   [data-ui='large'] .clock-date { min-width: 7.2rem; }
+}
+/* sem largura para opções e dica juntas, a dica quebraria em várias linhas por cima do mapa */
+@media (max-width: 1340px) {
+  .has-options .toolbar-hint { display: none; }
+}
+@media (max-width: 1540px) {
+  [data-ui='large'] .has-options .toolbar-hint { display: none; }
 }
 @media (max-width: 1130px) {
   .sky-clock svg { display: none; }

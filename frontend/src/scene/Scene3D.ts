@@ -536,15 +536,16 @@ export class Scene3D {
   private async warmUp() {
     this.syncVehicles(0);
     // a pedra do portal só aparece com o primeiro túnel: entra aqui para não compilar no meio da obra
-    const stone = new THREE.Mesh(new THREE.BoxGeometry(), networkMaterials(this.tex).stone);
-    this.scene.add(stone);
+    const box = new THREE.BoxGeometry();
+    const early = new THREE.Group().add(new THREE.Mesh(box, networkMaterials(this.tex).stone), new THREE.Mesh(box, this.buildOverlay.mark));
+    this.scene.add(early);
     // com o alvo do pós-processamento ligado, que é onde a cena é desenhada: ele muda o shader
     this.renderer.setRenderTarget(this.composer.renderTarget1);
     const compiled = this.renderer.compileAsync(this.scene, this.camera);
     this.renderer.setRenderTarget(null);
     await compiled.catch(() => {});
-    stone.geometry.dispose();
-    stone.removeFromParent();
+    box.dispose();
+    early.removeFromParent();
     if (this.disposed) return;
     this.lastT = performance.now();
     this.loop(this.lastT);

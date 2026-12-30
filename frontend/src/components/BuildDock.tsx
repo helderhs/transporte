@@ -4,6 +4,7 @@ import { SIGNAL_TYPE_KEYS, SIGNAL_TYPE_NAMES } from '@engine/sim/signals';
 import { COST } from '@engine/world/construction';
 import { TERRAFORM_COST } from '@engine/world/terraform';
 import { fmtMoney } from '../format';
+import { ReliefScale } from './ReliefScale';
 import type { GameUIState, Tool } from '../types';
 import { BridgeIcon, DozerIcon, GarageIcon, RailIcon, RoadIcon, RoadStopIcon, SignalIcon, StationIcon, TerrainIcon, TrainShedIcon, TunnelIcon } from './icons';
 
@@ -134,7 +135,7 @@ function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
   }
 
   return (
-    <div className="toolbar panel">
+    <div className={`toolbar panel ${options ? 'has-options' : ''}`}>
       <b className="toolbar-name">{tool.label}</b>
       {options}
       <span className="toolbar-hint">{hint}</span>
@@ -149,7 +150,12 @@ export function BuildDock(p: BuildDockProps) {
 
   return (
     <div className={`dock-wrap g-${active?.group}`}>
-      {active && ui.tool !== 'pan' && <ToolBar {...p} tool={active.tool} />}
+      {(ui.reliefScale || ui.tool !== 'pan') && (
+        <div className="dock-top">
+          {active && ui.tool !== 'pan' && <ToolBar {...p} tool={active.tool} />}
+          {ui.reliefScale && <ReliefScale scale={ui.reliefScale} />}
+        </div>
+      )}
       <div className="dock panel" role="toolbar" aria-label="Construção">
         {GROUPS.map((g) => (
           <div key={g.id} className={`dock-group g-${g.id}`}>

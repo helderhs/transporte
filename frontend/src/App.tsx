@@ -6,7 +6,6 @@ import { Directory } from './components/Directory';
 import { FirstSteps } from './components/FirstSteps';
 import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
-import { ReliefScale } from './components/ReliefScale';
 import { TagCard } from './components/TagCard';
 import { WorldMap } from './components/WorldMap';
 import { PhotoBar } from './components/PhotoBar';
@@ -245,19 +244,16 @@ export default function App() {
 
       <Minimap getScene={s} ui={ui} scale={prefs.scale} zoom={prefs.mapZoom} onZoom={(mapZoom) => setPrefs({ mapZoom })} onLight={setLight} />
 
-      <div className="ground-info">
-        {ui.reliefScale && <ReliefScale scale={ui.reliefScale} />}
-        {ui.hover && (
-          <div className="tile-info panel">
-            <b>{ui.hover.title}</b>
-            <span>
-              {ui.hover.sub && `${ui.hover.sub}, `}
-              {ui.hover.altitude} m{ui.hover.slope && ', encosta'}
-              <em>{ui.hover.coords}</em>
-            </span>
-          </div>
-        )}
-      </div>
+      {ui.hover && (
+        <div className="tile-info panel">
+          <b>{ui.hover.title}</b>
+          <span>
+            {ui.hover.sub && `${ui.hover.sub}, `}
+            {ui.hover.altitude} m{ui.hover.slope && ', encosta'}
+            <em>{ui.hover.coords}</em>
+          </span>
+        </div>
+      )}
 
       <BuildDock
         ui={ui}

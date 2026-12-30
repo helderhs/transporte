@@ -69,6 +69,11 @@ export class BuildOverlay {
     this.group.add(this.tilesGroup, this.linesGroup, this.cornersGroup, this.ghosts.group);
   }
 
+  /** O material de toda marca e linha: a cena o compila no carregamento, para a primeira ferramenta não dar um tranco. */
+  get mark() {
+    return this.getMat(0x6dffaa, 0.78);
+  }
+
   private getMat(color: number, opacity: number, buried = false): THREE.MeshBasicMaterial {
     const key = `${color}_${opacity.toFixed(2)}_${buried}`;
     let m = this.matCache.get(key);
