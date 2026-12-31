@@ -16,6 +16,7 @@ import {
   Plus,
   SkipForward,
   TrainFront,
+  TriangleAlert,
   Trash2,
   Truck,
   Unlink,
@@ -270,6 +271,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
         </span>
         <b>{row.speedKmh} km/h</b>
       </div>
+      {v.issue && <p className="veh-issue"><TriangleAlert size={16} /><span>{v.issue}</span></p>}
 
       <div className="veh-stats">
         <div>

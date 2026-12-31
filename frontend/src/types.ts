@@ -221,6 +221,8 @@ export interface VehiclePanelData {
   /** dias até a próxima revisão (negativo = vencida) */
   serviceIn: number;
   lost: boolean;
+  /** por que a rota não rende e o que fazer (`null` = está tudo certo) */
+  issue: string | null;
   /** a oficina (trem) ou a garagem: já está lá, a caminho ou longe (null = não se aplica: trem acidentado) */
   shop: 'here' | 'going' | 'away' | null;
   orders: OrderRowData[];

@@ -24,6 +24,7 @@ import { nextSegs, segPoint, trackZ } from '@engine/rail/graph';
 import { GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
 import { curveAt, segCurve } from '@engine/rail/curve';
 import { CAR_SPECS, carValue, isEngine, type Car, type Piece } from '@engine/sim/catalog';
+import { routeIssue, type RouteIssue } from '@engine/economy/routeCheck';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
 import { sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
@@ -61,7 +62,7 @@ import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
 import { crewBonus, GROW_AT, hiresWorkers, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, movedPct, nextLevel, takesOf, type Industry, type IndustryOutput } from '@engine/world/industry';
-import { type Bridge, CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
+import { type Bridge, CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, type Station, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
@@ -211,6 +212,10 @@ const industryColor = (i: Industry) => CARGO[INDUSTRY_PRODUCES[i.kind][0] ?? IND
 const carViews = (t: Train) => t.consist.map((c): CarView => ({ spec: c.spec, cargo: c.cargo, fill: c.hold ? c.hold.amount / c.hold.capacity : 0, flip: c.flip }));
 
 const roadView = (v: CompanyVehicle): CarView => ({ spec: v.type === 'bus' ? 'bus' : 'truck', cargo: v.hold.cargo, fill: v.hold.amount / v.hold.capacity });
+
+type StopKind = Station['kind'];
+/** Esta carga passa por uma parte de estação deste tipo? O ônibus só leva gente e o caminhão, tudo menos gente e correio. */
+const handles = (kind: StopKind, cargo: string) => kind === 'rail' || (kind === 'bus' ? cargo === 'pax' : cargo !== 'pax' && cargo !== 'mail');
 
 /** Estes comandos mexem no mapa: o erro deles é o motivo de não dar para construir ali. */
 const WORKS: ReadonlySet<Command['type']> = new Set<Command['type']>(['track', 'signal', 'bridge', 'tunnel', 'waypoint', 'station', 'railDepot', 'road', 'roadStop', 'garage', 'terra', 'demolish']);
@@ -1275,7 +1280,8 @@ export class Scene3D {
             for (const t of d.tiles) tiles.push({ x: t.x, y: t.y, color: 0x6dffaa, alpha: 0.42 });
             tag = { text: `+ ${d.name}`, sub: 'Adicionar às ordens', kind: 'cost' };
           } else {
-            tag = { text: 'Escolha um destino no mapa', sub: 'Esc termina', kind: 'info' };
+            const no = this.wrongStop(w.station[w.idx(at.x, at.y)]);
+            tag = no ? { text: no.title, sub: no.text, kind: 'error' } : { text: 'Escolha um destino no mapa', sub: 'Esc termina', kind: 'info' };
           }
         } else {
           for (const t of this.inspectTiles(m.x, m.y)) tiles.push({ x: t.x, y: t.y, color: 0xffffff, alpha: 0.22 });
@@ -1577,9 +1583,8 @@ export class Scene3D {
   }
 
   /** O que uma estação ali embarca e o que ela aceita receber. */
-  private cargoLines(c: { supplies: string[]; accepts: string[] }, kind: 'rail' | 'bus' | 'truck'): CursorTagData['lines'] {
-    const fits = (id: string) => kind === 'rail' || (kind === 'bus' ? id === 'pax' : id !== 'pax' && id !== 'mail');
-    const items = (ids: string[]) => ids.filter(fits).map((id) => ({ name: CARGO[id as CargoId].name, color: CARGO[id as CargoId].css }));
+  private cargoLines(c: { supplies: string[]; accepts: string[] }, kind: StopKind): CursorTagData['lines'] {
+    const items = (ids: string[]) => ids.filter((id) => handles(kind, id)).map((id) => ({ name: CARGO[id as CargoId].name, color: CARGO[id as CargoId].css }));
     return [
       { label: 'Embarca', items: items(c.supplies) },
       { label: 'Recebe', items: items(c.accepts) },
@@ -1616,7 +1621,7 @@ export class Scene3D {
       const v = this.orderable(key);
       if (!v) return null;
       const eta = this.etaOf(v);
-      const { status } = v instanceof Train ? this.trainStatus(v) : this.roadStatus(v);
+      const { status } = this.statusOf(v);
       if (v.owner !== this.session.me) return { text: v.name, sub: this.game.company(v.owner)?.name, kind: 'info' };
       return { text: v.name, sub: eta === null ? status : `${status}, ${eta ? `chega em ${eta} ${eta === 1 ? 'dia' : 'dias'}` : 'chegando'}`, kind: 'info' };
     }
@@ -1847,11 +1852,9 @@ export class Scene3D {
     if (this.rivalAt(i)) return null;
     const o = w.obj[i];
     const isTrain = v instanceof Train;
-    // o tipo da parada vem do tile: uma estação pode misturar plataformas e pontos
-    const stop = isTrain ? o === Obj.Station : o === Obj.RoadStop && (w.objData[i] & 1 ? 'truck' : 'bus') === v.stopKind;
-    if (stop) {
+    if (o === Obj.Station || o === Obj.RoadStop) {
       const st = w.stations[w.station[i]];
-      return st && !st.removed ? { kind: 'station', id: st.id, name: st.name, tiles: st.tiles } : null;
+      return st && !this.wrongStop(st.id) ? { kind: 'station', id: st.id, name: st.name, tiles: st.tiles } : null;
     }
     if (o === (isTrain ? Obj.RailDepot : Obj.Depot)) {
       const d = (isTrain ? w.railDepots : w.depots)[w.objData[i]];
@@ -1862,6 +1865,32 @@ export class Scene3D {
       return p && !p.removed ? { kind: 'waypoint', id: p.id, name: p.name, tiles: [{ x, y }] } : null;
     }
     return null;
+  }
+
+  /** Quem para nesta estação. Vem dos tiles: ela pode misturar plataformas, pontos de ônibus e paradas de carga. */
+  private stopKinds(st: Station): Set<StopKind> {
+    const w = this.world;
+    return new Set(st.tiles.map(({ x, y }) => (w.obj[w.idx(x, y)] === Obj.Station ? 'rail' : w.objData[w.idx(x, y)] & 1 ? 'truck' : 'bus')));
+  }
+
+  /** Por que o veículo selecionado não pode parar nesta estação (`null` = pode, ou não há estação). */
+  private wrongStop(id: number): { title: string; text: string } | null {
+    const v = this.orderable(this.selectedKey);
+    const st = this.world.stations[id];
+    if (!v || !st || st.removed) return null;
+    if (st.owner !== v.owner) return { title: `${st.name} é de ${this.game.company(st.owner)?.name ?? 'outra companhia'}`, text: 'Seus veículos só param no que é seu.' };
+    const kinds = this.stopKinds(st);
+    const need: StopKind = v instanceof Train ? 'rail' : v.stopKind;
+    if (kinds.has(need)) return null;
+    const title = kinds.size > 1 ? `Aqui ${{ rail: 'trem', bus: 'ônibus', truck: 'caminhão' }[need]} não para` : `Aqui só param ${kinds.has('rail') ? 'trens' : kinds.has('bus') ? 'ônibus' : 'caminhões'}`;
+    return { title, text: { rail: 'Trem precisa de uma estação.', bus: 'Ônibus precisa de uma parada do tipo Ônibus.', truck: 'Caminhão precisa de uma parada do tipo Carga.' }[need] };
+  }
+
+  /** Clicou, como destino, numa estação que não serve: diz por quê, uma vez só. */
+  private refuseStop(id: number) {
+    const no = this.wrongStop(id);
+    if (no && !this.toasts.some((t) => t.title === no.title)) this.toast('error', no.title, no.text, 5000);
+    return !!no;
   }
 
   /** Veículo da companhia sob o cursor (o mais próximo, com folga para clicar de longe). */
@@ -1904,6 +1933,7 @@ export class Scene3D {
       const m = this.orderPickTile();
       const d = m && this.orderTargetAt(m.x, m.y);
       if (d) this.editOrders(this.selectedKey, { type: 'add', kind: d.kind, target: d.id });
+      else if (m) this.refuseStop(this.world.station[this.world.idx(m.x, m.y)]);
       return;
     }
     const label = this.labelAt(this.pointerScreen.x, this.pointerScreen.y);
@@ -2922,6 +2952,7 @@ export class Scene3D {
   mapGo(spot: MapSpot | null, x: number, y: number) {
     if (this.dialog === 'map') this.setDialog(null);
     if (spot?.kind === 'station' && this.orderPick && this.selectedKey) {
+      if (this.refuseStop(Number(spot.id))) return;
       this.editOrders(this.selectedKey, { type: 'add', kind: 'station', target: Number(spot.id) });
       return;
     }
@@ -2942,6 +2973,8 @@ export class Scene3D {
   /** Etiqueta do que está sob o mouse num dos mapas. */
   mapTag(spot: MapSpot): CursorTagData | null {
     const tag = this.describe(spot);
+    const no = this.orderPick && spot.kind === 'station' && this.wrongStop(Number(spot.id));
+    if (no) return { text: no.title, sub: no.text, kind: 'error' };
     return tag && this.orderPick ? { text: `+ ${tag.text}`, sub: 'Adicionar às ordens', kind: 'cost' } : tag;
   }
 
@@ -3135,6 +3168,23 @@ export class Scene3D {
     return why === 'platform' ? `Esperando plataforma livre em ${this.world.stations[t.goal!.id].name}` : path;
   }
 
+  /** A situação do veículo. Se a rota não tem como render, é isso que aparece no lugar do "Indo para…". */
+  private statusOf(v: Orderable): { status: string; tone: VehicleRowData['tone'] } {
+    const now = v instanceof Train ? this.trainStatus(v) : this.roadStatus(v);
+    const toShop = v instanceof Train ? v.inDepot || v.goal?.kind === 'depot' : v.inDepotId >= 0 || v.depotTarget >= 0;
+    const issue = now.tone === 'ok' && !toShop ? this.issueOf(v) : null;
+    return issue ? { status: issue.short, tone: 'warn' } : now;
+  }
+
+  /** O que impede a rota de render: não há o que carregar, ninguém recebe, ou a indústria está parada (só dos veículos do jogador). */
+  private issueOf(v: Orderable): RouteIssue | null {
+    if (v.owner !== this.session.me || v.orders.length < 2) return null;
+    const holds = (o: Orderable) => (o instanceof Train ? o.holds : [o.hold]);
+    return routeIssue(this.eco, { orders: v.orders, holds: holds(v), train: v instanceof Train }, (id, c) =>
+      [...this.trains, ...this.fleet].some((o) => o.orders.some((q) => q.kind === 'station' && q.target === id && q.unload === 'unload') && holds(o).some((h) => h.cargo === c)),
+    );
+  }
+
   private trainStatus(t: Train): { status: string; tone: VehicleRowData['tone'] } {
     const w = this.world;
     const depot = w.railDepots[t.inDepotId]?.name ?? 'depósito';
@@ -3246,6 +3296,7 @@ export class Scene3D {
       breakdowns: v.breakdowns,
       serviceIn: this.shownDays(v.serviceInterval - (this.dayAcc - v.lastService)),
       lost: isTrain ? v.lost : v.noRoute,
+      issue: this.issueOf(v)?.help ?? null,
       shop: isTrain ? (v.state === 'crashed' ? null : v.inDepot ? 'here' : v.toShop ? 'going' : 'away') : v.inDepotId >= 0 ? 'here' : v.toGarage ? 'going' : 'away',
       orders: v.orders.map((o) => this.orderRow(o, isTrain)),
       cur: v.cur,
@@ -3449,7 +3500,7 @@ export class Scene3D {
       const load = v.load;
       return {
         ...common,
-        ...this.trainStatus(v),
+        ...this.statusOf(v),
         type: 'train',
         subtitle: `${v.leadEngine?.name ?? 'Trem'} · ${v.consist.length} veíc.`,
         speedKmh: this.kmh(v, v.speed),
@@ -3462,7 +3513,7 @@ export class Scene3D {
     }
     return {
       ...common,
-      ...this.roadStatus(v),
+      ...this.statusOf(v),
       type: v.type === 'bus' ? 'bus' : 'truck',
       subtitle: this.world.depots[v.depotId]?.name ?? '',
       speedKmh: v.state === 'run' ? this.kmh(v, v.vel) : 0,
@@ -3479,7 +3530,10 @@ export class Scene3D {
     const st = this.world.stations[this.openStationId];
     if (!st || st.removed) return null;
     const c = this.eco.catchment(st);
-    const cargo = CARGO_IDS.filter((cid) => st.cargo?.[cid]?.enabled || c.supplies.includes(cid)).map((cid) => {
+    // só o que os veículos que param aqui podem trazer e levar: num ponto de ônibus não se entrega combustível
+    const kinds = [...this.stopKinds(st)];
+    const fits = (id: string) => kinds.some((k) => handles(k, id));
+    const cargo = CARGO_IDS.filter((cid) => st.cargo?.[cid]?.enabled || (c.supplies.includes(cid) && fits(cid))).map((cid) => {
       const g = st.cargo?.[cid];
       const spec = CARGO[cid];
       return {
@@ -3500,7 +3554,7 @@ export class Scene3D {
       radius: c.radius,
       pop: c.pop,
       industries: c.industries.map((i) => ({ id: i, name: this.world.industries[i].name })),
-      accepts: c.accepts.map((k) => CARGO[k as keyof typeof CARGO]?.name ?? k),
+      accepts: c.accepts.filter(fits).map((k) => CARGO[k as keyof typeof CARGO]?.name ?? k),
       vehicles: [...this.trains, ...this.fleet]
         .filter((v) => v.orders.some((o) => o.kind === 'station' && o.target === st.id))
         .map((v) => ({ key: vehicleKey(v), name: v.name })),

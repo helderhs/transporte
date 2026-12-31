@@ -13,7 +13,7 @@ const PROD_INTERVAL = 3; // dias entre "rodadas" de produção
 const PAX_PER_POP = 0.08; // por rodada
 const MAIL_PER_POP = 0.025;
 /** o que a cidade compra e quantos moradores precisa haver perto da estação */
-const ACCEPT_POP: CargoCount = { pax: 30, mail: 60, cement: 60, food: 80, roast: 80, fuel: 100, goods: 120 };
+export const ACCEPT_POP: CargoCount = { pax: 30, mail: 60, cement: 60, food: 80, roast: 80, fuel: 100, goods: 120 };
 const MAX_WAITING = 4000;
 /** Pontos (de 255) do serviço conforme há quantos dias um veículo carregou ali, os do OpenTTD para quem está sempre carregando (51%). */
 const PICKUP: [days: number, points: number][] = [[3, 130], [6, 65], [12, 45], [21, 25]];

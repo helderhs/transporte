@@ -739,6 +739,8 @@ kbd {
 .veh-status.tone-warn { background: #4a3a14; }
 .veh-status b { margin-left: auto; white-space: nowrap; }
 .veh-status small { display: block; color: var(--muted); font-size: 0.875rem; font-weight: var(--regular); }
+.veh-issue { display: flex; gap: 0.5rem; margin: 0.45rem 0 0; font-size: 0.9375rem; line-height: 1.35; }
+.veh-issue > svg { flex: none; margin-top: 0.15rem; color: var(--accent); }
 
 .veh-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.9rem; margin: 0.8rem 0; }
 .veh-stats span { display: block; font-size: 0.875rem; color: var(--muted); }
