@@ -179,33 +179,32 @@ const SPOTS: Record<FleetKind, Record<Spot, string>> = {
 /** Parado de verdade só sai quando o jogador manda: esperar sinal, carregar ou passar pela revisão não conta. */
 const spotOf = (v: VehicleRowData): Spot | null => (!v.stopped ? null : v.inDepot ? 'in' : 'out');
 
-/** A lista de um tipo de veículo. Só quando há alguém parado, uma linha em cima diz quantos e filtra por eles. */
+/** A lista de um tipo de veículo. Uma linha em cima, sempre à vista, diz quantos estão parados e filtra por eles. */
 function FleetList({ kind, vehicles, selected, onSelect, onRide }: { kind: FleetKind; vehicles: VehicleRowData[]; selected?: string; onSelect: (key: string) => void; onRide: (key: string) => void }) {
   const [only, setOnly] = useState<Spot | null>(null);
-  const spots = (['out', 'in'] as const).map((id) => ({ id, label: SPOTS[kind][id], n: vehicles.filter((v) => spotOf(v) === id).length })).filter((s) => s.n > 0);
+  const spots = (['out', 'in'] as const).map((id) => ({ id, label: SPOTS[kind][id], n: vehicles.filter((v) => spotOf(v) === id).length }));
   // o último da lista filtrada partiu: volta a mostrar todos
-  if (only && !spots.some((s) => s.id === only)) setOnly(null);
+  if (only && !spots.some((s) => s.id === only && s.n > 0)) setOnly(null);
   return (
     <>
-      {spots.length > 0 && (
-        <div className="fleet-idle" role="group" aria-label="Veículos parados">
-          <span>Parados</span>
-          {spots.map((s) => (
-            <button
-              key={s.id}
-              className={s.id === 'out' ? 'tone-warn' : 'tone-idle'}
-              aria-pressed={only === s.id}
-              onClick={() => setOnly(only === s.id ? null : s.id)}
-              title={only === s.id ? 'Voltar a mostrar todos' : `Mostrar só os parados ${s.label.toLowerCase()}`}
-            >
-              {/* o x ocupa o lugar da bolinha: o botão não muda de largura */}
-              {only === s.id ? <X size={14} /> : <i className="tone-dot" />}
-              {s.label}
-              <b>{s.n}</b>
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="fleet-idle" role="group" aria-label="Veículos parados">
+        <span>Parados</span>
+        {spots.map((s) => (
+          <button
+            key={s.id}
+            className={s.id === 'out' && s.n > 0 ? 'tone-warn' : 'tone-idle'}
+            disabled={s.n === 0}
+            aria-pressed={only === s.id}
+            onClick={() => setOnly(only === s.id ? null : s.id)}
+            title={s.n === 0 ? `Nenhum parado ${s.label.toLowerCase()}` : only === s.id ? 'Voltar a mostrar todos' : `Mostrar só os parados ${s.label.toLowerCase()}`}
+          >
+            {/* o x ocupa o lugar da bolinha: o botão não muda de largura */}
+            {only === s.id ? <X size={14} /> : <i className="tone-dot" />}
+            {s.label}
+            <b>{s.n}</b>
+          </button>
+        ))}
+      </div>
       <List
         rows={only ? vehicles.filter((v) => spotOf(v) === only) : vehicles}
         columns={FLEET_COLS}
