@@ -5,7 +5,7 @@ import { makeHold, type CargoId } from '@engine/economy/cargo';
 import { Game } from '@engine/game/Game';
 import { readSettings, WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
-import { crewBonus, INDUSTRY, movedPct, nextLevel, type Industry, type IndustryOutput } from '@engine/world/industry';
+import { crewBonus, hiresWorkers, INDUSTRY, INDUSTRY_KINDS, movedPct, nextLevel, takesOf, type Industry, type IndustryOutput } from '@engine/world/industry';
 import { ROAD_ALONG_X, ROAD_ALONG_Y } from '@engine/world/construction';
 import { Obj, Terrain, type Station } from '@engine/world/types';
 
@@ -223,10 +223,66 @@ test('as configurações dos trabalhadores: quanto vale cada um, e desligar', ()
     assert.equal(mine.crew, undefined);
     assert.deepEqual(cargoRoute('pax', g.world.settings).to, ['Cidade']);
   }
-  // quem só transforma não recebe
-  const kinds = new Set(twice.g.world.industries.filter((i) => !INDUSTRY[i.kind].digs).map((i) => i.kind));
-  assert.ok(kinds.size > 5);
-  for (const i of twice.g.world.industries) if (kinds.has(i.kind)) assert.equal(i.crew, undefined);
+});
+
+test('das que transformam, só a refinaria recebe trabalhadores', () => {
+  const s = { ...WORLD_DEFAULTS };
+  const hiring = INDUSTRY_KINDS.filter((k) => !INDUSTRY[k].digs && hiresWorkers(k, s));
+  assert.deepEqual(hiring, ['refinery']);
+  assert.deepEqual(takesOf('refinery', s), ['oil', 'pax']);
+  assert.deepEqual(takesOf('refinery', { ...s, workerBonus: 0 }), ['oil']);
+  assert.deepEqual(takesOf('steel', s), ['iron', 'coal']);
+});
+
+test('na refinaria o mesmo petróleo rende mais combustível, só para quem levou gente', () => {
+  const g = world({ industryGrowth: 0 });
+  const w = g.world;
+  for (const t of g.trains) t.stopped = true;
+  const plant = w.industries.find((i) => i.kind === 'refinery')!;
+  // duas companhias, cada uma com a sua estação encostada nela
+  const [a, b] = [1, 2].map((owner): Station => {
+    const st: Station = { ...w.stations[0], id: w.stations.length, owner, tiles: [{ x: plant.x - 1, y: plant.y }], cargo: {}, catch: undefined, removed: false };
+    w.stations.push(st);
+    return st;
+  });
+  assert.ok(g.eco.accepts(a, 'pax') && g.eco.accepts(a, 'oil'));
+  assert.ok(!g.eco.catchment(a).industries.some((i) => i !== plant.id && hiresWorkers(w.industries[i].kind, w.settings)), 'só ela contrata por aqui');
+  /** três meses com 200 de petróleo por mês e, se pedido, 10 pessoas a cada 3 dias na segunda companhia */
+  const run = (people: number) => {
+    const got = [0, 0];
+    for (let n = 0; n < 3 * MONTH; n++) {
+      if (n % 120 === 0) {
+        (plant.stock ??= {}).oil = (plant.stock.oil ?? 0) + 20;
+        if (people) assert.equal(bring(g, b, people).left, 0);
+      }
+      if (n % 40 === 0) {
+        [a, b].forEach((st, i) => {
+          g.eco.visit(st, ['fuel'], 112);
+          const c = g.eco.goods(st, 'fuel');
+          got[i] += c.waiting;
+          c.waiting = 0;
+        });
+      }
+      g.step();
+    }
+    return { got, left: plant.stock!.oil! };
+  };
+  run(0);
+  const plain = run(0);
+  run(10);
+  const staffed = run(10);
+  assert.ok(Math.abs(plant.crew![2] - 95) <= 6, `${plant.crew![2]} trabalhadores`);
+  assert.deepEqual(Object.keys(plant.crew!), ['2']);
+  assert.ok(plain.got[0] > 100, `${plain.got}`);
+  assert.ok(Math.abs(staffed.got[0] / plain.got[0] - 1) < 0.04, `o outro fica com o mesmo: ${staffed.got} contra ${plain.got}`);
+  assert.ok(Math.abs(staffed.got[1] / plain.got[1] - 1.48) < 0.06, `${staffed.got} contra ${plain.got}`);
+  assert.ok(Math.abs(staffed.left - plain.left) < 1e-6, 'gasta o mesmo petróleo');
+  // sem petróleo, gente nenhuma faz combustível
+  plant.stock!.oil = 0;
+  const before = plant.out!.fuel!.made;
+  for (let n = 0; n < 200; n++) g.step();
+  assert.ok(plant.out!.fuel!.made <= before);
+  assert.ok(plant.crew![2] > 0);
 });
 
 /** Uma rua de verdade, só por chão plano e livre, de uma rua de cidade até perto de uma indústria que recebe gente. */

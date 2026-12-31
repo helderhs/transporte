@@ -14,5 +14,5 @@ Pedreira ───────► pedra ────► Fábrica de Cimento ─�
 Cafezal ────────► café ─────► Torrefação ─────────► café torrado ─► cidade
 
 Cidade ─────────► passageiros e correio ─► outra cidade
-Cidade ─────────► passageiros ─► minas, poços, fazendas e florestas (produzem mais)
+Cidade ─────────► passageiros ─► minas, poços, fazendas, florestas e refinarias (produzem mais)
 ```

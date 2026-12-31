@@ -55,8 +55,8 @@ export function nextLevel({ industryGrowth, industryMax }: Pick<WorldSettings, '
 /** Parte dos trabalhadores que continua de uma rodada de produção (3 dias) para a outra: chegando N por mês, ficam N. */
 export const CREW_STAYS = 0.9;
 
-/** Esta indústria recebe trabalhadores? Só as que tiram algo da terra, e se o mundo dá bônus por eles. */
-export const hiresWorkers = (kind: IndustryKind, s: Pick<WorldSettings, 'workerBonus' | 'workers'>) => !!INDUSTRY[kind].digs && s.workerBonus > 0 && s.workers > 0;
+/** Esta indústria recebe trabalhadores? As que tiram algo da terra e as marcadas com `hires`, se o mundo dá bônus por eles. */
+export const hiresWorkers = (kind: IndustryKind, s: Pick<WorldSettings, 'workerBonus' | 'workers'>) => !!(INDUSTRY[kind].digs || INDUSTRY[kind].hires) && s.workerBonus > 0 && s.workers > 0;
 
 /** Quanto a mais sai para a companhia que tem `people` trabalhadores ali (0,5 = mais 50%). */
 export const crewBonus = (s: Pick<WorldSettings, 'workerBonus' | 'workerGoal'>, people = 0) => (Math.min(1, people / s.workerGoal) * s.workerBonus) / 100;
@@ -93,6 +93,8 @@ export interface IndustrySpec {
   recipes?: Recipe[];
   /** só consome */
   burns?: CargoId[];
+  /** transforma, mas também recebe trabalhadores: com eles, a mesma matéria-prima rende mais (quem tira da terra sempre recebe) */
+  hires?: true;
   /** quantas num mapa de 416 × 416 */
   count: number;
   /** nasce a uma distância boa de alguma destas */
@@ -256,6 +258,7 @@ export const INDUSTRY: Record<IndustryKind, IndustrySpec> = {
   refinery: {
     name: 'Refinaria',
     recipes: [{ needs: { oil: 1 }, makes: 'fuel', gives: 0.85 }],
+    hires: true,
     count: 3,
     near: 'oil',
     layout: [
@@ -364,5 +367,5 @@ const both = (f: (s: IndustrySpec) => CargoId[]) => Object.fromEntries(INDUSTRY_
 export const INDUSTRY_PRODUCES = both((s) => [...(Object.keys(s.digs ?? {}) as CargoId[]), ...(s.recipes ?? []).map((r) => r.makes)]);
 export const INDUSTRY_ACCEPTS = both((s) => [...(s.burns ?? []), ...(s.recipes ?? []).flatMap((r) => Object.keys(r.needs) as CargoId[])]);
 
-/** Tudo o que se pode deixar numa indústria deste mundo: os ingredientes e, nas que tiram da terra, os trabalhadores. */
+/** Tudo o que se pode deixar numa indústria deste mundo: os ingredientes e, nas que os recebem, os trabalhadores. */
 export const takesOf = (kind: IndustryKind, s: WorldSettings): CargoId[] => [...INDUSTRY_ACCEPTS[kind], ...(hiresWorkers(kind, s) ? (['pax'] as const) : [])];

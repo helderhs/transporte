@@ -21,8 +21,8 @@ const PICKUP: [days: number, points: number][] = [[3, 130], [6, 65], [12, 45], [
 /** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. Com as regras do mundo, conta também onde os passageiros trabalham. */
 export function cargoRoute(c: CargoId, rules?: WorldSettings): { from: string[]; to: string[] } {
   const who = (table: Record<IndustryKind, CargoId[]>, town: boolean) => [...INDUSTRY_KINDS.filter((k) => table[k].includes(c)).map((k) => INDUSTRY[k].name), ...(town ? ['Cidade'] : [])];
-  // são oito as que recebem trabalhadores: um nome só para todas
-  const work = c === 'pax' && rules && INDUSTRY_KINDS.some((k) => hiresWorkers(k, rules)) ? ['minas, poços e lavouras'] : [];
+  // são muitas as que recebem trabalhadores: um nome só para todas
+  const work = c === 'pax' && rules && INDUSTRY_KINDS.some((k) => hiresWorkers(k, rules)) ? ['minas, poços, lavouras e refinarias'] : [];
   return { from: who(INDUSTRY_PRODUCES, CARGO[c].group === 'people'), to: [...who(INDUSTRY_ACCEPTS, ACCEPT_POP[c] !== undefined), ...work] };
 }
 

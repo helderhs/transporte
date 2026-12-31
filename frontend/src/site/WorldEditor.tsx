@@ -190,7 +190,7 @@ export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; on
               <Limits specs={VALUES.filter((s) => !s.industry)} {...{ id, values, wrong }} onChange={put} />
             </Block>
 
-            <Block title="Indústrias" note="Passageiros levados até minas, poços, fazendas e florestas viram trabalhadores. Com eles, sai mais carga para quem os levou.">
+            <Block title="Indústrias" note="Passageiros levados até minas, poços, fazendas, florestas e refinarias viram trabalhadores. Com eles, sai mais carga para quem os levou.">
               <Limits specs={VALUES.filter((s) => s.industry)} {...{ id, values, wrong }} onChange={put} />
             </Block>
 

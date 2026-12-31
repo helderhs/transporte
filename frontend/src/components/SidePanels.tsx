@@ -215,11 +215,12 @@ function Growth({ g, unit }: { g: GrowthData; unit: string }) {
   );
 }
 
-/** Quantos trabalhadores o jogador tem aqui e quanta carga a mais isso rende. */
-function Crew({ c }: { c: CrewData }) {
+/** Quantos trabalhadores o jogador tem aqui e quanta carga a mais isso rende. `raw` = o que ela transforma: o bônus não gasta mais disso. */
+function Crew({ c, raw }: { c: CrewData; raw: string }) {
   const full = c.people >= c.goal;
   const plus = (n: number) => `+${n.toLocaleString('pt-BR', { maximumFractionDigits: n < 10 ? 1 : 0 })}%`;
   const need = `${fmtInt(c.passengers)} ${c.passengers === 1 ? 'passageiro' : 'passageiros'} por mês`;
+  const free = raw && `, sem gastar mais ${raw}`;
   return (
     <Section title="Seus trabalhadores">
       <Meter pct={Math.min(100, (c.people / c.goal) * 100)} color={CARGO.pax.css} label={full ? `${fmtInt(c.people)}, equipe completa` : `${fmtInt(c.people)} de ${fmtInt(c.goal)}`} />
@@ -230,8 +231,8 @@ function Crew({ c }: { c: CrewData }) {
           {full
             ? 'É o máximo. Eles vão embora aos poucos: continue trazendo gente.'
             : c.bonus
-              ? `Vai até ${plus(c.maxBonus)}, com ${need}.`
-              : `Traga gente da cidade, de trem ou de ônibus. Com ${need}, sai ${c.maxBonus}% mais carga para você.`}
+              ? `Vai até ${plus(c.maxBonus)}, com ${need}${free}.`
+              : `Traga gente da cidade, de trem ou de ônibus. Com ${need}, sai ${c.maxBonus}% mais carga para você${free}.`}
         </p>
       </div>
     </Section>
@@ -321,13 +322,14 @@ export function SidePanels(p: SidePanelsProps) {
   }
 
   if (industry) {
-    const names = (list: { name: string }[]) => list.map((c) => c.name.toLowerCase()).join(', ');
+    const names = (list: { name: string }[]) => list.map((c) => c.name.toLowerCase()).join(', ').replace(/, ([^,]+)$/, ' e $1');
+    const takes = [...industry.takes, ...(industry.crew ? [{ name: 'trabalhadores' }] : [])];
     return (
       <Window
         tone="industry"
         icon={<Factory size={20} />}
         title={industry.name}
-        sub={[industry.takes.length ? `Recebe ${names(industry.takes)}` : industry.crew && 'Recebe trabalhadores', industry.makes.length && `Produz ${names(industry.makes)}`].filter(Boolean).join(' · ')}
+        sub={[takes.length && `Recebe ${names(takes)}`, industry.makes.length && `Produz ${names(industry.makes)}`].filter(Boolean).join(' · ')}
         onLocate={() => p.onVisit('industry', industry.id)}
         onClose={p.onClose}
       >
@@ -353,7 +355,7 @@ export function SidePanels(p: SidePanelsProps) {
             ))}
           </Section>
         )}
-        {industry.crew && <Crew c={industry.crew} />}
+        {industry.crew && <Crew c={industry.crew} raw={names(industry.takes)} />}
         {industry.takes.length > 0 && (
           <Section title={industry.recipes.length ? 'Ingredientes' : 'Recebido'}>
             <table className="cargo-table">
