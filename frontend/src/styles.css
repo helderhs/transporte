@@ -557,12 +557,21 @@ kbd {
 .facts dd { font-weight: 600; text-align: right; }
 
 .meter { display: flex; align-items: center; gap: 0.7rem; }
-.meter > span { flex: 1; height: 0.5rem; border-radius: 0.25rem; background: var(--sunk); overflow: hidden; }
+.meter > span { position: relative; flex: 1; height: 0.5rem; border-radius: 0.25rem; background: var(--sunk); overflow: hidden; }
 .meter i { display: block; height: 100%; border-radius: 0.25rem; }
+/* a meta: um risco no lugar dela */
+.meter em { position: absolute; top: 0; bottom: 0; width: 0.125rem; margin-left: -0.0625rem; background: var(--text); opacity: 0.85; }
 
 .made + .made { margin-top: 0.6rem; }
 .made p { display: flex; justify-content: space-between; gap: 1rem; }
 .recipe { margin-top: 0.35rem; }
+.growth { display: flex; gap: 0.5rem; margin-top: 0.5rem; padding: 0.45rem 0.6rem; border-radius: 0.3rem; background: var(--raised); color: var(--muted); font-size: 0.875rem; line-height: 1.35; }
+.growth svg { flex: none; margin-top: 0.1rem; }
+.made .growth p { display: block; }
+.growth b { display: block; color: var(--text); }
+.growth.up svg, .growth.up b { color: var(--good); }
+.growth.down svg, .growth.down b { color: var(--bad); }
+.ind-pct { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.3rem; }
 .notice { margin-bottom: 0.8rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: #4a3a14; font-weight: 600; }
 .grow { margin-bottom: 0.4rem; }
 .supply { display: flex; align-items: center; gap: 0.7rem; padding: 0.15rem 0; }

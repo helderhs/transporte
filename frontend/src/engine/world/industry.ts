@@ -1,4 +1,5 @@
 import type { CargoCount, CargoId } from '../economy/cargo';
+import type { WorldSettings } from '../game/settings';
 
 export type IndustryKind =
   | 'coal'
@@ -25,6 +26,30 @@ export interface IndustryOutput {
   moved: number;
   lastMade: number;
   lastMoved: number;
+  /** quantas vezes o normal ela tira da terra (ver `nextLevel`) */
+  level: number;
+}
+
+/** Parte levada no mês (%) a partir da qual a produção cresce, e abaixo da qual ela volta aos poucos ao normal. */
+export const GROW_AT = 60;
+export const SHRINK_BELOW = 40;
+/** quanto do normal ela ganha ou perde num mês: umas 3 horas de jogo para dobrar (o mês tem 1 minuto) */
+const LEVEL_STEP = 0.005;
+
+/** Quanto foi levado no último mês fechado, de 0 a 100 (`null` = nada foi feito). */
+export function movedPct(out: IndustryOutput[]) {
+  const made = out.reduce((n, o) => n + o.lastMade, 0);
+  return made > 0 ? Math.min(100, Math.round((out.reduce((n, o) => n + o.lastMoved, 0) / made) * 100)) : null;
+}
+
+/** O nível do mês seguinte, como no OpenTTD: a bem atendida cresce, a abandonada volta ao normal e as do meio ficam como estão. */
+export function nextLevel({ industryGrowth, industryMax }: Pick<WorldSettings, 'industryGrowth' | 'industryMax'>, o: IndustryOutput) {
+  const pct = movedPct([o]);
+  if (pct === null) return o.level;
+  // quem administra baixou o teto: a produção desce até ele, também aos poucos
+  if (o.level > industryMax) return Math.max(industryMax, o.level - LEVEL_STEP);
+  if (pct >= GROW_AT) return Math.min(industryMax, o.level + LEVEL_STEP * industryGrowth);
+  return pct < SHRINK_BELOW ? Math.max(1, o.level - LEVEL_STEP) : o.level;
 }
 
 export interface Industry {

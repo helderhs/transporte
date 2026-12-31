@@ -117,8 +117,13 @@ test('só quem administra pausa, acelera e salva', async () => {
 test('os multiplicadores mudam com o mundo rodando; o que nasce com o mapa, não', async () => {
   const b = new Player(bia, id);
   await b.ready();
-  const { world } = (await ana.call<{ world: { settings: object } & Record<string, unknown> }>('GET', `/api/admin/worlds/${id}`)).body;
+  // mundo criado antes de as indústrias crescerem: a página de editar recebe o valor de sempre
+  await s.db.query("UPDATE worlds SET settings = settings - 'industryGrowth' - 'industryMax' WHERE id = $1", [id]);
+  const { world } = (await ana.call<{ world: { settings: Record<string, number> } & Record<string, unknown> }>('GET', `/api/admin/worlds/${id}`)).body;
   const { id: _, seed: __, ...rest } = world;
+  assert.deepEqual([world.settings.industryGrowth, world.settings.industryMax, world.settings.trainIncome], [1, 3, 1.1]);
+  assert.equal((await ana.call('PUT', `/api/admin/worlds/${id}`, { ...rest, settings: { industryGrowth: 3, industryMax: 5 } })).status, 200);
+  await b.until('as indústrias crescendo mais', () => b.game.world.settings.industryGrowth === 3 && b.game.world.settings.industryMax === 5);
   assert.match((await ana.call('PUT', `/api/admin/worlds/${id}`, { ...rest, settings: { mapSize: 416 } })).body.message!, /tamanho/i);
   assert.equal((await ana.call('PUT', `/api/admin/worlds/${id}`, { ...rest, name: 'Vale Novo', settings: { production: 2.5 } })).status, 200);
   await b.until('a regra nova', () => b.game.world.settings.production === 2.5);

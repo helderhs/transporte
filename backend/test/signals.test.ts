@@ -20,9 +20,10 @@ const LANES = [18, 19, 20];
 
 /**
  * Uma volta de mão única: a linha desce pela esquerda, vira embaixo, se divide em três plataformas, com um sinal na porta de cada
- * uma, e volta por cima. O último sinal antes dos desvios fica em (LANES[0] - 1, BOTTOM). `both` = sinais de mão dupla.
+ * uma, e volta por cima. O último sinal antes dos desvios fica em (LANES[0] - 1, BOTTOM). `both` = sinais de mão dupla;
+ * `passing` = quantos dos trens (os últimos) só atravessam a estação das três plataformas, sem parar nela.
  */
-function yard(trains: number, both = false) {
+function yard(trains: number, both = false, passing = 0) {
   const { game: g } = Game.create(77, { ...WORLD_DEFAULTS, mapSize: 256 }, false);
   g.system({ type: 'join', name: 'Ana', color: 0xffffff });
   g.company(1)!.money = 1e8;
@@ -70,9 +71,9 @@ function yard(trains: number, both = false) {
   const [st, far] = w.stations.filter((s) => !s.removed && s.owner === 1).slice(-2);
   const engine: Piece = { spec: 'mogul', cargo: null, flip: false, own: null };
   const coach: Piece = { spec: 'coach', cargo: 'pax', flip: false, own: null };
-  const fleet = Array.from({ length: trains }, () => {
+  const fleet = Array.from({ length: trains }, (_, n) => {
     const key = ok({ type: 'assemble', depot, pieces: [engine, ...Array<Piece>(5).fill(coach)] }).key!;
-    for (const s of [st, far]) ok({ type: 'orders', key, action: { type: 'add', kind: 'station', target: s.id } });
+    for (const s of n < trains - passing ? [st, far] : [far]) ok({ type: 'orders', key, action: { type: 'add', kind: 'station', target: s.id } });
     ok({ type: 'stop', key, on: false });
     return g.find(key) as Train;
   });
@@ -122,4 +123,52 @@ for (const both of [false, true]) {
       assert.equal(laneOf(last), freed);
     }
   });
+
+  // com os de mão dupla ele reserva até sair da plataforma, então nunca pega uma ocupada
+  if (!both) test(`quem só atravessa a estação não vai para a porta da ocupada enquanto outro está nos desvios (${kind})`, () => {
+    const { fleet, laneOf, front, until, fill } = yard(3, both, 2);
+    fill(1);
+    assert.equal(laneOf(fleet[0]), 0);
+    // o da frente demora nos desvios, já depois da entrada da ocupada: para o outro, ela é a única que se alcança
+    const [, slow, next] = fleet;
+    until('o da frente chegar aos desvios', 90, () => slow.segs[0].x === LANES[0] + 1 && slow.segs[0].y === BOTTOM);
+    slow.stopped = true;
+    until('o de trás encostar', 60, () => next.waiting > 5);
+    assert.deepEqual([front(next).x, front(next).y], [LANES[0] - 2, BOTTOM]);
+    slow.stopped = false;
+    until('o de trás atravessar', 60, () => front(next).y === TOP);
+  });
+
+  test(`com todas ocupadas, quem só atravessa também espera antes dos desvios (${kind})`, () => {
+    for (const freed of [0, 1, 2]) {
+      const { fleet, held, front, laneOf, until, fill } = yard(4, both, 1);
+      fill(3);
+      const last = fleet[3];
+      until('o quarto trem parar no sinal', 90, () => last.waiting > 2 && !last.inDepot);
+      assert.deepEqual([front(last).x, front(last).y], [LANES[0] - 2, BOTTOM]);
+      const out = [...held].find((t) => laneOf(t) === freed)!;
+      held.delete(out);
+      out.timer = 0;
+      until(`o quarto trem atravessar pela plataforma ${freed + 1}`, 60, () => front(last).x === LANES[freed] && front(last).y < PLAT + LONG);
+    }
+  });
 }
+
+test('preso atrás de quem não sai, com outra plataforma livre: recua até antes dos desvios e vai por ela', () => {
+  const { w, fleet, held, front, laneOf, until, fill } = yard(2, false, 1);
+  fill(1);
+  assert.equal(laneOf(fleet[0]), 0);
+  const [, stuck] = fleet;
+  // as outras duas portas viradas ao contrário: a da ocupada é a única que existe
+  const doors = (from: number) => {
+    for (const x of LANES.slice(1)) {
+      w.setSignal(x, PLAT + LONG + 1, 1, signalFor(1, from, false));
+      w.touch(x, PLAT + LONG + 1);
+    }
+  };
+  doors(0);
+  until('ele parar na porta da ocupada', 120, () => stuck.waiting > 2 && front(stuck).x === LANES[0] && front(stuck).y > PLAT + LONG);
+  doors(2);
+  until('ele recuar e atravessar por outra', 90, () => front(stuck).y === TOP);
+  assert.ok(held.has(fleet[0]) && laneOf(fleet[0]) === 0, 'o outro nem se mexeu');
+});

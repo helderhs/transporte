@@ -169,7 +169,7 @@ export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; on
               </label>
             </Block>
 
-            <Block title="Limites" note="Valem para cada jogador.">
+            <Block title="Limites" note="Dinheiro, veículos e trem são por jogador.">
               <div className="limits">
                 {VALUES.map((s) => (
                   <Field key={s.key} label={s.key === 'money' ? 'Dinheiro inicial (R$)' : s.label} hint={live(s) ? s.hint : 'Não muda depois de criado'}>

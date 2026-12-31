@@ -58,7 +58,7 @@ import { COMPANY_COLORS, monthlyProfit, profitOf, YEAR, type Company } from '@en
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
-import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, type Industry } from '@engine/world/industry';
+import { GROW_AT, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, movedPct, nextLevel, type Industry, type IndustryOutput } from '@engine/world/industry';
 import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
@@ -72,6 +72,7 @@ import type {
   RankingRowData,
   GameUIState,
   HoverTileData,
+  GrowthData,
   IndustryPanelData,
   LightingMode,
   ListTab,
@@ -121,7 +122,7 @@ import { Birds } from './birds';
 import { Daylight } from './daylight';
 import { GroundCover } from './ground';
 import { GameAudio } from '../audio';
-import { fmtMoney, hexColor } from '../format';
+import { fmtInt, fmtMoney, hexColor } from '../format';
 import { sampleNetwork } from './sample';
 import { SoloSession, type Applied, type Session } from '../session/Session';
 import { CraneRenderer } from './cranes';
@@ -223,11 +224,6 @@ const cargoes = (t: Train) => {
 };
 
 /** Quanto da produção do mês passado foi levado embora (null = nada foi produzido). */
-const movedPct = (out: { lastMade: number; lastMoved: number }[]) => {
-  const made = out.reduce((n, o) => n + o.lastMade, 0);
-  return made > 0 ? Math.min(100, Math.round((out.reduce((n, o) => n + o.lastMoved, 0) / made) * 100)) : null;
-};
-
 /** até onde se procura entrada de túnel em volta do mouse, e de quão longe a ferramenta puxa para ela (tiles) */
 /** com a ferramenta de sinais, até que distância do mouse os que já existem mostram o sentido */
 const SIGNS_AROUND = 28;
@@ -2982,6 +2978,38 @@ export class Scene3D {
     };
   }
 
+  /** A produção desta carga: para onde vai e o que falta para crescer (`null` = não sai da terra, ou neste mundo ela não muda). */
+  private growthOf(ind: Industry, c: CargoId): GrowthData | null {
+    const rules = this.world.settings;
+    const normal = (INDUSTRY[ind.kind].digs?.[c] ?? 0) * rules.production;
+    const o = ind.out?.[c];
+    const level = o?.level ?? 1;
+    if (!normal || (level === 1 && (!rules.industryGrowth || rules.industryMax <= 1))) return null;
+    const change = o ? nextLevel(rules, o) - level : 0;
+    const stations = this.world.stations.filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id));
+    const best = stations.flatMap((s) => (s.cargo?.[c]?.enabled ? [s.cargo[c]!] : [])).sort((a, b) => b.rating - a.rating)[0];
+    const name = CARGO[c].name.toLowerCase();
+    const days = best ? Math.floor(this.eco.day - best.lastVisit) : 0;
+    const tip = () => {
+      if (!stations.length) return `Leve ${GROW_AT}% ou mais no mês e ela cresce.`;
+      if (!best) return `Nenhum trem ou caminhão buscou ${name} ainda.`;
+      if (days > 3) return `O último veículo passou há ${this.shownDays(days)} dias. Deixe sempre um carregando.`;
+      const rating = Math.round((best.rating / 255) * 100);
+      if (rating >= GROW_AT) return 'O atendimento está bom. Se continuar assim, ela cresce no mês que vem.';
+      if (best.waiting > 300) return `Há ${fmtInt(best.waiting)} ${CARGO[c].unit} esperando. Ponha mais vagões ou mais trens.`;
+      return `A estação só leva ${rating}% do que sai daqui. Deixe sempre um veículo carregando.`;
+    };
+    return {
+      change: change * normal,
+      now: level * normal,
+      normal,
+      max: rules.industryMax * normal,
+      level,
+      maxLevel: rules.industryMax,
+      tip: change > 0 || level >= rules.industryMax ? null : tip(),
+    };
+  }
+
   private buildIndustryData(): IndustryPanelData | null {
     if (this.openIndustryId === null) return null;
     const ind = this.world.industries[this.openIndustryId];
@@ -3003,7 +3031,9 @@ export class Scene3D {
       period: closed ? 'last' : digs ? 'expected' : 'now',
       makes: INDUSTRY_PRODUCES[ind.kind].map((c) => {
         const o = ind.out?.[c];
-        return { ...label(c), amount: Math.round(closed ? (o?.lastMade ?? 0) : (digs?.[c] ?? o?.made ?? 0)), pct: closed ? movedPct(o ? [o] : []) : null };
+        const growth = this.growthOf(ind, c);
+        const expected = digs?.[c] ? digs[c]! * this.world.settings.production * (o?.level ?? 1) : (o?.made ?? 0);
+        return { ...label(c), amount: Math.round(closed ? (o?.lastMade ?? 0) : expected), pct: closed ? movedPct(o ? [o] : []) : null, growth };
       }),
       takes: INDUSTRY_ACCEPTS[ind.kind].map((c) => ({ ...label(c), stock: recipes.length ? Math.round(stock(c)) : null, got: Math.round(ind.got?.[c] ?? 0) })),
       recipes: recipes.map((r) => {
@@ -3101,7 +3131,7 @@ export class Scene3D {
       industries:
         this.list !== 'industries'
           ? []
-          : w.industries.map((i) => ({ id: i.id, name: i.name, kind: i.kind, color: industryColor(i), transportedPct: movedPct(Object.values(i.out ?? {})) })),
+          : w.industries.map((i) => ({ id: i.id, name: i.name, kind: i.kind, color: industryColor(i), transportedPct: movedPct(Object.values(i.out ?? {})), trend: Math.sign((Object.entries(i.out ?? {}) as [CargoId, IndustryOutput][]).reduce((n, [c, o]) => n + (INDUSTRY[i.kind].digs?.[c] ? nextLevel(w.settings, o) - o.level : 0), 0)) })),
     };
   }
 

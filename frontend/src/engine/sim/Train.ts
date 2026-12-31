@@ -10,7 +10,7 @@ import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
 import { CAR_SPECS, CARGO_WEIGHT, carSprite, type Car, type CarSpec, type CarSpecId } from './catalog';
 import { evalCond, nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
-import { backHome, blockerId, choiceCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
+import { backHome, backOff, blockerId, choiceCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
 import { railNet, segKey, signalAgainst } from './signals';
 
 export type { LoadMode, Order, UnloadMode } from './orders';
@@ -67,10 +67,11 @@ const SERVICE_DETOUR = 20;
 const SERVICE_SEARCH = 140;
 /** confiabilidade em que o trem já anda mais devagar, e não espera mais por um depósito no trajeto */
 const WORN = 40;
-// travados um na frente do outro: segundos parados até um deles voltar, se der, e até avisar o jogador
+/** Atrás de quem não sai do lugar: de quantos em quantos segundos ele vê se recua ou volta para liberar a linha. */
 const TURN_AFTER = 25;
 /** Parado num sinal que não abre: de quantos em quantos segundos ele vê se é o caso de dar meia-volta (ver `wayAround`). */
 const BACK_AFTER = 6;
+/** segundos até avisar o jogador de que os trens se travaram */
 const STUCK_AFTER = 40;
 /** tempo que os destroços ficam nos trilhos */
 export const CRASH_TIME = 9;
@@ -462,6 +463,14 @@ export class Train {
     const s = this.segs[this.segs.length - 1];
     const d = w.railDepotAt(s.x, s.y);
     this.inDepotId = d?.id ?? -1;
+    if (this.yielding === 'back' && this.serviceDepot < 0 && !this.toShop) {
+      // só voltou para dentro para destravar a linha: não é revisão, e sai de novo quando houver caminho
+      this.state = 'turn';
+      this.timer = 0.6;
+      this.speed = 0;
+      this.route = [];
+      return;
+    }
     const o = this.order;
     this.serviceDepot = -1;
     if (o && o.kind === 'depot' && o.target === this.inDepotId) {
@@ -915,7 +924,7 @@ function plan(w: World, t: Train, rng: Rng, trains: readonly Train[]) {
       if (goal) {
         // segue o caminho calculado até o destino; recalcula se saiu dele
         if (!t.route.length || !opts.some((o) => sameSeg(o, t.route[0]))) {
-          t.route = findRoute(w, last, goalTest(w, goal), undefined, choiceCost(w, goal, t.id)) ?? [];
+          t.route = findRoute(w, last, goalTest(w, goal), undefined, choiceCost(w, t.id)) ?? [];
           t.lost = !t.route.length;
         }
         routed = opts.find((o) => t.route.length && sameSeg(o, t.route[0]));
@@ -988,8 +997,14 @@ function waitForPath(w: World, t: Train, dt: number, trains: readonly Train[]) {
     t.waiting = 0;
     t.state = 'turn';
     t.timer = 0.5;
-  } else if (reached(TURN_AFTER)) {
-    if (!deadlock(w, t, trains).length || !shouldReverseForRoute(w, t, true)) return;
+  } else if (every(TURN_AFTER)) {
+    if (!((blockerOf(w, t, trains)?.speed ?? 0) > 0) && backOff(w, t)) t.yielding = 'turn';
+    else if (!deadlock(w, t, trains).length) return;
+    else if (t.segs[0].layer === LAYER_DEPOT) {
+      // travados em círculo, e este com a cauda ainda no galpão: volta para dentro e libera a linha
+      releaseExcept(w, t, t.segs);
+      t.yielding = 'turn';
+    } else if (!reached(TURN_AFTER) || !shouldReverseForRoute(w, t, true)) return;
     t.waiting = 0;
     t.state = 'turn';
     t.timer = 0.5;
@@ -1075,7 +1090,9 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
       const { yielding } = t;
       t.reverse();
       releaseExcept(w, t, t.segs, yielding === 'turn');
-      t.yielding = yielding === 'turn' ? 'back' : yielding === 'back' ? 'home' : null;
+      // quem só recuou um pouco, no meio da linha, não tem de esperar a vez como quem voltou para a plataforma
+      const berthed = t.segs.some((s) => s.layer === LAYER_GROUND && w.obj[w.idx(s.x, s.y)] === Obj.Station);
+      t.yielding = yielding === 'turn' ? 'back' : yielding === 'back' && berthed ? 'home' : null;
     } else t.swap -= dt;
     // parado enquanto a locomotiva troca de ponta
     if (t.swap > 0) return null;

@@ -1,4 +1,4 @@
-import { Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
@@ -6,9 +6,10 @@ import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { KMH_PER_TILE } from '@engine/sim/Train';
 import { roadPrice } from '@engine/game/Game';
 import type { WorldSettings } from '@engine/game/settings';
+import { GROW_AT } from '@engine/world/industry';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
 import { fmtInt, fmtMoney, ratingColor } from '../format';
-import type { CarView, DepotPanelData, GameUIState, OwnerTag, PlaceKind, PlaceRef } from '../types';
+import type { CarView, DepotPanelData, GameUIState, GrowthData, OwnerTag, PlaceKind, PlaceRef } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
 import { useArmed } from './useArmed';
@@ -177,12 +178,42 @@ const Facts = ({ rows }: { rows: [string, ReactNode][] }) => (
   </dl>
 );
 
-const Meter = ({ pct, color, label }: { pct: number; color: string; label: ReactNode }) => (
+const Meter = ({ pct, color, label, goal }: { pct: number; color: string; label: ReactNode; goal?: { at: number; title: string } }) => (
   <div className="meter">
-    <span><i style={{ width: `${pct}%`, background: color }} /></span>
+    <span title={goal?.title}>
+      <i style={{ width: `${pct}%`, background: color }} />
+      {goal && <em style={{ left: `${goal.at}%` }} />}
+    </span>
     <b>{label}</b>
   </div>
 );
+
+const times = (n: number) => `${n.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${n >= 2 ? 'vezes' : 'vez'} o normal`;
+
+/** Se a produção sobe, cai ou está parada, e o que falta para crescer. */
+function Growth({ g, unit }: { g: GrowthData; unit: string }) {
+  // o passo de um mês pode ser bem menor que 1
+  const amount = (n: number) => `${n.toLocaleString('pt-BR', n < 1 ? { maximumSignificantDigits: 1 } : { maximumFractionDigits: n < 10 ? 1 : 0 })} ${unit}`;
+  const full = g.level >= g.maxLevel && g.change >= 0;
+  const [tone, title] = full
+    ? ['up', `No máximo: ${times(g.level)}`]
+    : g.change > 0
+      ? ['up', `Crescendo ${amount(g.change)} por mês`]
+      : g.change < 0
+        ? ['down', `Caindo ${amount(-g.change)} por mês`]
+        : ['', g.level >= 1.05 ? `Estável em ${times(g.level)}` : 'Produção normal'];
+  return (
+    <div className={`growth ${tone}`}>
+      {tone === 'up' ? <TrendingUp size={17} /> : tone === 'down' ? <TrendingDown size={17} /> : <ArrowRight size={17} />}
+      <p>
+        <b>{title}</b>
+        {!full && g.change > 0 && `Vai até ${amount(g.max)}, ${times(g.maxLevel)}.`}
+        {g.change < 0 && (g.level > g.maxLevel ? `Vai até ${amount(g.max)}, o máximo deste mundo. ` : `Volta até ${amount(g.normal)}, o normal. `)}
+        {g.tip}
+      </p>
+    </div>
+  );
+}
 
 /** De quem é o que está aberto, quando não é do jogador. */
 export const Owned = ({ by }: { by: OwnerTag }) => (
@@ -221,7 +252,7 @@ export function SidePanels(p: SidePanelsProps) {
           {station.cargo.length ? (
             <table className="cargo-table">
               <thead>
-                <tr><th>Carga</th><th>Espera</th><th title="Qualidade do serviço: quanto maior, mais carga vem para cá">Serviço</th></tr>
+                <tr><th>Carga</th><th>Espera</th><th title="Quanto do que é produzido por perto vem para cá. Com um veículo sempre carregando, chega a 80% ou mais">Serviço</th></tr>
               </thead>
               <tbody>
                 {station.cargo.map((c) => (
@@ -286,7 +317,15 @@ export function SidePanels(p: SidePanelsProps) {
                   <span><i className="cargo-dot" style={{ background: c.color }} />{c.name}</span>
                   <b>{fmtInt(c.amount)} {c.unit}</b>
                 </p>
-                {c.pct !== null && <Meter pct={c.pct} color={c.color} label={`${c.pct}% levado`} />}
+                {c.pct !== null && (
+                  <Meter
+                    pct={c.pct}
+                    color={c.color}
+                    label={`${c.pct}% levado`}
+                    goal={c.growth ? { at: GROW_AT, title: `Com ${GROW_AT}% ou mais levado no mês, a produção cresce` } : undefined}
+                  />
+                )}
+                {c.growth && <Growth g={c.growth} unit={c.unit} />}
               </div>
             ))}
           </Section>

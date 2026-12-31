@@ -88,6 +88,8 @@ export function unpack(g: Graph): unknown {
   const value = (v: unknown) => {
     if (!Array.isArray(v)) return v;
     const [k] = v as [number | string];
+    // nada no jogo vale NaN de propósito: é o que ficou de uma conta que dividia por zero (carga de estação largada), e volta a zero
+    if (k === 'n') return 0;
     return typeof k === 'number' ? made[k] : ODD.find(([name]) => name === k)![1];
   };
   g.nodes.forEach(([s, ...vals], n) => {
@@ -235,6 +237,8 @@ export function loadGame(bytes: Uint8Array): Game {
   for (const k of LISTS) (w as unknown as Saved['lists'])[k] = s.lists[k] ?? [];
   for (const i of s.signalTiles) w.signalTiles.add(i);
   for (const [k, v] of s.reservations) w.reservations.set(k, v);
+  // gravado antes de as indústrias crescerem
+  for (const i of w.industries) for (const o of Object.values(i.out ?? {})) o.level ??= 1;
   w.closedCrossings = s.closedCrossings;
   w.rev = s.rev;
   w.maxHeight = s.maxHeight;

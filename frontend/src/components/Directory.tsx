@@ -1,4 +1,4 @@
-import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, Trophy, Video } from 'lucide-react';
+import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, TrendingDown, TrendingUp, Trophy, Video } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
@@ -302,7 +302,11 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: D
                 <i className="cargo-dot" style={{ background: i.color }} />
                 <b>{i.name}</b>
               </span>
-              <span className="num">{i.transportedPct === null ? <span className="muted">—</span> : `${i.transportedPct}%`}</span>
+              <span className="num ind-pct">
+                {i.trend > 0 && <TrendingUp size={15} className="pos" aria-label="Produção subindo" />}
+                {i.trend < 0 && <TrendingDown size={15} className="neg" aria-label="Produção caindo" />}
+                {i.transportedPct === null ? <span className="muted">—</span> : `${i.transportedPct}%`}
+              </span>
             </button>
           )}
         />

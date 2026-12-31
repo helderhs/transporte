@@ -1,5 +1,5 @@
 import { HOUSES } from '../world/houses';
-import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_KINDS, INDUSTRY_PRODUCES, type Industry, type IndustryKind } from '../world/industry';
+import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_KINDS, INDUSTRY_PRODUCES, nextLevel, type Industry, type IndustryKind } from '../world/industry';
 import { GROWTH_CARGO } from '../world/towns';
 import { Obj, type Catchment, type Station, type StationCargo } from '../world/types';
 import type { World } from '../world/World';
@@ -14,6 +14,8 @@ const MAIL_PER_POP = 0.025;
 /** o que a cidade compra e quantos moradores precisa haver perto da estação */
 const ACCEPT_POP: CargoCount = { pax: 30, mail: 60, cement: 60, food: 80, roast: 80, fuel: 100, goods: 120 };
 const MAX_WAITING = 4000;
+/** Pontos (de 255) do serviço conforme há quantos dias um veículo carregou ali, os do OpenTTD para quem está sempre carregando (51%). */
+const PICKUP: [days: number, points: number][] = [[3, 130], [6, 65], [12, 45], [21, 25]];
 
 /** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. */
 export function cargoRoute(c: CargoId): { from: string[]; to: string[] } {
@@ -32,6 +34,7 @@ export interface DeliveryResult {
  * Economia de carga (simplificação do OpenTTD):
  *  - Indústrias produzem a cada 3 dias e distribuem para as estações próximas que já
  *    foram visitadas por um veículo daquela carga, na proporção da avaliação (rating).
+ *    A cada mês, a que tira da terra produz mais se foi bem atendida e volta ao normal se foi abandonada (`nextLevel`).
  *  - Casas na área da estação geram passageiros e correio.
  *  - A avaliação sobe com visitas frequentes, veículos rápidos e pouca carga parada.
  *  - Entrega paga por quantidade × distância entre estações × fator de tempo.
@@ -139,11 +142,12 @@ export class Economy {
     if (m !== this.month) {
       this.month = m;
       for (const ind of this.w.industries) {
-        for (const o of Object.values(ind.out ?? {})) {
+        for (const [c, o] of Object.entries(ind.out ?? {})) {
           o.lastMade = o.made;
           o.lastMoved = o.moved;
           o.made = 0;
           o.moved = 0;
+          if (INDUSTRY[ind.kind].digs?.[c as CargoId]) o.level = nextLevel(this.w.settings, o);
         }
       }
     }
@@ -157,7 +161,7 @@ export class Economy {
     const w = this.w;
     for (const ind of w.industries) {
       const spec = INDUSTRY[ind.kind];
-      for (const [c, rate] of Object.entries(spec.digs ?? {})) this.output(ind, c as CargoId, (rate * w.settings.production * PROD_INTERVAL) / 30);
+      for (const [c, rate] of Object.entries(spec.digs ?? {})) this.output(ind, c as CargoId, (rate * w.settings.production * (ind.out?.[c as CargoId]?.level ?? 1) * PROD_INTERVAL) / 30);
       for (const r of spec.recipes ?? []) {
         // transforma aos poucos o que recebeu; com dois ingredientes, manda o que tiver menos
         const stock = (ind.stock ??= {});
@@ -179,7 +183,7 @@ export class Economy {
 
   /** Anota o que a indústria fez e entrega às estações que a atendem. */
   private output(ind: Industry, c: CargoId, amount: number) {
-    const o = ((ind.out ??= {})[c] ??= { made: 0, moved: 0, lastMade: 0, lastMoved: 0 });
+    const o = ((ind.out ??= {})[c] ??= { made: 0, moved: 0, lastMade: 0, lastMoved: 0, level: 1 });
     o.made += amount;
     o.moved += this.distribute(ind.id, c, amount);
   }
@@ -194,22 +198,33 @@ export class Economy {
     return whole;
   }
 
-  /** Divide a produção de uma indústria entre as estações que a atendem. */
+  /**
+   * Divide a produção de uma indústria entre as estações que a atendem, como no OpenTTD: sai dela o que o melhor serviço
+   * consegue levar (o resto se perde), e isso se reparte entre as companhias pelo melhor serviço de cada uma. Só depois
+   * cada companhia reparte a sua parte entre as próprias estações: ter mais estações no mesmo lugar não rende mais.
+   */
   private distribute(indId: number, cargo: CargoId, amount: number) {
     const targets = this.stations().filter((st) => this.catchment(st).industries.includes(indId) && this.goods(st, cargo).enabled);
-    if (!targets.length) return 0;
-    let sum = 0;
-    let best = 0;
+    const firms = new Map<number, { best: number; sum: number }>();
     for (const st of targets) {
       const r = this.goods(st, cargo).rating;
-      sum += r;
-      best = Math.max(best, r);
+      const f = firms.get(st.owner) ?? { best: 0, sum: 0 };
+      firms.set(st.owner, { best: Math.max(f.best, r), sum: f.sum + r });
     }
+    let best = 0;
+    let rivals = 0;
+    for (const f of firms.values()) {
+      best = Math.max(best, f.best);
+      rivals += f.best;
+    }
+    // estações largadas, todas em zero: ninguém leva nada (e a conta abaixo dividiria por zero)
+    if (best <= 0) return 0;
     const moved = (amount * best) / 255;
     let total = 0;
     for (const st of targets) {
       const g = this.goods(st, cargo);
-      const add = (moved * g.rating) / sum + g.frac;
+      const f = firms.get(st.owner)!;
+      const add = f.sum > 0 ? (((moved * f.best) / rivals) * g.rating) / f.sum + g.frac : g.frac;
       const whole = Math.floor(add);
       g.frac = add - whole;
       g.waiting = Math.min(MAX_WAITING, g.waiting + whole);
@@ -218,13 +233,14 @@ export class Economy {
     return total;
   }
 
+  /** O serviço de cada carga em cada estação. Com um veículo sempre carregando chega a 80%, e a uns 84% se ele é rápido. */
   private updateRatings() {
     for (const st of this.stations()) {
       for (const g of Object.values(st.cargo ?? {})) {
         if (!g.enabled) continue;
         const days = this.day - g.lastVisit;
         let r = 33;
-        r += days > 21 ? 0 : days > 12 ? 25 : days > 6 ? 45 : days > 3 ? 65 : 95;
+        r += PICKUP.find(([d]) => days <= d)?.[1] ?? 0;
         r += g.waiting > 1500 ? -90 : g.waiting > 1000 ? -35 : g.waiting > 600 ? 0 : g.waiting > 300 ? 10 : g.waiting > 100 ? 30 : 40;
         r += Math.max(0, Math.min(42, (g.lastSpeed - 85) / 4));
         const target = Math.max(0, Math.min(255, r));

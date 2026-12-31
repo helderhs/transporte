@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { CLOSE } from '@engine/game/protocol';
-import { readSettings, WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
+import { readSettings, SOLO, WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import type { Config } from '../../config';
 import type { Db } from '../../database/db';
 import type { WorldForm, WorldHub } from '../../live/hub';
@@ -72,7 +72,8 @@ export async function worldRoutes(app: FastifyInstance, { db, config, hub, signe
   app.get<{ Params: { id: string } }>('/api/admin/worlds/:id', { preHandler: admin, schema: { params } }, async (request) => {
     const [w] = await readWorlds(db, request.params.id);
     if (!w) fail(404, 'Este mundo não existe mais.');
-    return { world: { id: w.id, name: w.name, seed: w.seed, maxPlayers: w.max_players, open: w.open_minute, close: w.close_minute, runsEmpty: w.runs_empty, settings: w.settings } };
+    // configuração criada depois do mundo: vale a de sempre, como em `loadGame`
+    return { world: { id: w.id, name: w.name, seed: w.seed, maxPlayers: w.max_players, open: w.open_minute, close: w.close_minute, runsEmpty: w.runs_empty, settings: { ...SOLO, ...w.settings } } };
   });
 
   app.post<{ Body: Body }>('/api/admin/worlds', { preHandler: admin, schema: { body: form } }, async (request, reply) => {

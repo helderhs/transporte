@@ -130,6 +130,8 @@ export interface IndustryRowData {
   color: string;
   /** null = não produz, ou ainda sem um mês fechado */
   transportedPct: number | null;
+  /** a produção está subindo (1), caindo (−1) ou parada */
+  trend: number;
 }
 
 /** Uma companhia do mundo (a lista só existe quando ele é de vários jogadores). */
@@ -227,12 +229,26 @@ export interface VehiclePanelData {
   cycle: number | null;
 }
 
+/** Como vai a produção do que a indústria tira da terra (quantidades por mês). */
+export interface GrowthData {
+  /** o que muda no mês que vem se o atendimento continuar igual ao do último */
+  change: number;
+  now: number;
+  normal: number;
+  max: number;
+  /** quantas vezes o normal: agora e no máximo */
+  level: number;
+  maxLevel: number;
+  /** o que falta para crescer */
+  tip: string | null;
+}
+
 export interface IndustryPanelData {
   id: number;
   name: string;
   kind: IndustryKind;
   /** o que sai daqui; `pct` = quanto foi levado embora (null enquanto nenhum mês fechou) */
-  makes: { id: CargoId; name: string; color: string; unit: string; amount: number; pct: number | null }[];
+  makes: { id: CargoId; name: string; color: string; unit: string; amount: number; pct: number | null; growth: GrowthData | null }[];
   /** a que se refere `makes`: mês que fechou, previsão ou o mês em curso */
   period: 'last' | 'expected' | 'now';
   /** o que entra; `stock` = esperando para ser usado (null em quem só consome) */

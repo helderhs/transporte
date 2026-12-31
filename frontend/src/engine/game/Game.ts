@@ -893,6 +893,7 @@ export class Game {
     for (const v of this.fleet) for (const n of [v.id, v.x, v.y, v.t, v.vel, v.cur, v.profit]) add(n);
     for (const v of this.cars) for (const n of [v.x, v.y, v.t]) add(n);
     for (const t of w.towns) add(t.population);
+    for (const i of w.industries) for (const o of Object.values(i.out ?? {})) add(o.made + o.level);
     return h >>> 0;
   }
 }

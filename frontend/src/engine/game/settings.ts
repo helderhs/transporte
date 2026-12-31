@@ -26,6 +26,10 @@ export interface WorldSettings {
   ratingLoss: number;
   /** o que minas, fazendas, poços e florestas tiram da terra */
   production: number;
+  /** o quanto uma indústria bem atendida aumenta por mês (0 = nunca cresce) */
+  industryGrowth: number;
+  /** até quantas vezes o normal ela chega */
+  industryMax: number;
   towns: number;
   industries: number;
   /** caixa de cada companhia ao entrar */
@@ -87,7 +91,8 @@ export const MULTIPLIERS: { title: string; items: SettingSpec[] }[] = [
   {
     title: 'Indústrias e obras',
     items: [
-      { key: 'production', label: 'Produção das fábricas', min: 0, max: 20 },
+      { key: 'production', label: 'Produção das fábricas', hint: 'Minas, poços, fazendas e florestas', min: 0, max: 20 },
+      { key: 'industryGrowth', label: 'Crescimento das indústrias', hint: 'Em 1, a bem atendida dobra em umas 3 horas; em 5, em 40 minutos. 0 = nunca cresce', min: 0, max: 100 },
       { key: 'buildCost', label: 'Custo de construção', hint: 'Trilhos, ruas, estações, pontes e relevo', min: 0, max: 20 },
       { key: 'industries', label: 'Quantidade de indústrias', min: 0.2, max: 5, fixed: true },
     ],
@@ -99,6 +104,7 @@ export const VALUES: SettingSpec[] = [
   { key: 'maxTrains', label: 'Trens por jogador', min: 0, max: 500 },
   { key: 'maxRoad', label: 'Ônibus e caminhões por jogador', min: 0, max: 500 },
   { key: 'maxCars', label: 'Comprimento do trem', hint: 'Peças por trem, contando as locomotivas', min: 2, max: 200 },
+  { key: 'industryMax', label: 'Produção máxima das indústrias', hint: 'Até quantas vezes o normal uma indústria bem atendida cresce', min: 1, max: 20 },
 ];
 
 export const MAP_SIZES: { size: number; label: string }[] = [
@@ -130,6 +136,8 @@ export const SOLO: WorldSettings = {
   ratingGain: 1,
   ratingLoss: 1,
   production: 1,
+  industryGrowth: 1,
+  industryMax: 3,
   towns: 1,
   industries: 1,
   money: 750_000,
