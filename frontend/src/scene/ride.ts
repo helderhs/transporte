@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Tunnel } from '@engine/world/types';
 import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { ELEV } from './terrain';
+import { MOUTH, MOUTH_HALF as HALF, MOUTH_SPRING as SPRING } from './tunnels';
 
 export type RideView = 'cab' | 'chase';
 
@@ -209,10 +210,6 @@ export class RideCamera {
 
 // ------------------------------------------------------------ dentro do túnel
 
-/** Onde a boca começa, a partir do meio do tile do portal (o mesmo vão do portal em network.ts). */
-const MOUTH = 0.14;
-const HALF = 0.27;
-const SPRING = 0.29;
 /** O piso pintado fica na altura do topo do trilho, para emendar com o de fora. */
 const FLOOR = 0.066;
 

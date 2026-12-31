@@ -4,7 +4,7 @@ import { CLOUD_GLSL, CLOUD_UNIFORMS } from './clouds';
 import { SKY_GLSL, SKY_UNIFORMS } from './sky';
 
 const WAVE_RES = 256;
-const LEVEL = -0.04;
+export const LEVEL = -0.04;
 
 /**
  * Ondas que se repetem sem emenda: inclinação da superfície (R, G) e altura (B). Vir de textura, com mipmaps, é o que deixa a

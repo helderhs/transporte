@@ -1,4 +1,4 @@
-import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, TrendingDown, TrendingUp, Trophy, Video } from 'lucide-react';
+import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, TrendingDown, TrendingUp, Trophy, Video, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
@@ -170,6 +170,53 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
   );
 }
 
+/** Onde está um veículo parado: na via, onde pode travar os outros, ou guardado. */
+type Spot = 'out' | 'in';
+const SPOTS: Record<FleetKind, Record<Spot, string>> = {
+  rail: { out: 'Na linha', in: 'No depósito' },
+  road: { out: 'Na rua', in: 'Na garagem' },
+};
+/** Parado de verdade só sai quando o jogador manda: esperar sinal, carregar ou passar pela revisão não conta. */
+const spotOf = (v: VehicleRowData): Spot | null => (!v.stopped ? null : v.inDepot ? 'in' : 'out');
+
+/** A lista de um tipo de veículo. Só quando há alguém parado, uma linha em cima diz quantos e filtra por eles. */
+function FleetList({ kind, vehicles, selected, onSelect, onRide }: { kind: FleetKind; vehicles: VehicleRowData[]; selected?: string; onSelect: (key: string) => void; onRide: (key: string) => void }) {
+  const [only, setOnly] = useState<Spot | null>(null);
+  const spots = (['out', 'in'] as const).map((id) => ({ id, label: SPOTS[kind][id], n: vehicles.filter((v) => spotOf(v) === id).length })).filter((s) => s.n > 0);
+  // o último da lista filtrada partiu: volta a mostrar todos
+  if (only && !spots.some((s) => s.id === only)) setOnly(null);
+  return (
+    <>
+      {spots.length > 0 && (
+        <div className="fleet-idle" role="group" aria-label="Veículos parados">
+          <span>Parados</span>
+          {spots.map((s) => (
+            <button
+              key={s.id}
+              className={s.id === 'out' ? 'tone-warn' : 'tone-idle'}
+              aria-pressed={only === s.id}
+              onClick={() => setOnly(only === s.id ? null : s.id)}
+              title={only === s.id ? 'Voltar a mostrar todos' : `Mostrar só os parados ${s.label.toLowerCase()}`}
+            >
+              {/* o x ocupa o lugar da bolinha: o botão não muda de largura */}
+              {only === s.id ? <X size={14} /> : <i className="tone-dot" />}
+              {s.label}
+              <b>{s.n}</b>
+            </button>
+          ))}
+        </div>
+      )}
+      <List
+        rows={only ? vehicles.filter((v) => spotOf(v) === only) : vehicles}
+        columns={FLEET_COLS}
+        grid="g-fleet"
+        empty={FLEET_TABS.find((t) => t.id === kind)!.empty}
+        row={(v) => <FleetItem key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} onRide={onRide} />}
+      />
+    </>
+  );
+}
+
 const STATION_ICON = { rail: <StationIcon size={16} />, bus: <BusFront size={15} />, truck: <Package size={15} /> };
 
 export interface DirectoryProps {
@@ -225,14 +272,7 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: D
               );
             })}
           </div>
-          <List
-            key={fleet}
-            rows={ui.vehicles.filter((v) => fleetKind(v) === fleet)}
-            columns={FLEET_COLS}
-            grid="g-fleet"
-            empty={FLEET_TABS.find((t) => t.id === fleet)!.empty}
-            row={(v) => <FleetItem key={v.key} v={v} selected={opened?.key === v.key} onSelect={onSelect} onRide={onRide} />}
-          />
+          <FleetList key={fleet} kind={fleet} vehicles={ui.vehicles.filter((v) => fleetKind(v) === fleet)} selected={opened?.key} onSelect={onSelect} onRide={onRide} />
         </>
       )}
 

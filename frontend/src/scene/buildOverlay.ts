@@ -4,7 +4,7 @@ import { curveAt } from '@engine/rail/curve';
 import { LAYER_GROUND, PIECE_EDGES, pieceGeom, type Seg } from '@engine/rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID } from '@engine/world/types';
 import type { World } from '@engine/world/World';
-import { GhostModels, type PreviewArrow, type PreviewModel, type SignState } from './ghost';
+import { GhostModels, type PreviewArrow, type PreviewModel, type PreviewSpan, type SignState } from './ghost';
 import { signalPose } from './network';
 import { GAUGE } from './rails';
 import { StripBuilder, type PathPoint } from './strips';
@@ -173,11 +173,13 @@ export class BuildOverlay {
     signs: PreviewSign[] = [],
     lanes: Seg[][] = [],
     erase = false,
+    spans: PreviewSpan[] = [],
   ) {
     this.clear();
 
     // as construções ficam no canto mais alto do tile, onde a fundação vai chegar
     const top = (x: number, y: number) => Math.max(...w.tileCorners(x, y)) * ELEV;
+    for (const p of spans) this.ghosts.addSpan(p);
     for (const p of models) this.ghosts.add(p, p.level === undefined ? top(p.x, p.y) : p.level * ELEV);
     for (const s of spots) this.ghosts.addSpot(s.x, s.y, s.dir, s.level);
     for (const a of arrows) this.ghosts.addArrow(a, top(a.x, a.y));

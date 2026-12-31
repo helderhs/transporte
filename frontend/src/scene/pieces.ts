@@ -90,3 +90,66 @@ export function pieceKit(g: THREE.Group, fine?: THREE.Group) {
   };
   return { small, box, beam, shape, drum };
 }
+
+/** Fiadas de pedra por tile: o que multiplica a textura dos muros, para o bloco ter o mesmo tamanho em toda construção. */
+const STONE_SCALE = 1.9;
+
+/**
+ * Casca que passa por vários contornos com o mesmo número de pontos (um pilar que afina, uma viga que engrossa). `top` fecha o último
+ * contorno. As faces ficam sempre para fora, na ordem que vierem os pontos, e a textura sai na medida do mapa.
+ */
+export function skin(rings: P3[][], { top = false, inside = false, open = false } = {}) {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const mid = (list: P3[]) => list.reduce((a, p) => a.add(new THREE.Vector3(...p)), new THREE.Vector3()).divideScalar(list.length);
+  const [ab, ac, n, c] = [0, 0, 0, 0].map(() => new THREE.Vector3());
+  /** face plana, virada para longe de `from` */
+  const face = (pts: P3[], from: THREE.Vector3, at: [number, number][]) => {
+    n.set(0, 0, 0);
+    for (let k = 1; k < pts.length - 1; k++) {
+      ab.set(...pts[k]).sub(c.set(...pts[0]));
+      ac.set(...pts[k + 1]).sub(c);
+      n.add(ab.cross(ac));
+    }
+    if (n.lengthSq() < 1e-14) return;
+    n.normalize();
+    const flip = n.dot(mid(pts).sub(from)) < 0 !== inside;
+    if (flip) n.negate();
+    for (let k = 1; k < pts.length - 1; k++) {
+      for (const i of flip ? [0, k + 1, k] : [0, k, k + 1]) {
+        pos.push(...pts[i]);
+        nor.push(n.x, n.y, n.z);
+        uv.push(at[i][0] * STONE_SCALE, at[i][1] * STONE_SCALE);
+      }
+    }
+  };
+  for (let r = 0; r < rings.length - 1; r++) {
+    const [a, b] = [rings[r], rings[r + 1]];
+    const heart = mid([...a, ...b]);
+    let walked = 0;
+    for (let k = 0; k < a.length - (open ? 1 : 0); k++) {
+      const j = (k + 1) % a.length;
+      const step = Math.max(Math.hypot(a[j][0] - a[k][0], a[j][2] - a[k][2]), Math.hypot(b[j][0] - b[k][0], b[j][2] - b[k][2]));
+      face([a[k], a[j], b[j], b[k]], heart, [[walked, a[k][1]], [walked + step, a[j][1]], [walked + step, b[j][1]], [walked, b[k][1]]]);
+      walked += step;
+    }
+  }
+  if (top) face(rings.at(-1)!, mid(rings.at(-2)!), rings.at(-1)!.map(([x, , z]) => [x, z]));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return g;
+}
+
+/** Uma construção montada na origem, com o que não é malha dela: dormentes e peças que o mapa inteiro desenha de uma vez. */
+export interface Built {
+  group: THREE.Group;
+  /** miudezas, que só se desenham de perto */
+  fine: THREE.Group;
+  ties: THREE.Matrix4[];
+  props: Record<'post' | 'lamp' | 'glow', THREE.Matrix4[]>;
+}
+
+export const newBuilt = (): Built => ({ group: new THREE.Group(), fine: new THREE.Group(), ties: [], props: { post: [], lamp: [], glow: [] } });

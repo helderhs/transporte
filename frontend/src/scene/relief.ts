@@ -145,6 +145,14 @@ export function paintsRelief(shader: THREE.WebGLProgramParametersWithUniforms) {
     );
 }
 
+/** Aterro que passa por cima do chão (`tunnels.ts`): com uma ferramenta na mão ele se abaixa em volta do mouse, para não tampar a prévia. */
+export function paintsMound(shader: THREE.WebGLProgramParametersWithUniforms) {
+  paintsRelief(shader);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\nattribute float aRaise;\n${AT_GLSL}`)
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y -= aRaise * smoothstep(0.1, 0.5, reliefAt(position.xz));');
+}
+
 /** As duas texturas que o shader consulta: alturas da simulação e altura desenhada do chão. */
 export class ReliefMaps {
   private tiles: THREE.DataTexture;

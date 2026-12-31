@@ -3,14 +3,17 @@ import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { markShared } from './dispose';
 import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
-import { type BridgeMaterials, buildBridgeDeck3D, buildBridgeHead3D, buildTunnelPortal3D, makeSignalGeo, stationModel } from './network';
+import { type BridgeMaterials, headModel, pierModel, type PierSite, railSpan, roadSpan, type SpanTile, SWELL } from './bridges';
+import { makeSignalGeo, stationModel } from './network';
 import { buildDepot3D, buildRoadStop3D } from './depots';
 import { freightModel } from './freight';
+import { type Built, CUBE } from './pieces';
 import { GAUGE } from './rails';
 import { ELEV } from './terrain';
+import { portalModel } from './tunnels';
 
 /** Construções que aparecem como maquete antes de existir. */
-export type GhostKind = 'station' | 'freight' | 'freightDeck' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal' | 'head' | 'span' | 'roadHead' | 'roadSpan';
+export type GhostKind = 'station' | 'freight' | 'freightDeck' | 'raildepot' | 'garage' | 'bus' | 'truck' | 'portal' | 'head' | 'roadHead';
 
 export interface PreviewModel {
   kind: GhostKind;
@@ -23,6 +26,18 @@ export interface PreviewModel {
   level?: number;
   /** quantos níveis ela sobe na direção `dir` (cabeceira de ponte em rampa) */
   rise?: number;
+}
+
+/** Um tile do tabuleiro de uma ponte na prévia, com o pilar no fim dele, se houver. */
+export interface PreviewSpan {
+  x: number;
+  y: number;
+  dir: number;
+  /** altura do tabuleiro, em níveis */
+  level: number;
+  road: boolean;
+  tile: SpanTile;
+  pier?: PierSite;
 }
 
 /** Seta logo depois da borda `dir` do tile: por ali entra o trem (ou saem os veículos). */
@@ -115,7 +130,6 @@ const plain = (color: number) => new THREE.MeshStandardMaterial({ color });
 const BRIDGE_PAINT: BridgeMaterials = {
   stone: plain(0xa9a396),
   concrete: plain(0xbab4a7),
-  steel: plain(0x6b8298),
   steelDark: plain(0x4a5c6c),
   ballast: plain(0x8d857a),
   tie: plain(0x5b4636),
@@ -123,8 +137,17 @@ const BRIDGE_PAINT: BridgeMaterials = {
   road: plain(0x5a5f66),
   roadGuard: plain(0xa9b4bf),
 };
-const bridgeHead = (road: boolean) => () => at0((g) => buildBridgeHead3D(g, -0.5, -0.5, 1, 0, 0, 0, road, BRIDGE_PAINT, 1));
-const bridgeSpan = (road: boolean) => () => at0((g) => buildBridgeDeck3D(g, -0.5, -0.5, 0, 0, 0, road, BRIDGE_PAINT, false, 1));
+/** a construção inteira num grupo só, com os dormentes, que no mapa são desenhados à parte */
+function whole(b: Built, fine = true) {
+  for (const m of b.ties) {
+    const tie = new THREE.Mesh(CUBE, BRIDGE_PAINT.tie);
+    m.decompose(tie.position, tie.quaternion, tie.scale);
+    b.group.add(tie);
+  }
+  if (fine) b.group.add(b.fine);
+  return b.group;
+}
+const bridgeHead = (road: boolean) => () => whole(headModel(0, 0, road, BRIDGE_PAINT, companyPaint(1)));
 
 const freight = (shed: boolean) => () => new THREE.Group().add(freightModel({ shed, ends: [false, false], more: !shed, crane: false, step: 0 }, companyPaint(1)), trackModel());
 
@@ -136,15 +159,9 @@ const MODELS: Record<GhostKind, () => THREE.Object3D> = {
   garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'road', 1)),
   bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [], 1)),
   truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [], 1)),
-  portal: () => {
-    const g = new THREE.Group().add(trackModel());
-    buildTunnelPortal3D(g, -0.5, -0.5, 1, 0, new THREE.MeshStandardMaterial({ color: 0xcdc5b6 }), 1);
-    return g;
-  },
+  portal: () => new THREE.Group().add(trackModel(), whole(portalModel(plain(0xcdc5b6), companyPaint(1)))),
   head: bridgeHead(false),
-  span: bridgeSpan(false),
   roadHead: bridgeHead(true),
-  roadSpan: bridgeSpan(true),
 };
 
 function at0(draw: (g: THREE.Group) => void) {
@@ -237,6 +254,8 @@ export class GhostModels {
   private signs: LiveBatch[];
   private signArrows: LiveBatch[];
   private strips: LiveBatch;
+  /** tabuleiros e pilares de ponte: um desenho por forma, feito na primeira vez que ela aparece */
+  private bridges = new Map<string, LiveBatch>();
   private geos: THREE.BufferGeometry[] = [];
   private m = new THREE.Matrix4();
   private tilt = new THREE.Matrix4();
@@ -271,6 +290,23 @@ export class GhostModels {
     this.models.get(p.kind)!.add(this.m, p.ok ? FREE : BLOCKED);
   }
 
+  addSpan(p: PreviewSpan) {
+    const shape = (key: string, draw: () => Built) => {
+      let b = this.bridges.get(key);
+      if (!b) this.bridges.set(key, (b = this.batch(ghostGeometry(whole(draw())), GHOST_MAT, 10)));
+      return b;
+    };
+    const z = p.level * ELEV + 0.012;
+    const { len, at } = p.tile;
+    const deck = () => (p.road ? roadSpan(p.tile, { swell: [SWELL.low, SWELL.low], step: 1 }, BRIDGE_PAINT) : railSpan(p.tile, BRIDGE_PAINT, companyPaint(1)));
+    shape(`${p.road} ${len} ${at}`, deck).add(this.place(p.x, p.y, z, p.dir), FREE);
+    if (!p.pier) return;
+    const pierAt = { ...p.pier, swell: SWELL.low };
+    const { drop, water, straddle } = pierAt;
+    const pier = shape(`${p.road} ${drop.toFixed(2)} ${water?.toFixed(2)} ${straddle}`, () => pierModel(pierAt, p.road, BRIDGE_PAINT));
+    pier.add(this.place(p.x + EDGE_DX[p.dir] * 0.5, p.y + EDGE_DY[p.dir] * 0.5, z, p.dir), FREE);
+  }
+
   /** Rampa onde cabe túnel: `level` é o nível do pé dela. */
   addSpot(x: number, y: number, dir: number, level: number) {
     this.spots.add(this.place(x, y, level * ELEV + 0.07, dir), LINKED);
@@ -293,7 +329,7 @@ export class GhostModels {
   }
 
   private get batches() {
-    return [this.arrows, this.spots, this.strips, ...this.signArrows, ...this.signs, ...this.models.values()];
+    return [this.arrows, this.spots, this.strips, ...this.signArrows, ...this.signs, ...this.models.values(), ...this.bridges.values()];
   }
 
   /** Mostra o que entrou desde a última vez (nada = apaga). */

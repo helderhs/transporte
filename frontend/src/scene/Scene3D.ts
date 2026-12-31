@@ -61,7 +61,7 @@ import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
 import { crewBonus, GROW_AT, hiresWorkers, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, movedPct, nextLevel, takesOf, type Industry, type IndustryOutput } from '@engine/world/industry';
-import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
+import { type Bridge, CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
@@ -93,11 +93,12 @@ import type {
   VehicleRowData,
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSign, type PreviewSpot, type PreviewTile } from './buildOverlay';
-import type { PreviewArrow, PreviewModel } from './ghost';
+import type { PreviewArrow, PreviewModel, PreviewSpan } from './ghost';
 import { Motion, type Body, type Spot } from './motion';
 import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
 import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
+import { SPAN_MAX, spanTile } from './bridges';
 import { setLiveries, setLiveryNight } from './livery';
 import { mapWays, paintMinimap, type MapData, type MapSpot, type MapWays } from './minimap';
 import { FarScenery } from './instances';
@@ -110,6 +111,7 @@ import {
   networkMaterials,
   type NetworkPools,
   type NetworkResult,
+  pierSite,
   type PropKind,
 } from './network';
 import { freightBack, isFreightStation, platformsOf, servesIndustry } from './freight';
@@ -702,8 +704,19 @@ export class Scene3D {
   }
 
   private markDirtyTile(x: number, y: number) {
-    const bridge = this.world.bridgeAt[this.world.idx(x, y)];
-    if (bridge >= 0) this.bridgesTouched.add(bridge);
+    const id = this.world.bridgeAt[this.world.idx(x, y)];
+    if (id >= 0) {
+      this.bridgesTouched.add(id);
+      // o que passa embaixo muda os pilares e a viga do vão inteiro
+      const { dir } = this.world.bridges[id];
+      const [dx, dy] = [Math.abs(EDGE_DX[dir]) * SPAN_MAX, Math.abs(EDGE_DY[dir]) * SPAN_MAX];
+      this.stretchDirty(Math.max(0, x - dx), Math.max(0, y - dy));
+      this.stretchDirty(Math.min(this.world.size - 1, x + dx), Math.min(this.world.size - 1, y + dy));
+    }
+    this.stretchDirty(x, y);
+  }
+
+  private stretchDirty(x: number, y: number) {
     if (!this.dirtyBounds) {
       this.dirtyBounds = { x0: x, y0: y, x1: x, y1: y };
       return;
@@ -1206,6 +1219,7 @@ export class Scene3D {
     const lines: PreviewLine[] = [];
     const corners: PreviewCorner[] = [];
     const models: PreviewModel[] = [];
+    const spans: PreviewSpan[] = [];
     const arrows: PreviewArrow[] = [];
     let spots: PreviewSpot[] = [];
     const signs: PreviewSign[] = [];
@@ -1282,12 +1296,15 @@ export class Scene3D {
         const road = this.bridgeKind === 'road';
         const same = from.x === m.x && from.y === m.y;
         if (p.ok) {
-          const deck = bridgeDeckVisualY(w, { id: -1, owner: w.player, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h }) / ELEV;
+          const plan: Bridge = { id: -1, owner: w.player, kind: this.bridgeKind, x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, dir: p.dir, base: p.h };
+          const deck = bridgeDeckVisualY(w, plan) / ELEV;
           const entry = [w.edgeLevel(p.x0, p.y0, opposite(p.dir)), w.edgeLevel(p.x1, p.y1, p.dir)];
           structureTiles(p, p.span).forEach((t, k) => {
             const end = k === 0 ? 0 : k === p.span + 1 ? 1 : -1;
-            if (end < 0) models.push({ kind: road ? 'roadSpan' : 'span', x: t.x, y: t.y, dir: p.dir, ok: true, level: deck });
-            else models.push({ kind: road ? 'roadHead' : 'head', x: t.x, y: t.y, dir: end ? opposite(p.dir) : p.dir, ok: true, level: entry[end], rise: deck - entry[end] });
+            if (end < 0) {
+              const tile = spanTile(p.span, k - 1);
+              spans.push({ x: t.x, y: t.y, dir: p.dir, level: deck, road, tile, pier: tile.pier ? pierSite(w, plan, k, deck * ELEV) : undefined });
+            } else models.push({ kind: road ? 'roadHead' : 'head', x: t.x, y: t.y, dir: end ? opposite(p.dir) : p.dir, ok: true, level: entry[end], rise: deck - entry[end] });
           });
           const climb = entry[1] - entry[0];
           tag = costTag(p.cost, undefined, `Ponte · ${p.span + 2} tiles${climb ? `, ${climb > 0 ? 'sobe' : 'desce'} 1 nível` : ''}`);
@@ -1463,7 +1480,7 @@ export class Scene3D {
       }
     }
 
-    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots, signs, lanes, this.signalKind === 'erase');
+    this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots, signs, lanes, this.signalKind === 'erase', spans);
     // de túnel e ponte conta só a ponta que está no mouse: a outra pode ficar longe
     const near = this.tool === 'tunnel' ? models.slice(0, 1) : this.tool === 'bridge' ? models.slice(-1) : models;
     this.ghostEdge = this.ghostExtent(near, arrows, pieces);

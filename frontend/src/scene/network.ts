@@ -6,6 +6,7 @@ import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/
 import type { World } from '@engine/world/World';
 import { dirKey, SIG_BOTH, signalFroms } from '@engine/sim/signals';
 import { bakeMeshes } from './bake';
+import { headModel, pierModel, type PierSite, railSpan, roadSpan, spanTile, SWELL } from './bridges';
 import { CONTACT_STRIP, contactStrip, joinStrips } from './contact';
 import { buildDepot3D, buildRoadStop3D } from './depots';
 import { buildFences } from './fence';
@@ -13,13 +14,15 @@ import { freightModel, freightTile, isFreightStation, stationTurned } from './fr
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { InstancePool, instanceSphere } from './instances';
 import { companyPaint } from './livery';
-import { DECK_JOINT, DECK_SIDE, EDGE, pieceKit, solid, STONE, WOOD, WOOD_LIGHT } from './pieces';
+import { type Built, DECK_JOINT, DECK_SIDE, EDGE, pieceKit, solid, STONE, WOOD, WOOD_LIGHT } from './pieces';
 import { RailBuilder } from './rails';
-import { addDepotApron, addRoadTile, makeBridgeRoad, ROAD_TOP, WALK_TOP } from './roads';
+import { addDepotApron, addRoadTile, ROAD_TOP, WALK_TOP } from './roads';
 import type { DetailLevel } from './scenery';
 import { StripBuilder } from './strips';
 import { ELEV } from './terrain';
 import type { ProceduralTextures } from './textures';
+import { portalModel } from './tunnels';
+import { LEVEL as WATER_LEVEL } from './water';
 
 /** Do chão ao tabuleiro para um trem passar por baixo (o mais alto tem 0,48 e a laje com as vigas, 0,11). Um nível só (`ELEV`) não basta. */
 export const BRIDGE_HEIGHT = 0.64;
@@ -268,64 +271,42 @@ const SIGNAL_OFF = { red: new THREE.Color(0x3a1210), green: new THREE.Color(0x0f
 
 const BOX = markShared(new THREE.BoxGeometry(1, 1, 1));
 
-/** Portal de túnel em arco real, alto e profundo (vão interno 0.56 > chaminé da locomotiva 0.46). */
-function makeTunnelArchGeo(): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.5, 0);
-  s.lineTo(0.5, 0);
-  s.lineTo(0.5, 0.78);
-  s.lineTo(-0.5, 0.78);
-  s.closePath();
-  const hole = new THREE.Path();
-  hole.moveTo(-0.27, 0);
-  hole.lineTo(-0.27, 0.29);
-  hole.absarc(0, 0.29, 0.27, Math.PI, 0, true);
-  hole.lineTo(0.27, 0);
-  hole.closePath();
-  s.holes.push(hole);
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.36, bevelEnabled: false });
-  g.translate(0, 0, -0.18);
-  g.rotateY(Math.PI / 2);
-  g.computeVertexNormals();
-  return g;
+/** Trilho ou rua do tile sai pela borda `e`? */
+const passes = (w: World, x: number, y: number, e: number) => {
+  const i = w.idx(x, y);
+  return ((w.road[i] >> e) & 1) === 1 || PIECE_EDGES.some((edges, p) => (w.track[i] & bit(p)) !== 0 && (edges[0] === e || edges[1] === e));
+};
+
+/** Nada passa por baixo dos vãos que se encontram depois de `n` tiles: é água ou o vale é fundo. */
+function clearBelow(w: World, br: Bridge, n: number, deckY: number) {
+  const span = Math.abs(br.x1 - br.x0) + Math.abs(br.y1 - br.y0) - 1;
+  for (const k of [n - 1, n]) {
+    if (k < 0 || k >= span) continue;
+    const { len, at } = spanTile(span, k);
+    for (let t = k - at + 1; t <= k - at + len; t++) {
+      const [x, y] = [br.x0 + EDGE_DX[br.dir] * t, br.y0 + EDGE_DY[br.dir] * t];
+      if (!w.isWater(x, y) && deckY - Math.max(...w.tileCorners(x, y)) * ELEV < 0.85) return false;
+    }
+  }
+  return true;
 }
 
-/** Moldura saliente em arco de pedra (aduelas) ao redor da boca do túnel. */
-function makeTunnelRimGeo(): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.34, 0);
-  s.lineTo(-0.34, 0.29);
-  s.absarc(0, 0.29, 0.34, Math.PI, 0, true);
-  s.lineTo(0.34, 0);
-  s.lineTo(0.26, 0);
-  s.lineTo(0.26, 0.29);
-  s.absarc(0, 0.29, 0.26, 0, Math.PI, false);
-  s.lineTo(-0.26, 0);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.06, bevelEnabled: false });
-  g.translate(0, 0, -0.03);
-  g.rotateY(Math.PI / 2);
-  g.computeVertexNormals();
-  return g;
+/** Onde fica o apoio depois de `n` tiles de vão: na borda entre dois tiles (0 e o último são as cabeceiras). */
+export function pierSite(w: World, br: Bridge, n: number, deckY: number): PierSite {
+  const [dx, dy] = [EDGE_DX[br.dir], EDGE_DY[br.dir]];
+  const [x, y] = [br.x0 + dx * n, br.y0 + dy * n];
+  const [nx, ny] = [x + dx, y + dy];
+  const ex = x + 0.5 + dx * 0.5;
+  const ey = y + 0.5 + dy * 0.5;
+  // o ponto mais baixo embaixo dele, para não ficar no ar numa encosta
+  let low = Infinity;
+  for (const s of [-0.3, 0, 0.3]) for (const k of [-0.05, 0.05]) low = Math.min(low, w.surfaceZ(ex + dx * k + dy * s, ey + dy * k + dx * s) * ELEV);
+  const wet = w.isWater(x, y) || w.isWater(nx, ny);
+  const ends = w.obj[w.idx(x, y)] === Obj.BridgeHead || w.obj[w.idx(nx, ny)] === Obj.BridgeHead;
+  const straddle = !ends && (passes(w, x, y, br.dir) || passes(w, nx, ny, opposite(br.dir)));
+  const swell = straddle ? SWELL.none : clearBelow(w, br, n, deckY) ? SWELL.deep : SWELL.low;
+  return { drop: deckY - (wet ? -0.95 : low), water: wet ? deckY - WATER_LEVEL : undefined, straddle, swell };
 }
-
-/** Muro em ala chanfrado acompanhando a descida do portal até o chão. */
-function makeTunnelWingGeo(): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.42, 0);
-  s.lineTo(0.22, 0);
-  s.lineTo(0.22, 0.52);
-  s.lineTo(-0.42, 0.14);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.08, bevelEnabled: false });
-  g.translate(0, 0, -0.04);
-  g.computeVertexNormals();
-  return g;
-}
-
-const TUNNEL_ARCH_GEO = markShared(makeTunnelArchGeo());
-const TUNNEL_RIM_GEO = markShared(makeTunnelRimGeo());
-const TUNNEL_WING_GEO = markShared(makeTunnelWingGeo());
 
 /** Ponto do poste na calçada: numa esquina ou curva, no canto de dentro (o de fora cairia na grama). */
 function lampSpot(road: number, x: number, y: number): [number, number] {
@@ -391,6 +372,23 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
 
   const zOf = (fx: number, fy: number) => w.surfaceZ(fx, fy) * ELEV;
 
+  /** Põe no mapa uma construção montada na origem, com a frente (+x) virada para `dir`. */
+  const place = (b: Built, x: number, y: number, z: number, dir: number) => {
+    for (const g of [b.group, b.fine]) {
+      g.position.set(x, y, z);
+      g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
+    }
+    b.group.updateMatrix();
+    const at = (m: THREE.Matrix4) => m.premultiply(b.group.matrix);
+    group.add(b.group);
+    fine.add(b.fine);
+    b.ties.forEach((m, k) => {
+      rails.ties.push(at(m));
+      rails.tieTones.push(((x * 7 + z * 13) | 0) + k * 5);
+    });
+    for (const [kind, list] of Object.entries(b.props)) props[kind as keyof Built['props']].push(...list.map(at));
+  };
+
   for (let y = by0; y <= by1; y++) {
     for (let x = bx0; x <= bx1; x++) {
       const i = w.idx(x, y);
@@ -430,7 +428,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const inward = o === Obj.Tunnel ? structureInward(w, x, y) : -1;
           // no depósito, dentro do galpão, antes da parede do fundo
           const back = o === Obj.RailDepot ? opposite(w.railDepots[w.objData[i]]?.dir ?? 0) : -1;
-          const cut = (e: number) => (e === inward ? 0.22 : e === back ? 0.08 : 0);
+          const cut = (e: number) => (e === inward ? 0.1 : e === back ? 0.08 : 0);
           const path = rails.piece(w, x, y, p, ay, by, cut(e0), 1 - cut(e1));
 
           const stand = (list: THREE.Matrix4[], ox: number, oy: number, oz: number, ang: number) =>
@@ -478,7 +476,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const dep = w.railDepots[w.objData[i]];
         if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), 'rail', w.railOwner[i], fine, props.lamp);
       } else if (o === Obj.Tunnel) {
-        buildTunnelPortal3D(group, x, y, structureInward(w, x, y), w.tileBase(x, y) * ELEV, mats.stone, w.railOwner[i]);
+        place(portalModel(mats.stone, companyPaint(w.railOwner[i])), x + 0.5, w.tileBase(x, y) * ELEV, y + 0.5, structureInward(w, x, y));
       } else if (o === Obj.BridgeHead) {
         const br = w.bridges[w.objData[i]];
         if (br && !br.removed) {
@@ -486,7 +484,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const entryY = bridgeHeadEntryLvl(w, br, x, y) * ELEV;
           const deckY = bridgeDeckVisualY(w, br);
           const groundBaseY = w.tileBase(x, y) * ELEV;
-          buildBridgeHead3D(group, x, y, inward, entryY, deckY, groundBaseY, br.kind === 'road', mats, w.railOwner[i]);
+          place(headModel(deckY - entryY, entryY - groundBaseY, br.kind === 'road', mats, companyPaint(w.railOwner[i])), x + 0.5, entryY, y + 0.5, inward);
         }
       } else if (o === Obj.Waypoint) {
         const wp = w.waypoints[w.objData[i]];
@@ -496,14 +494,15 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
       const bid = w.bridgeAt[i];
       const br = bid >= 0 ? w.bridges[bid] : undefined;
       if (br && !br.removed) {
-        const axis = br.dir === 1 || br.dir === 3 ? 0 : 1;
         const deckY = bridgeDeckVisualY(w, br);
-        const groundY = Math.min(w.surfaceZ(x + 0.5, y + 0.5) * ELEV, w.isWater(x, y) ? -0.95 : 99);
-        const obstructedBelow = !!(w.track[i] || w.road[i]);
-        const spanPos = axis === 0 ? Math.abs(x - br.x0) : Math.abs(y - br.y0);
-        const spanLen = axis === 0 ? Math.abs(br.x1 - br.x0) : Math.abs(br.y1 - br.y0);
-        const wantPillar = !obstructedBelow && (w.isWater(x, y) ? spanPos % 2 === 1 : spanLen <= 2 || spanPos % 2 === 1 || spanPos === 1);
-        buildBridgeDeck3D(group, x, y, axis, deckY, groundY, br.kind === 'road', mats, wantPillar, w.railOwner[w.idx(br.x0, br.y0)]);
+        const span = Math.abs(br.x1 - br.x0) + Math.abs(br.y1 - br.y0) - 1;
+        const k = Math.abs(x - br.x0) + Math.abs(y - br.y0) - 1;
+        const t = spanTile(span, k);
+        if (br.kind === 'road') {
+          const swell = (n: number) => pierSite(w, br, n, deckY).swell!;
+          place(roadSpan(t, { swell: [swell(k - t.at), swell(k - t.at + t.len)], step: k }, mats), x + 0.5, deckY, y + 0.5, br.dir);
+        } else place(railSpan(t, mats, companyPaint(w.railOwner[w.idx(br.x0, br.y0)])), x + 0.5, deckY, y + 0.5, br.dir);
+        if (t.pier) place(pierModel(pierSite(w, br, k + 1, deckY), br.kind === 'road', mats), x + 0.5 + EDGE_DX[br.dir] * 0.5, deckY, y + 0.5 + EDGE_DY[br.dir] * 0.5, br.dir);
       }
     }
   }
@@ -804,380 +803,6 @@ const PLATFORM_SHADE = joinStrips(
     contactStrip([-0.13, 0.1425, s * 0.425], [0.13, 0.1425, s * 0.425], [0, 0, -s * 0.07]),
   ]),
 );
-
-export function buildTunnelPortal3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, stoneMat: THREE.Material, owner: number) {
-  const g = new THREE.Group();
-  g.position.set(x + 0.5, baseY, y + 0.5);
-  g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
-
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xb5aea0, roughness: 0.84 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x07090d, roughness: 1 });
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x5d5a53, roughness: 0.96 });
-
-  // piso plano escavado dentro do recorte da boca (impede o gramado de engolir o trilho!)
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.06, 1.02), floorMat);
-  floor.position.set(0, -0.03, 0);
-  floor.receiveShadow = true;
-  g.add(floor);
-
-  // parede principal do portal, mais alta e embutida na encosta
-  const portal = new THREE.Mesh(TUNNEL_ARCH_GEO, stoneMat);
-  portal.position.set(0.32, 0, 0);
-  portal.castShadow = true;
-  portal.receiveShadow = true;
-  g.add(portal);
-
-  // moldura saliente em arco de pedra (aduelas)
-  const rim = new THREE.Mesh(TUNNEL_RIM_GEO, trimMat);
-  rim.position.set(0.135, 0, 0);
-  rim.castShadow = true;
-  g.add(rim);
-
-  // cornija superior de pedra
-  const coping = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.07, 1.06), trimMat);
-  coping.position.set(0.32, 0.8, 0);
-  coping.castShadow = true;
-  coping.receiveShadow = true;
-  g.add(coping);
-
-  // faixa da companhia logo abaixo da cornija, na face da boca
-  const band = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.055, 1.0), companyPaint(owner));
-  band.position.set(0.135, 0.725, 0);
-  g.add(band);
-
-  // fundo escuro profundo da galeria (totalmente contido dentro do portal — nada vaza pela frente nem por trás!)
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.56, 0.54), darkMat);
-  back.position.set(0.45, 0.28, 0);
-  g.add(back);
-  for (const s of [-0.268, 0.268]) {
-    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.29, 0.03), darkMat);
-    sideWall.position.set(0.32, 0.145, s);
-    g.add(sideWall);
-  }
-  // teto escuro atrás do arco
-  const ceil = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.52), darkMat);
-  ceil.position.set(0.33, 0.55, 0);
-  g.add(ceil);
-  // fechamento traseiro de pedra (olhando de trás do morro aparece pedra limpa, sem furo preto!)
-  const rearStone = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.78, 1.0), stoneMat);
-  rearStone.position.set(0.49, 0.39, 0);
-  rearStone.castShadow = true;
-  rearStone.receiveShadow = true;
-  g.add(rearStone);
-
-  // muros laterais em ala chanfrados, colados no portal e descendo até o chão
-  for (const s of [-0.45, 0.45]) {
-    const wing = new THREE.Mesh(TUNNEL_WING_GEO, stoneMat);
-    wing.position.set(0.0, 0, s);
-    wing.castShadow = true;
-    wing.receiveShadow = true;
-    g.add(wing);
-  }
-  // fechamento lateral baixo (talude de pedra) para não deixar fresta em ângulos bem laterais
-  for (const s of [-0.48, 0.48]) {
-    const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.32, 0.05), stoneMat);
-    cheek.position.set(0.32, 0.16, s);
-    cheek.receiveShadow = true;
-    g.add(cheek);
-  }
-  parent.add(g);
-}
-
-/** Os materiais que o desenho da ponte usa. */
-export type BridgeMaterials = Pick<NetworkMaterials, 'stone' | 'concrete' | 'steel' | 'steelDark' | 'ballast' | 'tie' | 'rail' | 'road' | 'roadGuard'>;
-
-/** Cunha triangular exata para o aterro da cabeceira (sem atravessar a rampa!). */
-function makeBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.52, -0.06);
-  s.lineTo(0.5, -0.06);
-  s.lineTo(0.5, Math.max(0.02, rise - 0.05));
-  s.lineTo(-0.52, -0.01);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.62, bevelEnabled: false });
-  g.translate(0, 0, -0.31);
-  g.computeVertexNormals();
-  return g;
-}
-
-const wedgeCache = new Map<string, THREE.BufferGeometry>();
-function getBridgeWedgeGeo(rise: number): THREE.BufferGeometry {
-  const key = rise.toFixed(3);
-  let g = wedgeCache.get(key);
-  if (!g) {
-    g = markShared(makeBridgeWedgeGeo(rise));
-    wedgeCache.set(key, g);
-  }
-  return g;
-}
-
-/**
- * Adiciona superfície ferroviária (lastro, dormentes e trilhos) ou rodoviária (asfalto, calçadas e faixas). `rails` = comprimento
- * dos trilhos, que ficam acima do lastro: na quebra entre a rampa e o vão, a emenda deles não cai no fim do lastro.
- */
-function addBridgeSurface(parent: THREE.Group, len: number, isRoad: boolean, m: BridgeMaterials, rails = len + 0.04) {
-  if (isRoad) {
-    parent.add(makeBridgeRoad(len, m.road));
-    return;
-  }
-
-  // Ferrovia na ponte: lastro + dormentes densos + perfil duplo de trilho (alma escura + boleto fino de aço)
-  const ballast = new THREE.Mesh(new THREE.BoxGeometry(len, 0.036, 0.44), m.ballast);
-  ballast.position.y = 0.018;
-  ballast.receiveShadow = true;
-  parent.add(ballast);
-
-  const ties = Math.max(6, Math.round(len / 0.095));
-  for (let k = 0; k < ties; k++) {
-    const tx = -len * 0.5 + ((k + 0.5) / ties) * len;
-    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.015, 0.29), m.tie);
-    tie.position.set(tx, 0.038, 0);
-    tie.receiveShadow = true;
-    parent.add(tie);
-  }
-
-  for (const s of [-0.088, 0.088]) {
-    const web = new THREE.Mesh(new THREE.BoxGeometry(rails, 0.014, 0.025), m.steelDark);
-    web.position.set(0, 0.049, s);
-    parent.add(web);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(rails, 0.012, 0.014), m.rail);
-    rail.position.set(0, 0.06, s);
-    rail.castShadow = true;
-    rail.receiveShadow = true;
-    parent.add(rail);
-  }
-}
-
-export function buildBridgeHead3D(
-  parent: THREE.Group,
-  x: number,
-  y: number,
-  dir: number,
-  entryY: number,
-  deckY: number,
-  groundBaseY: number,
-  isRoad: boolean,
-  m: BridgeMaterials,
-  owner: number,
-) {
-  const g = new THREE.Group();
-  g.position.set(x + 0.5, entryY, y + 0.5);
-  g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
-
-  const rise = deckY - entryY;
-  const abutDrop = Math.max(0.22, deckY - groundBaseY + 0.04);
-
-  if (rise > 0.02) {
-    // aterro de pedra em cunha exata (acompanha qualquer altura de rampa!)
-    const wedge = new THREE.Mesh(getBridgeWedgeGeo(rise), m.stone);
-    wedge.castShadow = true;
-    wedge.receiveShadow = true;
-    g.add(wedge);
-  } else {
-    // cabeceira nivelada saindo de um morro/platô: base de pedra sólida sob a borda do vão
-    const under = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.14, 0.64), m.stone);
-    under.position.set(0, -0.1, 0);
-    under.castShadow = true;
-    under.receiveShadow = true;
-    g.add(under);
-  }
-
-  // encontro / pilar de pedra no topo da cabeceira (onde apoia a treliça)
-  // o topo dele fica dentro da laje e desce com a rampa: reto, atravessava o trilho nas pontes altas
-  const abutGeo = new THREE.BoxGeometry(0.18, abutDrop, 0.72);
-  const pos = abutGeo.attributes.position;
-  for (let k = 0; k < pos.count; k++) if (pos.getY(k) > 0) pos.setY(k, abutDrop * 0.5 - 0.04 - (pos.getX(k) < 0 ? rise * 0.14 : 0));
-  abutGeo.computeVertexNormals();
-  const abut = new THREE.Mesh(abutGeo, m.concrete);
-  abut.position.set(0.45, rise - abutDrop * 0.5, 0);
-  abut.castShadow = true;
-  abut.receiveShadow = true;
-  g.add(abut);
-
-  // pequenos pilares quadrados nos cantos da entrada do encontro
-  for (const s of [-0.34, 0.34]) {
-    const drop = 0.05 + rise * 0.14;
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06 + drop, 0.14), m.concrete);
-    cap.position.set(0.47, rise + (0.06 - drop) * 0.5, s);
-    g.add(cap);
-  }
-
-  // rampa inclinada ou deck nivelado: topo exatamente em entryY (-0.5) e deckY (+0.5)
-  const slopeAng = Math.atan2(rise, 1);
-  const slopeLen = Math.hypot(1, rise);
-  const deckGroup = new THREE.Group();
-  deckGroup.position.set(0, rise * 0.5, 0);
-  deckGroup.rotation.z = slopeAng;
-  g.add(deckGroup);
-
-  const slab = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.075, 0.68), m.concrete);
-  // sobra só para o lado do pé: passando da quebra lá em cima, ela apareceria atravessada na pista
-  slab.position.set(-0.01, -0.038, 0);
-  slab.castShadow = true;
-  slab.receiveShadow = true;
-  deckGroup.add(slab);
-
-  // trilho ou asfalto completo seguindo a rampa/nível!
-  addBridgeSurface(deckGroup, slopeLen + 0.03, isRoad, m, slopeLen + 0.132 * Math.tan(slopeAng / 2) + 0.002);
-  if (isRoad && rise > 0.02) {
-    // a pista fica acima da laje, então na quebra lá do alto rampa e vão se afastam: fecha a fresta
-    const gap = WALK_TOP * Math.tan(slopeAng / 2) + 0.002;
-    const seam = makeBridgeRoad(gap, m.road);
-    seam.position.set(0.501 - gap / 2, rise, 0);
-    g.add(seam);
-  }
-
-  // guarda-corpo metálico leve e elegante nas duas laterais: barras paralelas à rampa, postes a prumo
-  const guardMat = isRoad ? m.roadGuard : m.steel;
-  for (const s of [-0.32, 0.32]) {
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.024, 0.024), isRoad ? guardMat : companyPaint(owner));
-    topBar.position.set(0, rise * 0.5 + 0.17, s);
-    topBar.rotation.z = slopeAng;
-    g.add(topBar);
-    const midBar = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.02, 0.014, 0.016), guardMat);
-    midBar.position.set(0, rise * 0.5 + 0.095, s);
-    midBar.rotation.z = slopeAng;
-    g.add(midBar);
-    for (const px of [-0.44, -0.15, 0.15, 0.44]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.21, 0.026), guardMat);
-      post.position.set(px, rise * (px + 0.5) + 0.08, s);
-      g.add(post);
-    }
-  }
-
-  parent.add(g);
-}
-
-export function buildBridgeDeck3D(
-  parent: THREE.Group,
-  x: number,
-  y: number,
-  axis: number,
-  deckY: number,
-  groundY: number,
-  isRoad: boolean,
-  m: BridgeMaterials,
-  wantPillar: boolean,
-  owner: number,
-) {
-  const g = new THREE.Group();
-  g.position.set(x + 0.5, deckY, y + 0.5);
-  if (axis === 1) g.rotation.y = -Math.PI / 2;
-
-  // laje limpa (topo exatamente em y = 0 para alinhar perfeitamente com a rampa e com o trem!)
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.072, 0.7), m.concrete);
-  deck.position.y = -0.036;
-  deck.castShadow = true;
-  deck.receiveShadow = true;
-  g.add(deck);
-
-  // duas vigas I longitudinais de aço sob o tabuleiro (mantêm vão livre enorme por baixo!)
-  for (const s of [-0.29, 0.29]) {
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.055, 0.045), m.steelDark);
-    beam.position.set(0, -0.078, s);
-    beam.castShadow = true;
-    g.add(beam);
-  }
-
-  // trilhos completos ou asfalto com faixa tracejada!
-  addBridgeSurface(g, 1.0, isRoad, m);
-
-  if (isRoad) {
-    // ponte rodoviária moderna: guarda-corpo limpo sem treliça fechando a visão dos veículos
-    for (const s of [-0.33, 0.33]) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.06, 0.045), m.concrete);
-      curb.position.set(0, 0.03, s);
-      g.add(curb);
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.025, 0.025), m.roadGuard);
-      topBar.position.set(0, 0.19, s);
-      g.add(topBar);
-      const midBar = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.014, 0.018), m.roadGuard);
-      midBar.position.set(0, 0.11, s);
-      g.add(midBar);
-      for (const px of [-0.46, 0, 0.46]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.2, 0.028), m.roadGuard);
-        post.position.set(px, 0.1, s);
-        g.add(post);
-      }
-    }
-  } else {
-    // ponte ferroviária em treliça de aço azul-grafite com travessas superiores e contraventamento!
-    const trussH = 0.56;
-    const diagLen = Math.hypot(0.5, trussH);
-    const diagAng = Math.atan2(trussH, 0.5);
-    const xBraceLen = Math.hypot(0.5, 0.68);
-    const xBraceAng = Math.atan2(0.68, 0.5);
-
-    for (const s of [-0.34, 0.34]) {
-      // banzo inferior e superior
-      const bot = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.038, 0.044), m.steelDark);
-      bot.position.set(0, 0.02, s);
-      g.add(bot);
-      const top = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.042, 0.048), companyPaint(owner));
-      top.position.set(0, trussH, s);
-      top.castShadow = true;
-      g.add(top);
-
-      // montantes verticais
-      for (const px of [-0.49, 0, 0.49]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.036, trussH, 0.038), m.steel);
-        post.position.set(px, trussH * 0.5, s);
-        post.castShadow = true;
-        g.add(post);
-      }
-
-      // diagonais em V invertido (mais limpas e legíveis!)
-      for (const [cx, sign] of [[-0.245, 1], [0.245, -1]] as [number, number][]) {
-        const diag = new THREE.Mesh(new THREE.BoxGeometry(diagLen, 0.024, 0.026), m.steel);
-        diag.position.set(cx, trussH * 0.5, s);
-        diag.rotation.z = sign * diagAng;
-        diag.castShadow = true;
-        g.add(diag);
-      }
-    }
-
-    // portais e travessas superiores
-    for (const px of [-0.49, 0, 0.49]) {
-      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.032, 0.7), m.steelDark);
-      tie.position.set(px, trussH, 0);
-      tie.castShadow = true;
-      g.add(tie);
-    }
-
-    // contraventamento em X no topo
-    for (const [cx, ang] of [[-0.245, xBraceAng], [-0.245, -xBraceAng], [0.245, xBraceAng], [0.245, -xBraceAng]] as [number, number][]) {
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(xBraceLen, 0.016, 0.018), m.steelDark);
-      brace.position.set(cx, trussH, 0);
-      brace.rotation.y = ang;
-      g.add(brace);
-    }
-  }
-
-  // pilar duplo de concreto elegante — só onde NÃO passa trilho ou estrada por baixo!
-  if (wantPillar) {
-    const h = Math.max(0.26, deckY - groundY + 0.12);
-    // travessa sob as vigas
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.68), m.concrete);
-    cap.position.set(0, -0.14, 0);
-    cap.castShadow = true;
-    g.add(cap);
-    // colunas gêmeas
-    for (const s of [-0.21, 0.21]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.14, h, 0.14), m.concrete);
-      col.position.set(0, -h * 0.5 - 0.12, s);
-      col.castShadow = true;
-      col.receiveShadow = true;
-      g.add(col);
-    }
-    // sapata
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.66), m.stone);
-    foot.position.set(0, -h - 0.08, 0);
-    foot.receiveShadow = true;
-    g.add(foot);
-  }
-
-  parent.add(g);
-}
 
 function buildWaypoint3D(parent: THREE.Group, x: number, y: number, axis: number, baseY: number, owner: number) {
   const g = new THREE.Group();

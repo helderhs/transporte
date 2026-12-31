@@ -4,8 +4,9 @@ import { INDUSTRY, INDUSTRY_KINDS, type IndustryKind } from '@engine/world/indus
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
-import { paintsRelief, ReliefMaps } from './relief';
+import { paintsMound, paintsRelief, ReliefMaps } from './relief';
 import type { ProceduralTextures } from './textures';
+import { tunnelMounds } from './tunnels';
 import { Water } from './water';
 import { patchShader } from './wind';
 
@@ -212,6 +213,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     }),
   );
   patchShader(mat, 'terrain', paintsRelief);
+  const soil = markShared(mat.clone());
+  patchShader(soil, 'mound', paintsMound);
   const relief = new ReliefMaps(w, smoothH, ELEV);
 
   const chunksGroup = new THREE.Group();
@@ -406,7 +409,16 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     const cols = (Math.min(N, (cx + 1) * CHUNK_SIZE) - cx * CHUNK_SIZE) * sub + 1;
     out.fromBufferAttribute(color as THREE.BufferAttribute, Math.round((fy - cy * CHUNK_SIZE) * sub) * cols + Math.round((fx - cx * CHUNK_SIZE) * sub));
   };
-  let foundGroup = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
+  const sampleVisualY = (fx: number, fy: number) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV;
+  /** o que fica por cima do terreno: fundações e o aterro das bocas de túnel (que existe mesmo vazio, como a pedra das fundações) */
+  const buildAbove = () => {
+    const g = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
+    const mounds = new THREE.Mesh(tunnelMounds(w, sampleVisualY, colorAt, ELEV), soil);
+    mounds.receiveShadow = true;
+    g.add(mounds);
+    return g;
+  };
+  let foundGroup = buildAbove();
 
   const group = new THREE.Group();
   group.add(chunksGroup, skirtGroup, foundGroup, water.mesh);
@@ -496,14 +508,14 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
     group.remove(foundGroup);
     disposeObject3D(foundGroup);
-    foundGroup = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
+    foundGroup = buildAbove();
     group.add(foundGroup);
   };
 
   return {
     group,
     water,
-    sampleVisualY: (fx, fy) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV,
+    sampleVisualY,
     colorAt,
     pickRay,
     updateArea,
@@ -514,6 +526,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       foundGeo.dispose();
       foundMat.dispose();
       mat.dispose();
+      soil.dispose();
       water.dispose();
       relief.dispose();
       shoreTex.dispose();
