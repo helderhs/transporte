@@ -356,35 +356,52 @@ function steamWhistle(call: HornCall): Wave {
 
 // ------------------------------------------------------------ motores
 
+interface Engine {
+  /** explosões por segundo: rápidas demais para se contar, viram o tom grave do motor */
+  fire: number;
+  /** o "tchug" que se percebe por cima: quantos por segundo e o quanto o som abaixa entre eles (0 = liso) */
+  beat: number;
+  dip: number;
+  /** força das explosões em relação ao sopro do escapamento */
+  hum: number;
+  /** a carcaça e o escapamento: frequência, largura e força de cada faixa */
+  body: readonly (readonly [freq: number, q: number, gain: number])[];
+  /** dali para cima o som se apaga (Hz) */
+  top: number;
+}
+
 /**
- * Motor diesel: explosões em sequência, cada cilindro com a sua força, batendo no escapamento e na carcaça, que ressoam sempre
- * nas mesmas frequências. O corpo do som fica entre 100 e 1000 Hz: mais grave que isso, caixa de celular não toca.
+ * Motor diesel de locomotiva: um ronco cheio e contínuo, não uma fila de estouros (foi assim na primeira vez, e o dono do projeto
+ * achou feio: parecia trator). Medido em gravações, o volume de um motor desses oscila só de 10 a 20%. São as explosões, cada
+ * uma um pouco diferente, mais o sopro do escapamento, passando pela mesma carcaça.
  */
-function motor(rate: number, cylinders: number, cycles: number, hard: number): Wave {
-  const count = cylinders * cycles;
-  const n = Math.round((count / rate) * SR);
-  const push = new Float32Array(n);
-  const tick = new Float32Array(n);
-  const force = times(cylinders, (k) => (k % 2 ? 0.62 : 1) * rnd(0.75, 1));
-  for (let k = 0; k < count; k++) {
-    const at = Math.round(((k + rnd(-0.05, 0.05)) / count) * n) + n;
-    const f = force[k % cylinders] * rnd(0.85, 1.1);
-    const wide = Math.round(SR * 0.0032);
-    for (let i = 0; i < wide; i++) push[(at + i) % n] += f * Math.sin((Math.PI * i) / wide) * 1.3;
-    for (let i = 0; i < SR * 0.05; i++) push[(at + i) % n] += f * (Math.random() * 2 - 1) * Math.exp(-i / (SR * 0.011)) * (0.42 + hard * 0.4);
-    for (let i = 0; i < 160; i++) tick[(at + 260 + i) % n] += f * (Math.random() * 2 - 1) * Math.exp(-i / 38);
-  }
-  let i = 0;
-  const d = cycle(0, () => {
-    const pipe = ([[70, 2.6, 0.75], [116, 3, 1.35], [186, 3.4, 1.8], [305, 3.6, 1.9], [480, 3.2, 1.8], [790, 2.6, 1.35 + hard * 0.7], [1300, 1.6, 0.8 + hard * 0.7]] as const).map(([f, q, g]) => ({ f: new Filter('bandpass', f, q), g }));
-    const valves = new Filter('bandpass', 2500, 1.4);
-    return (x) => {
-      let y = valves.run(tick[i++ % n]) * 0.5;
-      for (const p of pipe) y += p.f.run(x) * p.g;
-      return Math.tanh(y * (1.1 + hard * 0.9));
-    };
-  }, push);
-  return [d];
+function motor({ fire, beat, dip, hum, body, top }: Engine): Wave {
+  const len = 4;
+  const shots = Math.round(fire * len);
+  const beats = Math.round(beat * len);
+  const force = times(shots, () => rnd(0.45, 1.2));
+  const late = times(shots, () => rnd(0, 0.3));
+  const swing = times(beats, (k) => (k % 2 ? 0.72 : 1) * rnd(0.88, 1.06));
+  return [
+    cycle(len, () => {
+      const bands = body.map(([f, q, g]) => ({ f: new Filter('bandpass', f, q), g }));
+      const roof = new Filter('lowpass', top, 0.6);
+      const drift = sway(3);
+      return (x, u) => {
+        const a = u * shots;
+        const k = Math.floor(a);
+        const t = a - k - late[k];
+        const shot = t < 0 ? 0 : (t < 0.22 ? Math.sin((t / 0.22) * (Math.PI / 2)) : Math.exp((0.22 - t) * 3.4)) * force[k];
+        const b = u * beats;
+        const m = Math.floor(b);
+        const push = 1 - dip + dip * swing[m] * Math.sin(Math.PI * (b - m)) ** 1.4 * 1.5;
+        const y = (shot * hum + x * 0.5) * push * (0.88 + 0.24 * drift(u));
+        let out = 0;
+        for (const p of bands) out += p.f.run(y) * p.g;
+        return roof.run(out);
+      };
+    }),
+  ];
 }
 
 /** Um golpe de vapor pela chaminé: a pancada do pistão, o sopro que ela dá no tubo e o vapor se abrindo no ar. */
@@ -404,6 +421,9 @@ function chuff(): Wave {
   strike(d, 0, [[92, 0.034, 0.3], [148, 0.026, 0.36]], 1, tube);
   return finish(...outdoors(d, 0.2, 0.5, 1));
 }
+
+const IDLE: Engine = { fire: 46, beat: 7.5, dip: 0.26, hum: 0.5, top: 2800, body: [[125, 1.3, 0.35], [250, 1.2, 1], [500, 1.1, 0.34], [1000, 1, 0.08]] };
+const LOAD: Engine = { fire: 78, beat: 13, dip: 0.2, hum: 0.55, top: 3600, body: [[125, 1.3, 0.16], [250, 1.2, 1], [500, 1.1, 0.92], [1000, 1, 0.17]] };
 
 // ------------------------------------------------------------ bichos
 
@@ -680,16 +700,6 @@ export const SOUNDS = {
   whistleDepart: () => [steamWhistle('depart')],
   whistleCrossing: () => [steamWhistle('crossing')],
   chuff: () => times(6, chuff),
-  /** a roda na emenda do trilho */
-  clack: () =>
-    times(5, () => {
-      const d = room(0.17);
-      const p = rnd(0.94, 1.06);
-      strike(d, 0, [[118, 0.022, 0.9], [205, 0.016, 0.7]], 1, p);
-      strike(d, 0, [[610, 0.012, 0.6], [1180, 0.012, 0.5], [2340, 0.022, 0.26], [3650, 0.016, 0.15]], 1, p);
-      blow(d, { len: 0.05, gain: 0.75, attack: 0.001, fall: 0.008, shape: 'bandpass', from: 1000, q: 0.8 });
-      return finish(d);
-    }),
   /** ar do freio saindo */
   air: () =>
     times(2, () => {
@@ -772,8 +782,8 @@ export const SOUNDS = {
     ),
   ],
   /** marcha lenta e força total: o jogo passa de um para o outro */
-  idle: () => [motor(13.5, 8, 5, 0)],
-  load: () => [motor(31, 8, 10, 1)],
+  idle: () => [motor(IDLE)],
+  load: () => [motor(LOAD)],
   /** o ar puxado pelo turbo: sopro fino, nunca um apito limpo */
   turbo: () => [
     [
@@ -807,21 +817,6 @@ export const SOUNDS = {
         const b = new Filter('bandpass', 1500, 0.9);
         const [slow, quick] = [sway(4), sway(40)];
         return (x, u) => a.run(x) * (0.75 + quick(u) * 0.3) + b.run(x) * 0.35 * slow(u);
-      }),
-    ],
-  ],
-  /** freio de ferro na roda */
-  brake: () => [
-    [
-      cycle(3, () => {
-        const tones = [new Filter('bandpass', 1720, 70), new Filter('bandpass', 2560, 90), new Filter('bandpass', 3390, 80)];
-        const rub = new Filter('bandpass', 2400, 0.7);
-        const moods = [sway(5), sway(7), sway(6)];
-        return (x, u) => {
-          let y = rub.run(x) * 0.35;
-          for (let k = 0; k < 3; k++) y += tones[k].run(x) * 5 * moods[k](u) * moods[k](u);
-          return y;
-        };
       }),
     ],
   ],

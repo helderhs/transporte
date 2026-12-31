@@ -30,7 +30,7 @@ export interface Scenery {
 /** Quanto cada coisa soa em relação ao resto (todas as receitas saem com o pico em 1). */
 const MIX = {
   wind: 0.07, leaves: 0.03, crickets: 0.035, owl: 0.05, chirp: 0.038, bemtevi: 0.055, sabia: 0.042,
-  chuff: 0.62, hiss: 0.028, pump: 0.09, cocks: 0.15, motor: 0.3, turbo: 0.03, roll: 0.2, clack: 0.2, brake: 0.06, air: 0.13, couplers: 0.17,
+  chuff: 0.62, hiss: 0.028, pump: 0.09, cocks: 0.15, motor: 0.26, turbo: 0.012, roll: 0.16, air: 0.13, couplers: 0.17,
   horn: 0.42, whistle: 0.4, bell: 0.16,
 };
 
@@ -174,7 +174,7 @@ class Mixer {
   /** o som batendo nas paredes do túnel */
   private readonly walls: GainNode;
   private inside = false;
-  readonly loops: Record<'wind' | 'leaves' | 'crickets' | 'idle' | 'load' | 'turbo' | 'roll' | 'hiss' | 'brake', Loop>;
+  readonly loops: Record<'wind' | 'leaves' | 'crickets' | 'idle' | 'load' | 'turbo' | 'roll' | 'hiss', Loop>;
 
   constructor(readonly ctx: BaseAudioContext) {
     // só segura os picos: um compressor de verdade abaixaria o vento a cada batida do trem
@@ -221,12 +221,11 @@ class Mixer {
       wind: new Loop(ctx, 'wind', this.out, 500),
       leaves: new Loop(ctx, 'leaves', this.out),
       crickets: new Loop(ctx, 'crickets', this.out),
-      idle: new Loop(ctx, 'idle', t.in, 1400),
-      load: new Loop(ctx, 'load', t.in, 1800),
+      idle: new Loop(ctx, 'idle', t.in),
+      load: new Loop(ctx, 'load', t.in, 2000),
       turbo: new Loop(ctx, 'turbo', t.in),
       roll: new Loop(ctx, 'roll', t.in, 500),
       hiss: new Loop(ctx, 'hiss', t.in),
-      brake: new Loop(ctx, 'brake', t.in),
     };
   }
 
@@ -276,14 +275,14 @@ export class GameAudio {
   /** último clique ou tecla que tentou ligar o som */
   private wokeAt = -Infinity;
   /** próximos instantes (no relógio do áudio) de cada som repetido; em `whistle`, o do último toque */
-  private next = { bemtevi: 0, sabia: 0, chirp: 0, owl: 0, chuff: 0, clack: 0, bell: 0, pump: 0, air: 0, coin: 0, whistle: -Infinity };
+  private next = { bemtevi: 0, sabia: 0, chirp: 0, owl: 0, chuff: 0, bell: 0, pump: 0, air: 0, coin: 0, whistle: -Infinity };
   private beat = 0;
   private coins = 0;
   /** esforço da locomotiva, amaciado: em curva e rampa ela puxa e solta a toda hora */
   private pull = 0;
   private heardAt = 0;
-  /** o trem que se ouvia no quadro passado: parado há quanto tempo (−1 = andando) e quanto vem freando */
-  private heard = { id: -1, speed: 0, rest: 0, slowing: 0 };
+  /** o trem que se ouvia no quadro passado e há quanto tempo está parado (−1 = andando) */
+  private heard = { id: -1, rest: 0 };
 
   constructor() {
     for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, this.unlock);
@@ -404,20 +403,20 @@ export class GameAudio {
     call('owl', v.night > 0.6, [16, 40]);
   }
 
-  /** O trem que se ouve: motor ou vapor, rodas, freio, partida e chegada. */
+  /** O trem que se ouve: motor ou vapor, partida e chegada. */
   private railway(m: Mixer, t: Scenery['train'], now: number) {
-    const { idle, load, turbo, roll, hiss, brake } = m.loops;
+    const { idle, load, turbo, roll, hiss } = m.loops;
     const n = this.next;
     const soon = now + 0.06;
     const dt = clamp(now - this.heardAt, 0.001, 0.25);
     this.heardAt = now;
-    if ((t?.id ?? -1) !== this.heard.id) this.heard = { id: t?.id ?? -1, speed: t?.speed ?? 0, rest: t && t.speed < 0.05 ? 0 : -1, slowing: 0 };
+    if ((t?.id ?? -1) !== this.heard.id) this.heard = { id: t?.id ?? -1, rest: t && t.speed < 0.05 ? 0 : -1 };
     const h = this.heard;
     // o motor leva um tempo para subir e descer de giro
     this.pull += ((t?.work ?? 0) - this.pull) * (1 - Math.exp(-dt / 0.5));
     m.tunnel(!!t?.aboard && t.tunnel);
     if (!t) {
-      for (const l of [idle, load, turbo, roll, hiss, brake]) l.set(0);
+      for (const l of [idle, load, turbo, roll, hiss]) l.set(0);
       return;
     }
     const { near, speed } = t;
@@ -432,8 +431,6 @@ export class GameAudio {
     m.train.tone.frequency.setTargetAtTime(t.aboard ? 6500 : t.tunnel ? 700 : 1100 + 12500 * near ** 0.6, now, 0.15);
     const shot = (name: SoundName, at: number, gain: number, o: Shot = {}) => m.shot(name, at, gain * near, { ...o, to: m.train.in });
 
-    h.slowing += (Math.max(0, (h.speed - speed) / dt) - h.slowing) * Math.min(1, dt * 5);
-    h.speed = speed;
     if (moving && h.rest >= 0) {
       // arrancou: solta o freio (ou o vapor dos cilindros) e os engates esticam
       if (h.rest > 0.8) {
@@ -455,15 +452,13 @@ export class GameAudio {
     // parado ele continua ligado, em marcha lenta; puxando, passa para a volta de força total
     const effort = steam ? 0 : clamp(work * 0.78 + pace * 0.22);
     const power = steam ? 0 : MIX.motor * near * (0.62 + effort * 0.38);
-    idle.set(power * Math.cos((effort * Math.PI) / 2), 0.35, 0.92 + effort * 0.55, 900 + effort * 1500);
-    load.set(power * Math.sin((effort * Math.PI) / 2), 0.35, 0.72 + effort * 0.45, 900 + effort * 3200);
-    turbo.set(steam ? 0 : MIX.turbo * near * effort * effort, 0.6, 0.75 + effort * 0.4);
+    // motor grande sobe de giro devagar e quase não muda de voz: o que cresce é a força
+    idle.set(power * Math.cos((effort * Math.PI) / 2), 0.7, 0.96 + effort * 0.3);
+    load.set(power * 1.5 * Math.sin((effort * Math.PI) / 2), 0.7, 0.84 + effort * 0.2, 1600 + effort * 2400);
+    turbo.set(steam ? 0 : MIX.turbo * near * effort * effort, 1, 0.8 + effort * 0.25);
     hiss.set(steam ? MIX.hiss * near * (moving ? 0.5 : 1) : 0, 0.4);
-    // o ronco das rodas é o que mais se ouve a bordo
-    roll.set(MIX.roll * near * pace * (t.aboard ? (inTunnel ? 1.25 : 0.9) : 0.55), 0.3, 0.8 + pace * 0.35, 260 + pace * 1700);
-    // o freio só canta no fim da parada, quando o trem já vai devagar
-    const slow = clamp((speed - 0.06) / 0.25) * clamp((1.5 - speed) / 0.8);
-    brake.set(MIX.brake * near * slow * clamp((h.slowing - 0.25) / 0.5) * clamp((0.3 - t.work) / 0.15), 0.12, 0.9 + clamp(speed / 1.5) * 0.12);
+    // roda no trilho não se ouve de fora (o dono do projeto achou irritante): só um ronco baixo e liso para quem viaja
+    roll.set(t.aboard ? MIX.roll * near * pace * (inTunnel ? 1.25 : 0.8) : 0, 0.3, 0.8 + pace * 0.35, 260 + pace * 1700);
 
     if (steam && !moving && n.pump < now) {
       // a bomba de ar vai e volta: um golpe mais grave, outro mais agudo
@@ -476,14 +471,6 @@ export class GameAudio {
       const gap = 1 / (1.1 + speed * 1.9);
       shot('chuff', at, MIX.chuff * (0.26 + 0.74 * work) * BEATS[this.beat++ % 4] * rnd(0.94, 1.04), { rate: 0.92 + pace * 0.22 + rnd(-0.02, 0.02), far: (1 - work) * 0.5, cut: gap * 0.72 });
       n.chuff = at + gap;
-    }
-    if (moving && n.clack < soon) {
-      // a traseira de um vagão e a dianteira do seguinte: "ta-tac, ta-tac"
-      const at = Math.max(now + 0.01, n.clack);
-      const gap = clamp(0.15 / speed, 0.05, 0.16);
-      const level = MIX.clack * (0.55 + pace * 0.45);
-      for (const [d, k] of [[0, 0.75], [1, 1], [2.7, 0.65], [3.7, 0.85]]) shot('clack', at + d * gap, level * k * rnd(0.85, 1), { rate: rnd(0.96, 1.04) });
-      n.clack = at + 1 / (0.2 + speed * 0.9);
     }
   }
 
