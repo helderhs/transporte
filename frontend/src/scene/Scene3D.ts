@@ -128,7 +128,7 @@ import { FleetRenderer } from './fleet';
 import { Birds } from './birds';
 import { Daylight } from './daylight';
 import { GroundCover } from './ground';
-import { GameAudio } from '../audio';
+import { GameAudio, type Fx } from '../audio';
 import { fmtInt, fmtMoney, hexColor } from '../format';
 import { sampleNetwork } from './sample';
 import { SoloSession, type Applied, type Session } from '../session/Session';
@@ -219,6 +219,11 @@ const handles = (kind: StopKind, cargo: string) => kind === 'rail' || (kind === 
 
 /** Estes comandos mexem no mapa: o erro deles é o motivo de não dar para construir ali. */
 const WORKS: ReadonlySet<Command['type']> = new Set<Command['type']>(['track', 'signal', 'bridge', 'tunnel', 'waypoint', 'station', 'railDepot', 'road', 'roadStop', 'garage', 'terra', 'demolish']);
+/** O som de cada obra e de cada compra. */
+const WORK_SOUND: Partial<Record<Command['type'], Fx>> = {
+  track: 'rail', waypoint: 'rail', signal: 'signal', bridge: 'bridge', tunnel: 'blast', road: 'road', station: 'works', railDepot: 'works', roadStop: 'works', garage: 'works', terra: 'earth', demolish: 'demolish',
+  assemble: 'buy', buyRoad: 'buy',
+};
 /** E estes mudam os letreiros. */
 const RENAMES: ReadonlySet<string> = new Set(['station', 'roadStop', 'railDepot', 'garage', 'demolish']);
 
@@ -1113,7 +1118,9 @@ export class Scene3D {
   }
 
   private toast(kind: ToastItem['kind'], title: string, text?: string, ms = 4200, at?: ToastItem['at']) {
-    if (kind === 'error') this.audio.play('error');
+    // o que o jogo recusou soa diferente do que deu errado em algum lugar do mapa
+    if (kind === 'error') this.audio.play(at ? 'alert' : 'error');
+    else if (kind === 'news' || (kind === 'info' && at)) this.audio.play('notice');
     const id = this.nextToastId++;
     this.toasts = [...this.toasts.slice(-3), { id, kind, title, text, at }];
     this.emitUI();
@@ -1676,10 +1683,11 @@ export class Scene3D {
     if (mine && out.spent && out.at) this.popupMoney(out.at.x, out.at.y, `${out.spent > 0 ? '-' : '+'}${fmtMoney(Math.abs(out.spent))}`, out.spent > 0 ? '#ffd166' : '#8fe3a4');
     this.moved = true;
     this.uiTimer = 0;
+    const sound = cmd.type === 'signal' && cmd.kind === 'erase' ? 'demolish' : WORK_SOUND[cmd.type as Command['type']];
+    if (mine && sound && (out.map || (sound === 'buy' && out.spent > 0))) this.audio.play(sound);
     if (!out.map) return;
     // a obra dos outros pode esperar um quadro ou dois; a de quem está jogando aparece na hora
     this.flushDirtyChunks(RENAMES.has(cmd.type), !mine);
-    if (mine) this.audio.play(cmd.type === 'demolish' || (cmd.type === 'signal' && cmd.kind === 'erase') ? 'demolish' : 'build');
     if (this.hoverTile && this.tool !== 'pan') this.updatePreview();
   }
 
@@ -3889,13 +3897,13 @@ export class Scene3D {
         h.crossing = crossing;
         // ela se ouve de mais longe que o resto do trem
         const loud = aboard ? 0.8 : Math.max(0, 1 - this.earshot(p.x, p.y) / 85) ** 1.5 * (tunnel ? 0.35 : 1);
-        if (call && loud > (horn?.near ?? 0)) horn = { call, kind, near: loud, pan: aboard ? 0 : side(p.x, p.y) };
+        if (call && loud > (horn?.near ?? 0)) horn = { call, kind, near: loud, pan: aboard ? 0 : side(p.x, p.y), voice: (t.id * 0.618) % 1 };
       }
       // a bordo só se ouve o próprio trem; de fora, o mais perto, e um parado só se não houver outro andando ali
       const heard = aboard ? Infinity : near * (t.speed > 0.05 ? 1 : 0.4);
       if (heard > loudest) {
         loudest = heard;
-        train = { kind, near, speed: t.speed, work: t.work, pan: aboard ? 0 : side(p.x, p.y), aboard, tunnel };
+        train = { id: t.id, kind, near, speed: t.speed, work: t.work, pan: aboard ? 0 : side(p.x, p.y), aboard, tunnel };
       }
     }
     if (horn) this.audio.whistle(horn);
@@ -3904,6 +3912,7 @@ export class Scene3D {
     const paused = this.speed === 0;
     this.audio.update({
       night: this.daylight.look.night,
+      hour: this.daylight.hour,
       dist: this.camera.position.distanceTo(this.controls.target),
       train: paused ? null : train,
       crossing: paused ? 0 : crossing,
