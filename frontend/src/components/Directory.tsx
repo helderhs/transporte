@@ -1,9 +1,11 @@
 import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, TrendingDown, TrendingUp, Trophy, Video, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { say } from '../device';
 import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
 import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { StationIcon } from './icons';
+import { useForm, useSheet } from './Sheet';
 
 /** `companies` só aparece num mundo de vários jogadores */
 const TABS: { id: ListTab; label: string }[] = [
@@ -55,7 +57,7 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, first, r
       return top || (sort.desc ? -d : d) || byText(a.name, b.name);
     });
 
-  if (!rows.length) return <p className="dir-empty">{empty}</p>;
+  if (!rows.length) return <p className="dir-empty">{say(empty)}</p>;
   return (
     <>
       {(rows.length >= SEARCH_FROM || query) && (
@@ -170,33 +172,40 @@ function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: bool
   );
 }
 
-/** Onde está um veículo parado: na via, onde pode travar os outros, ou guardado. */
-type Spot = 'out' | 'in';
-const SPOTS: Record<FleetKind, Record<Spot, string>> = {
-  rail: { out: 'Na linha', in: 'No depósito' },
-  road: { out: 'Na rua', in: 'Na garagem' },
+/** Onde está um veículo parado: na via, onde pode travar os outros, guardado, ou travado à espera de passagem. */
+type Spot = 'out' | 'in' | 'stuck';
+const LONG_WAIT = 'há 20 minutos ou mais, à espera de passagem';
+/** O nome de cada botão e o resto da frase, para a dica. */
+const SPOTS: Record<FleetKind, Record<Spot, [label: string, where: string]>> = {
+  rail: { out: ['Parados', 'na linha'], in: ['No depósito', 'no depósito'], stuck: ['Travados', LONG_WAIT] },
+  road: { out: ['Parados', 'na rua'], in: ['Na garagem', 'na garagem'], stuck: ['Travados', LONG_WAIT] },
 };
-/** Parado de verdade só sai quando o jogador manda: esperar sinal, carregar ou passar pela revisão não conta. */
-const spotOf = (v: VehicleRowData): Spot | null => (!v.stopped ? null : v.inDepot ? 'in' : 'out');
+const SPOT_TONE: Record<Spot, string> = { out: 'tone-warn', in: 'tone-idle', stuck: 'tone-bad' };
+/** Parado só sai quando o jogador manda: carregar, passar pela revisão ou esperar um sinal não conta, a não ser que a espera não acabe. */
+const spotOf = (v: VehicleRowData): Spot | null => (v.stuck ? 'stuck' : !v.stopped ? null : v.inDepot ? 'in' : 'out');
 
-/** A lista de um tipo de veículo. Uma linha em cima, sempre à vista, diz quantos estão parados e filtra por eles. */
+/** A lista de um tipo de veículo. Uma linha em cima, sempre à vista, diz quantos estão parados ou travados e filtra por eles. */
 function FleetList({ kind, vehicles, selected, onSelect, onRide }: { kind: FleetKind; vehicles: VehicleRowData[]; selected?: string; onSelect: (key: string) => void; onRide: (key: string) => void }) {
   const [only, setOnly] = useState<Spot | null>(null);
-  const spots = (['out', 'in'] as const).map((id) => ({ id, label: SPOTS[kind][id], n: vehicles.filter((v) => spotOf(v) === id).length }));
+  const spots = (['out', 'in', 'stuck'] as const).map((id) => {
+    const [label, where] = SPOTS[kind][id];
+    const n = vehicles.filter((v) => spotOf(v) === id).length;
+    const what = id === 'stuck' ? 'travado' : 'parado';
+    return { id, label, n, title: n ? `Mostrar só os ${what}s ${where}` : `Nenhum ${what} ${where}` };
+  });
   // o último da lista filtrada partiu: volta a mostrar todos
   if (only && !spots.some((s) => s.id === only && s.n > 0)) setOnly(null);
   return (
     <>
-      <div className="fleet-idle" role="group" aria-label="Veículos parados">
-        <span>Parados</span>
+      <div className="fleet-idle" role="group" aria-label="Veículos parados e travados">
         {spots.map((s) => (
           <button
             key={s.id}
-            className={s.id === 'out' && s.n > 0 ? 'tone-warn' : 'tone-idle'}
+            className={s.n > 0 ? SPOT_TONE[s.id] : 'tone-idle'}
             disabled={s.n === 0}
             aria-pressed={only === s.id}
             onClick={() => setOnly(only === s.id ? null : s.id)}
-            title={s.n === 0 ? `Nenhum parado ${s.label.toLowerCase()}` : only === s.id ? 'Voltar a mostrar todos' : `Mostrar só os parados ${s.label.toLowerCase()}`}
+            title={only === s.id ? 'Voltar a mostrar todos' : s.title}
           >
             {/* o x ocupa o lugar da bolinha: o botão não muda de largura */}
             {only === s.id ? <X size={14} /> : <i className="tone-dot" />}
@@ -221,6 +230,8 @@ const STATION_ICON = { rail: <StationIcon size={16} />, bus: <BusFront size={15}
 export interface DirectoryProps {
   ui: GameUIState;
   onTab: (tab: ListTab | null) => void;
+  /** no celular as listas são uma folha, que se guarda inteira */
+  onClose: () => void;
   onSelect: (key: string) => void;
   onRide: (key: string) => void;
   onVisit: (kind: PlaceKind, id: number) => void;
@@ -228,8 +239,10 @@ export interface DirectoryProps {
 }
 
 /** Listas da companhia e do mapa: frota, estações, cidades e indústrias. */
-export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: DirectoryProps) {
+export function Directory({ ui, onTab, onClose, onSelect, onRide, onVisit, onRanking }: DirectoryProps) {
   const { directory: d, list } = ui;
+  const form = useForm();
+  const { ref, sheet, cover, grip } = useSheet(onClose);
   const [fleet, setFleet] = useState<FleetKind>('rail');
   // abrir um veículo pelo mapa mostra a aba dele
   const opened = ui.vehicle?.row;
@@ -240,14 +253,14 @@ export function Directory({ ui, onTab, onSelect, onRide, onVisit, onRanking }: D
   const count = (id: ListTab) => (id === 'fleet' ? ui.vehicles.length : d.counts[id]);
 
   return (
-    <aside className="dir panel" aria-label="Listas">
-      <nav className={`dir-tabs ${ui.world ? 'five' : ''}`}>
+    <aside ref={ref} data-cover={cover} className={`dir panel ${sheet}`} aria-label="Listas">
+      <nav className={`dir-tabs ${ui.world ? 'five' : ''}`} {...grip}>
         {TABS.filter((t) => ui.world || t.id !== 'companies').map((t) => (
           <button
             key={t.id}
             className={list === t.id ? 'active' : ''}
             aria-expanded={list === t.id}
-            onClick={() => onTab(list === t.id ? null : t.id)}
+            onClick={() => onTab(list === t.id && !form ? null : t.id)}
           >
             <span>{t.label}</span>
             {t.id === 'fleet' && problems > 0 ? <em className="alert" title="Veículos com problema">{problems}</em> : <em>{count(t.id)}</em>}

@@ -28,6 +28,7 @@ import {
 import { useState } from 'react';
 import type { OrderAction } from '@engine/sim/orderEdit';
 import type { CondVar, LoadMode, UnloadMode } from '@engine/sim/orders';
+import { say } from '../device';
 import { fmtDays, fmtEta, fmtInt, fmtMoney } from '../format';
 import type { OrderRowData, VehiclePanelData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
@@ -352,7 +353,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
           {isTrain
             ? 'Sem ordens o trem para em toda estação e escolhe o caminho ao acaso. Adicione pelo menos dois destinos.'
             : waiting
-              ? 'Está na garagem, esperando a rota. Escolha pelo menos dois pontos e clique em Partir.'
+              ? say('Está na garagem, esperando a rota. Escolha pelo menos dois pontos e clique em Partir.')
               : 'Sem ordens ele volta para a garagem e espera lá. Adicione pelo menos dois pontos.'}
         </p>
       )}
@@ -366,7 +367,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
 
       <button className={`ord-add ${v.picking ? 'picking' : ''}`} onClick={() => p.onPick(!v.picking)}>
         {v.picking ? <MapPin size={16} /> : <Plus size={16} />}
-        <span>{v.picking ? PICK_HINT[row.type] : 'Adicionar destino no mapa'}</span>
+        <span>{v.picking ? say(PICK_HINT[row.type]) : 'Adicionar destino no mapa'}</span>
         {v.picking && <kbd>Esc</kbd>}
       </button>
       {v.orders.length === 0 && v.others.length > 0 && (

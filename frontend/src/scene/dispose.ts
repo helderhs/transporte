@@ -36,6 +36,20 @@ export function disposeObject3D(root: THREE.Object3D) {
   });
 }
 
+/**
+ * Fixa o lugar de tudo o que está em `root`. Sem isto o Three.js refaz a cada quadro a posição de milhares de malhas que nunca saem
+ * do lugar (era um quinto do trabalho do processador). O que se mexe, como o braço da cancela, leva `userData.moves`.
+ */
+export function settle(root: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const still = (o: THREE.Object3D) => {
+    if (o.userData.moves) return;
+    o.matrixAutoUpdate = false;
+    for (const c of o.children) still(c);
+  };
+  still(root);
+}
+
 export function chunkBounds(cx: number, cy: number, worldSize: number): TileBounds {
   const x0 = cx * CHUNK_SIZE;
   const y0 = cy * CHUNK_SIZE;

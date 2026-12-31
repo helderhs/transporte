@@ -38,7 +38,7 @@ const IDLE_MS = 50;
 const CLICK_SLOP = 4;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
-/** O mapa visto de cima, com zoom na roda, arrasto e a etiqueta do que está sob o mouse. */
+/** O mapa visto de cima, com zoom na roda ou na pinça, arrasto e a etiqueta do que está sob o mouse. */
 export function MapView(p: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -59,6 +59,9 @@ export function MapView(p: MapViewProps) {
     pin: null as { px: number; py: number; x: number; y: number } | null,
     mouse: null as { x: number; y: number } | null,
     drag: null as { x: number; y: number; moved: boolean } | null,
+    /** os dedos no mapa; com dois, a pinça: o tile entre eles e o zoom de quando ela começou */
+    fingers: new Map<number, { x: number; y: number }>(),
+    pinch: null as { x: number; y: number; far: number; zoom: number } | null,
     cam: null as MapCamera | null,
     hits: [] as MapHit[],
     tipAt: 0,
@@ -193,6 +196,24 @@ export function MapView(p: MapViewProps) {
     return { x: (e.clientX - r.left) / p.uiScale, y: (e.clientY - r.top) / p.uiScale };
   };
 
+  /** O meio e a distância entre os dois dedos. */
+  const span = () => {
+    const [a, b] = [...st.fingers.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, far: Math.max(8, Math.hypot(a.x - b.x, a.y - b.y)) };
+  };
+  const lift = (e: React.PointerEvent) => {
+    st.fingers.delete(e.pointerId);
+    if (e.pointerType === 'touch' && !st.fingers.size) st.mouse = null;
+    if (!st.pinch) return false;
+    st.pinch = null;
+    p.onZoom?.(st.want);
+    // o dedo que ficou continua movendo o mapa, e soltá-lo não é um clique
+    const [left] = st.fingers.values();
+    st.mouse = left ?? null;
+    st.drag = left ? { ...left, moved: true } : null;
+    return true;
+  };
+
   return (
     <div ref={box} className="map-view">
       <canvas
@@ -203,9 +224,23 @@ export function MapView(p: MapViewProps) {
           e.currentTarget.setPointerCapture(e.pointerId);
           st.mouse = at(e);
           st.drag = { ...st.mouse, moved: false };
+          st.fingers.set(e.pointerId, st.mouse);
+          if (st.fingers.size !== 2 || !st.cam) return;
+          const s = span();
+          const [x, y] = toTile(st.cam, s.x, s.y);
+          st.pinch = { x, y, far: s.far, zoom: st.zoom };
+          st.drag = null;
         }}
         onPointerMove={(e) => {
           const q = at(e);
+          if (st.fingers.has(e.pointerId)) st.fingers.set(e.pointerId, q);
+          if (st.pinch) {
+            const s = span();
+            st.zoom = st.want = clamp((st.pinch.zoom * s.far) / st.pinch.far, 1, p.maxZoom);
+            st.pin = { px: s.x, py: s.y, x: st.pinch.x, y: st.pinch.y };
+            setZoom(st.want);
+            return;
+          }
           const d = st.drag;
           const c = st.cam;
           if (d && c) {
@@ -227,6 +262,7 @@ export function MapView(p: MapViewProps) {
           st.mouse = q;
         }}
         onPointerUp={(e) => {
+          if (lift(e)) return;
           const d = st.drag;
           st.drag = null;
           if (!d || d.moved || !st.cam) return;
@@ -235,7 +271,9 @@ export function MapView(p: MapViewProps) {
           const [x, y] = toTile(st.cam, q.x, q.y);
           p.getScene()?.mapGo(h?.spot ?? null, x, y);
         }}
-        onPointerCancel={() => (st.drag = null)}
+        onPointerCancel={(e) => {
+          if (!lift(e)) st.drag = null;
+        }}
         onPointerLeave={() => {
           if (!st.drag) st.mouse = null;
         }}

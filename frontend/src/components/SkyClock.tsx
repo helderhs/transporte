@@ -7,11 +7,8 @@ const H = 22;
 const momentOf = (h: number) => (h < 4 || h >= 20 ? 'Noite' : h < 7 ? 'Amanhecer' : h < 12 ? 'Manhã' : h < 17 ? 'Tarde' : 'Entardecer');
 const skyOf = (h: number) => (h >= 7 && h < 17 ? 'day' : h >= 5.5 && h < 18.7 ? 'golden' : h >= 4 && h < 20.3 ? 'dusk' : 'night');
 
-/**
- * Hora do dia, de dez em dez minutos, com o sol (ou a lua) andando no céu. Anda sempre, mesmo com a luz do mapa fixa
- * (`fixed`): aí avisa, e um clique devolve a luz ao horário (`onAuto`).
- */
-export function SkyClock({ hour, fixed, onAuto }: { hour: number; fixed: boolean; onAuto: () => void }) {
+/** O céu desta hora, com o sol (ou a lua) no lugar, a hora de dez em dez minutos e uma linha embaixo (`sub`; o normal é o momento do dia). */
+export function SkyFace({ hour, sub = momentOf(hour) }: { hour: number; sub?: string }) {
   const day = hour >= SUNRISE && hour < SUNSET;
   // quanto do arco o sol já percorreu; a lua faz o mesmo caminho durante a noite
   const k = day ? (hour - SUNRISE) / (SUNSET - SUNRISE) : ((hour - SUNSET + 24) % 24) / (24 - SUNSET + SUNRISE);
@@ -19,8 +16,7 @@ export function SkyClock({ hour, fixed, onAuto }: { hour: number; fixed: boolean
   const y = H - 1 - Math.sin(Math.PI * k) * 14;
   const tens = Math.floor(hour * 6 + 0.01) % 144;
   const time = `${String(Math.floor(tens / 6)).padStart(2, '0')}:${tens % 6}0`;
-  const moment = momentOf(hour);
-  const face = (
+  return (
     <>
       <svg className={`sky-${skyOf(hour)}`} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
         <rect className="sky-bg" width={W} height={H} />
@@ -30,10 +26,16 @@ export function SkyClock({ hour, fixed, onAuto }: { hour: number; fixed: boolean
       </svg>
       <span className="sky-text">
         <time>{time}</time>
-        <small>{fixed ? 'Luz fixa' : moment}</small>
+        <small>{sub}</small>
       </span>
     </>
   );
+}
+
+/** Relógio do dia. Anda sempre, mesmo com a luz do mapa fixa (`fixed`): aí avisa, e um clique devolve a luz ao horário (`onAuto`). */
+export function SkyClock({ hour, fixed, onAuto }: { hour: number; fixed: boolean; onAuto: () => void }) {
+  const moment = momentOf(hour);
+  const face = <SkyFace hour={hour} sub={fixed ? 'Luz fixa' : moment} />;
   if (!fixed) return <span className="sky-clock" title={`${moment}. O dia passa em 3 minutos e não segue o calendário`}>{face}</span>;
   return (
     <button className="sky-clock is-fixed" onClick={onAuto} title={`${moment}. A luz do mapa está fixa: clique para ela voltar a seguir o relógio`}>

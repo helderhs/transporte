@@ -1,5 +1,6 @@
 import { Check, ChevronDown, X } from 'lucide-react';
 import { useState } from 'react';
+import { say } from '../device';
 import type { GameUIState } from '../types';
 
 export interface FirstStepsProps {
@@ -42,7 +43,7 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
       <i className="steps-bar"><em style={{ width: `${(count / steps.length) * 100}%` }} /></i>
       {open && current < 0 && (
         <div className="steps-end">
-          <p>Agora vale tentar uma ferrovia sua: duas estações (5), trilhos (1) entre elas e um depósito (6) para montar o trem.</p>
+          <p>{say('Agora vale tentar uma ferrovia sua: duas estações (5), trilhos (1) entre elas e um depósito (6) para montar o trem.')}</p>
           <button className="btn" onClick={onClose}>Entendi</button>
         </div>
       )}
@@ -55,7 +56,7 @@ export function FirstSteps({ ui, onStart, onClose }: FirstStepsProps) {
                 <b>{q.title}</b>
                 {i === current && (
                   <>
-                    <p>{q.text}</p>
+                    <p>{say(q.text)}</p>
                     <button className="btn" onClick={() => onStart(q.id)}>{q.action}</button>
                   </>
                 )}

@@ -5,6 +5,7 @@ import { fmtDay, fmtHour } from '../format';
 import { CHAT_H, CHAT_W, type Prefs } from '../prefs';
 import type { WorldStatus } from '../session/Session';
 import type { GameUIState } from '../types';
+import { useForm, useSheet } from './Sheet';
 
 export interface ChatProps {
   world: WorldStatus;
@@ -19,6 +20,9 @@ export interface ChatProps {
   onSize: (size: Partial<Pick<Prefs, 'chatW' | 'chatH'>>) => void;
   /** false = não foi (sem conexão) */
   onSay: (text: string) => boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  onUnread: (n: number) => void;
 }
 
 /** quanto tempo uma fala nova fica à vista com o chat fechado (ms) */
@@ -97,10 +101,11 @@ function readSeen(world: string) {
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
 
 /** O chat do mundo: um botão no canto que abre a conversa. Fechado, mostra por um instante o que alguém acabou de dizer. */
-export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps) {
+export function Chat({ world, me, people, away, size, onSize, onSay, open, onOpen: setOpen, onUnread }: ChatProps) {
   const { chat } = world;
   const last = chat.at(-1)?.at ?? 0;
-  const [open, setOpen] = useState(false);
+  const form = useForm();
+  const { ref, sheet, cover, grip } = useSheet(() => setOpen(false));
   const [text, setText] = useState('');
   const [seen, setSeen] = useState(() => readSeen(world.id));
   const [peek, setPeek] = useState<ChatLine | null>(null);
@@ -113,6 +118,7 @@ export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps
   const tabbing = useRef(false);
 
   const unread = chat.reduce((n, l) => n + (l.at > seen && l.company !== me ? 1 : 0), 0);
+  useEffect(() => onUnread(unread), [unread]);
   const who = (id: number) => people.find((p) => p.id === id);
 
   useEffect(() => {
@@ -178,10 +184,10 @@ export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps
   if (!open)
     return (
       <div className="chat">
-        <button className="chat-btn panel" onClick={() => setOpen(true)} title="Chat (Enter)" aria-label={unread ? `Abrir o chat: ${unread} não lidas` : 'Abrir o chat'}>
+        {!form && <button className="chat-btn panel" onClick={() => setOpen(true)} title="Chat (Enter)" aria-label={unread ? `Abrir o chat: ${unread} não lidas` : 'Abrir o chat'}>
           <MessageCircle size={19} />
           {unread > 0 && <em>{unread > 99 ? '99+' : unread}</em>}
-        </button>
+        </button>}
         {peek && (
           <button key={peek.at} className="chat-peek panel" onClick={() => setOpen(true)}>
             <i className="comp-color" style={{ background: who(peek.company)?.color }} />
@@ -204,22 +210,24 @@ export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps
 
   return (
     <section
-      className={`chat open panel ${size.chatH ? 'tall' : ''}`}
+      ref={ref}
+      data-cover={cover}
+      className={`chat open panel ${size.chatH && !form ? 'tall' : ''} ${sheet}`}
       aria-label="Chat do mundo"
       onKeyDown={(e) => {
         if (e.key === 'Escape') setOpen(false);
       }}
     >
-      <header>
+      <header {...grip}>
         <MessageCircle size={17} />
         <b>Chat</b>
         <span>{here > 1 ? `${here} jogando` : 'só você agora'}</span>
-        <button className="icon-btn" onClick={() => {
+        {!form && <button className="icon-btn" onClick={() => {
             onSize(sized ? { chatW: 0, chatH: 0 } : LARGE);
             field.current?.focus();
           }} title={sized ? 'Voltar ao tamanho normal' : 'Aumentar'} aria-label={sized ? 'Voltar o chat ao tamanho normal' : 'Aumentar o chat'}>
           {sized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-        </button>
+        </button>}
         <button className="icon-btn" onClick={() => setOpen(false)} title="Fechar (Esc)" aria-label="Fechar o chat">
           <X size={16} />
         </button>
@@ -260,12 +268,13 @@ export function Chat({ world, me, people, away, size, onSize, onSay }: ChatProps
           send();
         }}
       >
-        <input ref={field} autoFocus value={text} maxLength={CHAT_MAX} onChange={(e) => setText(e.target.value)} placeholder="Escreva para todos" aria-label="Mensagem para todos" autoComplete="off" />
+        {/* no celular o teclado cobriria a conversa que se veio ler */}
+        <input ref={field} autoFocus={!form} value={text} maxLength={CHAT_MAX} onChange={(e) => setText(e.target.value)} placeholder="Escreva para todos" aria-label="Mensagem para todos" autoComplete="off" />
         <button className="btn main" disabled={!text.trim() || world.link === 'lost'} title="Enviar (Enter)" aria-label="Enviar">
           <SendHorizontal size={17} />
         </button>
       </form>
-      <Edges onSize={onSize} />
+      {!form && <Edges onSize={onSize} />}
     </section>
   );
 }

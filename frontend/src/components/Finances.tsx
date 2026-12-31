@@ -2,6 +2,7 @@ import { CARGO, type CargoId } from '@engine/economy/cargo';
 import { cashOf, INVESTMENT, profitOf, YEAR, type Book, type Entry } from '@engine/world/company';
 import { BusFront, ChevronDown, TrainFront, TrendingDown, TrendingUp, Truck } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { say } from '../device';
 import { fmtInt, fmtMoney, fmtMoneyShort } from '../format';
 import type { FinanceData, VehicleRowData } from '../types';
 import { FLEET_TABS, fleetKind, type FleetKind } from './Directory';
@@ -300,7 +301,7 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
     return (
       <>
         {bar}
-        <p className="fin-empty">{FLEET_TABS.find((t) => t.id === kind)!.empty}</p>
+        <p className="fin-empty">{say(FLEET_TABS.find((t) => t.id === kind)!.empty)}</p>
       </>
     );
   return (
@@ -311,7 +312,7 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
         {!bad && fresh < rows.length && <b className="pos">Nenhum {one} está dando prejuízo. </b>}
         {idle > 0 && `${idle === 1 ? 'Um está guardado' : `${idle} estão guardados`}, sem render nada. `}
         {fresh > 0 && `${fresh === rows.length ? 'Ainda' : `Sobre ${fresh === 1 ? 'um' : fresh} deles ainda`} é cedo para dizer: todo veículo gasta para rodar e só recebe quando entrega. `}
-        Clique num deles para abrir.
+        {say('Clique num deles para abrir.')}
       </p>
       <div className="fin-scroll">
         <table className="fin-vehicles">
@@ -335,10 +336,10 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
                       <small>{r.status}</small>
                     </span>
                   </th>
-                  <td className="num"><Money v={r.income} /></td>
-                  <td className="num"><Money v={r.costs} /></td>
+                  <td className="num" data-label="Recebeu"><Money v={r.income} /></td>
+                  <td className="num" data-label="Gastou"><Money v={r.costs} /></td>
                   <td className={`num net ${tone(r.net)}`}><Money v={r.net} /></td>
-                  <td className="num fin-paid" title={r.paid >= 1 ? 'Já devolveu o que custou' : undefined}>
+                  <td className="num fin-paid" data-label="Já se pagou" title={r.paid >= 1 ? 'Já devolveu o que custou' : undefined}>
                     <i><em className={r.paid >= 1 ? 'full' : ''} style={{ width: `${Math.max(0, Math.min(1, r.paid)) * 100}%` }} /></i>
                     {r.paid >= 1 ? 'Sim' : `${fmtInt(Math.max(0, Math.floor(r.paid * 100)))}%`}
                   </td>
@@ -350,8 +351,8 @@ function Vehicles({ data, fleet, onSelect }: Pick<FinancesProps, 'data' | 'fleet
             <tfoot>
               <tr>
                 <th scope="row">Total dos {rows.length} {many}</th>
-                <td className="num"><Money v={sum('income')} /></td>
-                <td className="num"><Money v={sum('costs')} /></td>
+                <td className="num" data-label="Recebeu"><Money v={sum('income')} /></td>
+                <td className="num" data-label="Gastou"><Money v={sum('costs')} /></td>
                 <td className={`num net ${tone(sum('net'))}`}><Money v={sum('net')} /></td>
                 <td />
               </tr>

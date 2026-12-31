@@ -1,5 +1,7 @@
 import { LocateFixed, Pencil, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { say } from '../device';
+import { useSheet } from './Sheet';
 
 /** Cor da placa no alto da janela: o tipo do que está aberto. */
 export type Tone = 'rail' | 'train' | 'road' | 'town' | 'industry' | 'plain';
@@ -28,7 +30,7 @@ function EditableName({ name, onRename }: { name: string; onRename: (name: strin
   const cancelled = useRef(false);
   if (draft === null)
     return (
-      <button className="win-name" title={`${name}\nClique para mudar o nome`} onClick={() => { cancelled.current = false; setDraft(name); }}>
+      <button className="win-name" title={say(`${name}\nClique para mudar o nome`)} onClick={() => { cancelled.current = false; setDraft(name); }}>
         <h2>{name}</h2>
         <Pencil size={13} />
       </button>
@@ -57,11 +59,12 @@ function EditableName({ name, onRename }: { name: string; onRename: (name: strin
   );
 }
 
-/** Janela de informações, no canto esquerdo. */
+/** Janela de informações, no canto esquerdo (no celular, uma folha que sobe de baixo). */
 export function Window(p: WindowProps) {
+  const { ref, sheet, cover, grip } = useSheet(p.onClose);
   return (
-    <section className={`win panel ${p.className ?? ''}`} aria-label={p.title}>
-      <header className={`win-head tone-${p.tone}`}>
+    <section ref={ref} data-cover={cover} className={`win panel ${sheet} ${p.className ?? ''}`} aria-label={p.title}>
+      <header className={`win-head tone-${p.tone}`} {...grip}>
         <span className="win-icon">{p.icon}</span>
         <div className="win-titles">
           {p.onRename ? <EditableName name={p.title} onRename={p.onRename} /> : <h2>{p.title}</h2>}

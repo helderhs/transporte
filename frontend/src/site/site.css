@@ -179,3 +179,12 @@
 @media (max-height: 760px) {
   .gate-side { justify-content: flex-start; }
 }
+/* celular deitado: o nome do jogo de um lado, a conta do outro */
+@media (max-height: 480px) and (min-width: 560px) {
+  .gate-side { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr) minmax(0, 22rem); column-gap: 2rem; align-content: start; width: 100%; max-width: 54rem; margin: 0 auto; padding: 1.25rem 1.5rem 2rem; }
+  .gate-brand h1 { font-size: 2.2rem; }
+  .gate-form { grid-area: 1 / 2 / 4 / 3; margin: 0; }
+  .gate-solo { align-self: start; }
+  .gate-track { display: none; }
+  .editor-bar { position: static; }
+}

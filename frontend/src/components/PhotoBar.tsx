@@ -29,10 +29,12 @@ export function PhotoBar({ light, onLight, onSave, onClose }: { light: { label: 
     };
     wake();
     window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
     window.addEventListener('keydown', key);
     return () => {
       clearTimeout(timer);
       window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', key);
     };
   }, []);

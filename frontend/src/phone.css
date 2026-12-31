@@ -1,0 +1,454 @@
+/* Toque e telas pequenas. O computador fica todo em `styles.css`; aqui, primeiro o que vale para qualquer tela de toque, depois a
+   interface do celular: `.compact`, em pé (`.tall`) ou deitado (`.wide`), posta por `App.tsx` conforme `usePhone`. */
+
+:root {
+  /* o que o recorte da câmera e a barra do sistema tomam de cada lado */
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+}
+
+html, body { overscroll-behavior: none; }
+button, select, input, label { touch-action: manipulation; }
+.app, .site { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+
+/* ------------------------------------------------------------ dedo no lugar do mouse */
+
+@media (pointer: coarse) {
+  kbd { display: none; }
+  .help kbd { display: inline-block; }
+  [data-tip]::after { display: none; }
+
+  /* com letra menor que 16 px o iPhone aproxima a página inteira ao tocar no campo */
+  select, input:not([type='checkbox']) { font-size: max(1rem, 16px); }
+  input[type='checkbox'] { width: 1.3rem; height: 1.3rem; }
+  select { min-height: 2.5rem; }
+
+  .btn { min-height: 2.5rem; padding-inline: 0.8rem; font-size: 0.9375rem; }
+  .icon-btn { width: 2.6rem; height: 2.6rem; }
+  .link-btn { min-height: 2.25rem; }
+  .seg button { height: 2.4rem; padding-inline: 0.75rem; }
+  .opt { min-height: 3rem; }
+  .menu-item { min-height: 3rem; }
+  .stepper button { width: 2.4rem; height: 2.4rem; }
+  .toolbar-switch { min-height: 2.4rem; }
+  .map-btns button { width: 2.6rem; height: 2.6rem; }
+  .map-cargos button { height: 2.4rem; }
+
+  .win-head > button { width: 2.6rem; height: 2.6rem; }
+  .links button { padding: 0.5rem 0.75rem; }
+  .fleet-tabs button { height: 2.4rem; }
+  .fleet-idle button { height: 2.2rem; }
+  .dir-cols button { min-height: 2rem; }
+  .dir-row { min-height: 2.75rem; }
+  .dir-search input { height: 2.6rem; }
+  .fleet-row { padding-block: 0.6rem 0.55rem; }
+  .fleet-ride { left: 0; top: 0.2rem; width: 2.4rem; height: 2.3rem; }
+  .fleet-row.road + .fleet-ride { left: 3.1rem; top: 0; }
+  .fleet-item .fleet-top > b:first-child { padding-left: 2rem; }
+  .veh-cmds button { padding: 0.65rem 0 0.5rem; }
+  .ord-num { width: 2.3rem; height: 2.3rem; }
+  .ord-name { min-height: 2.3rem; }
+  .ord-acts button { width: 2.2rem; height: 2.3rem; }
+  .ord-acts svg { width: 1rem; height: 1rem; }
+  .ord-skip { min-height: 2.25rem; padding-inline: 0.75rem; }
+  .ord-opts, .ord-flags, .ord-time { padding-left: 2.9rem; }
+  .ord-add { min-height: 2.9rem; }
+  .adv-toggle { min-height: 2.5rem; }
+  .shed .btn.sell { width: 2.6rem; }
+  .swatches button { width: 2rem; height: 2rem; }
+  .swatches { grid-template-columns: repeat(8, 2rem); }
+  /* arrastar uma peça rola a tela em vez de levá-la */
+  .ws-car { touch-action: pan-y; }
+}
+
+/* Construir e Desistir: no lugar das ferramentas no celular, na faixa da ferramenta no tablet */
+.work-btns { display: flex; gap: 0.5rem; }
+.work-btns .btn { flex: 1; min-height: 2.9rem; font-size: 1rem; }
+.work-btns .btn.main { flex: 2; }
+.work-btns .btn.main b { margin-left: 0.2rem; }
+.toolbar .work-btns .btn { flex: none; min-height: 2.4rem; }
+
+/* ------------------------------------------------------------ celular: medidas */
+
+.compact {
+  --edge: 0.5rem;
+  --nav: 3.6rem;
+  /* o alto da tela até onde acaba a barra de cima, e o que a de baixo ocupa */
+  --head: calc(var(--sat) + 3.9rem);
+  --foot: calc(var(--nav) + var(--sab));
+  --side: min(21rem, 48%);
+}
+.wide { --foot: var(--sab); --head: calc(var(--sat) + 3.7rem); }
+.compact .vignette { display: none; }
+
+/* ------------------------------------------------------------ celular: barra de cima */
+
+.phone-top {
+  position: absolute;
+  z-index: 7;
+  top: calc(var(--edge) + var(--sat));
+  left: calc(var(--edge) + var(--sal));
+  right: calc(var(--edge) + var(--sar));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  pointer-events: none;
+}
+.wide .phone-top { right: calc(4.1rem + var(--sar) + var(--edge)); }
+.phone-top > .panel { position: relative; inset: auto; transform: none; height: 2.9rem; pointer-events: auto; }
+.phone-top .company { gap: 0.4rem; padding-right: 0.8rem; }
+.phone-top .menu-btn { padding: 0 0.35rem 0 0.45rem; }
+.phone-top .cash b { font-size: 1.0625rem; }
+/* embaixo do dinheiro: ao lado está o relógio */
+.phone-top .cash-gain { top: calc(100% + 0.35rem); left: 0; }
+.phone-top .clock { z-index: 1; gap: 0; padding: 0; }
+.clock-face { height: 100%; padding: 0 0.5rem 0 0.4rem; }
+.phone-top .sky-clock svg { display: block; }
+.phone-top .sky-text { min-width: 4.9rem; }
+.phone-top.rich .sky-clock svg { display: none; }
+.phone-top.rich .clock-face { padding-left: 0.7rem; }
+.phone-top.rich .cash b { font-size: 0.9375rem; }
+.clock-play { display: grid; place-items: center; align-content: center; width: 2.75rem; height: 100%; border-left: 1px solid var(--line); }
+.clock-play small { font-size: 0.75rem; font-weight: 700; line-height: 1; }
+.clock.paused .clock-play { border-radius: 0 0.5rem 0.5rem 0; background: var(--accent); color: var(--accent-ink); }
+.phone-top .pace { min-width: 0; padding: 0 0.7rem 0 0.2rem; }
+.phone-top .fps { position: absolute; top: calc(100% + 0.2rem); right: 0.2rem; display: block; color: #e9eef1; font-weight: 600; text-shadow: 0 0 3px #0d1419, 0 1px 3px #0d1419; }
+
+.clock-pop { position: absolute; top: calc(100% + 0.4rem); right: 0; width: 18.5rem; max-width: calc(100vw - 1rem); padding: 0.6rem; animation: rise 0.14s ease-out; }
+.clock-pop .seg button { flex: 1; flex-direction: column; justify-content: center; gap: 0.3rem; height: 3.1rem; padding: 0; line-height: 1; }
+.clock-pop .seg svg { height: 0.8rem; }
+.clock-pop > p { padding: 0.2rem 0.4rem 0.4rem; font-size: 0.875rem; }
+.pop-item { display: flex; align-items: center; gap: 0.7rem; width: 100%; min-height: 2.9rem; padding: 0 0.6rem; border-radius: 0.375rem; font-weight: 600; text-align: left; }
+.pop-item svg { color: var(--accent); }
+.pop-item small { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
+.seg + .pop-item { margin-top: 0.4rem; }
+
+/* ------------------------------------------------------------ celular: barra do polegar */
+
+.phone-nav { position: absolute; z-index: 6; display: flex; border-radius: 0; }
+.phone-nav button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.2rem; color: var(--muted); font-size: 0.8125rem; font-weight: 600; line-height: 1; }
+.phone-nav svg { width: 1.5rem; height: 1.5rem; }
+.phone-nav button:first-child { color: var(--text); }
+.phone-nav button:first-child svg { color: var(--accent); }
+.phone-nav button.active { color: var(--accent); }
+.phone-nav button.active::before { content: ''; position: absolute; inset: 0 22% auto; height: 0.2rem; border-radius: 0 0 0.2rem 0.2rem; background: var(--accent); }
+.phone-nav em { position: absolute; top: 0.3rem; left: calc(50% + 0.45rem); min-width: 1.15rem; height: 1.15rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--accent); color: var(--accent-ink); font-size: 0.75rem; font-weight: 700; line-height: 1.15rem; text-align: center; }
+.phone-nav em.alert { background: #c5402d; color: #fff; }
+.tall .phone-nav { inset: auto 0 0; height: var(--foot); padding: 0 max(0.25rem, 50% - 17rem) var(--sab); }
+.wide .phone-nav { inset: 0 0 0 auto; flex-direction: column; width: calc(4.1rem + var(--sar)); padding: var(--sat) var(--sar) var(--sab) 0; }
+.wide .phone-nav button.active::before { inset: 18% auto 18% 0; width: 0.2rem; height: auto; border-radius: 0 0.2rem 0.2rem 0; }
+
+/* ------------------------------------------------------------ celular: folhas */
+
+.app.compact > .sheet { position: absolute; z-index: 5; display: flex; flex-direction: column; margin: 0 auto; }
+.app.tall > .sheet {
+  inset: auto 0 max(var(--foot), var(--keys, 0px));
+  width: auto;
+  max-width: 36rem;
+  max-height: min(56%, 100% - var(--head) - max(var(--foot), var(--keys, 0px)));
+  border-radius: 0.9rem 0.9rem 0 0;
+  transition: max-height 0.2s ease-out, transform 0.2s ease-out;
+  animation: sheet-up 0.2s ease-out;
+}
+.app.tall > .sheet:is(.full, .build-sheet, .view-sheet) { max-height: calc(100% - var(--head) - max(var(--foot), var(--keys, 0px))); }
+.app.tall > .sheet.dragging { transition: none; }
+@keyframes sheet-up { from { transform: translateY(60%); opacity: 0; } }
+/* a alça */
+.tall .sheet::before { content: ''; position: absolute; z-index: 1; top: 0.35rem; left: 50%; width: 2.5rem; height: 0.25rem; margin-left: -1.25rem; border-radius: 0.125rem; background: rgb(255 255 255 / 0.38); pointer-events: none; }
+.tall .sheet > :is(.sheet-head, .win-head, .dir-tabs, header) { padding-top: 0.75rem; touch-action: none; }
+
+.app.wide > .sheet { inset: calc(var(--sat) + var(--edge)) auto auto calc(var(--sal) + var(--edge)); width: var(--side); max-height: calc(100% - var(--sat) - max(var(--sab), var(--keys, 0px)) - 2 * var(--edge)); }
+/* a barra de cima abre espaço para a coluna; em tela curta, sobra só o dinheiro */
+.wide:has(> .sheet) .phone-top { left: calc(var(--side) + var(--sal) + 2 * var(--edge)); }
+@media (max-width: 760px) { .wide:has(> .sheet) .phone-top .clock { display: none; } }
+
+.sheet-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.4rem 0 1rem; }
+.sheet-head h2 { font-size: 1.125rem; }
+.sheet-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.2rem 0.75rem 0.85rem; }
+
+.compact .win-head { padding: 0.45rem 0.4rem 0.45rem 0.8rem; }
+.tall .win-head { border-radius: 0.9rem 0.9rem 0 0; }
+.compact .win-body { overscroll-behavior: contain; padding-bottom: 1rem; }
+.compact .veh-stats { gap: 0.6rem; }
+
+.compact .dir-tabs { height: auto; padding: 0.35rem 0.4rem 0.2rem; }
+.compact .dir-tabs button { min-width: 0; height: 2.6rem; }
+.compact .dir-tabs.five button { padding: 0 0.15rem; }
+.compact .dir-rows { overscroll-behavior: contain; padding-bottom: 0.75rem; }
+.compact .dir > p.dir-empty { padding-bottom: 1.5rem; }
+
+/* ------------------------------------------------------------ celular: ferramentas */
+
+.build-sheet section + section { margin-top: 0.55rem; }
+.build-sheet h3 { margin-bottom: 0.3rem; color: var(--muted); font-size: 0.875rem; font-weight: 600; }
+.build-sheet section > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; }
+.build-sheet section button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem; height: 4.1rem; border-radius: 0.5rem; background: var(--raised); font-size: 0.9375rem; font-weight: 600; line-height: 1; }
+.build-sheet section button:active { background: var(--hover); }
+.build-sheet section svg { width: 1.65rem; height: 1.65rem; color: var(--glyph); }
+.build-sheet .danger svg, .strip-tools .danger svg { color: var(--bad); }
+.app.wide > .build-sheet { width: min(35rem, 100% - 4.1rem - var(--sar) - var(--sal) - 2 * var(--edge)); }
+.wide .build-sheet .sheet-body { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1rem; }
+.wide .build-sheet section:first-child { grid-row: 1 / 3; }
+.wide .build-sheet section { margin: 0; }
+.wide .build-sheet section:last-child { margin-top: 0.55rem; }
+.wide .build-sheet section:first-child button { height: calc(4.1rem + 0.15rem); }
+.wide:has(> .build-sheet) .phone-top { display: none; }
+
+.tool-strip, .pick-bar { position: absolute; z-index: 6; inset: auto 0 0; display: grid; gap: 0.45rem; padding: 0.45rem 0.6rem calc(0.5rem + var(--sab)); border-radius: 0.9rem 0.9rem 0 0; }
+.tall :is(.tool-strip, .pick-bar) { max-width: 36rem; margin: 0 auto; }
+.strip-tools { display: flex; gap: 0.15rem; }
+.strip-tools button { flex: 1; display: grid; place-items: center; height: 2.9rem; border-radius: 0.4rem; }
+.strip-tools svg { width: 1.6rem; height: 1.6rem; color: var(--glyph); }
+.strip-tools button.active { background: var(--on); }
+.strip-tools button.active svg { color: #fff; }
+.strip-tools button.danger.active { background: #b23a28; }
+.strip-tools .strip-close { margin-left: 0.3rem; background: var(--raised); }
+.strip-tools .strip-close svg { color: var(--text); }
+.strip-options { display: flex; align-items: center; gap: 0.6rem; overflow-x: auto; scrollbar-width: none; }
+.strip-options > * { flex: none; }
+.tall .strip-options { flex-wrap: wrap; row-gap: 0.4rem; }
+.strip-options .stepper { gap: 0.2rem; }
+.strip-options .stepper b { min-width: 1.6rem; }
+/* sempre duas linhas: o texto muda enquanto se desenha, e a faixa não pode pular */
+.tool-strip > p { min-height: 2.7em; color: var(--muted); font-size: 0.875rem; }
+.tool-strip > p b { color: var(--text); font-size: 0.9375rem; }
+.tool-strip > p em { color: var(--accent); }
+.tool-strip > p.is-error b { color: var(--bad); }
+.wide .tool-strip { grid-template-columns: minmax(20rem, 1fr) minmax(0, auto); align-items: center; padding-inline: calc(0.6rem + var(--sal)) calc(0.6rem + var(--sar)); border-radius: 0; }
+.wide .tool-strip > p { grid-column: 1 / -1; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.view-sheet .holds { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.35rem; margin-bottom: 0.4rem; }
+.hold { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.3rem; height: 3.6rem; border-radius: 0.5rem; background: var(--raised); font-size: 0.75rem; font-weight: 600; line-height: 1; touch-action: none; user-select: none; -webkit-user-select: none; }
+.hold:active { background: var(--accent); color: var(--accent-ink); }
+.light-opt { flex-wrap: wrap; gap: 0 0.75rem; padding-bottom: 0.4rem; }
+.light-opt > span { line-height: 2.6rem; }
+.light-opt .seg { flex: 1; }
+.light-opt .seg button { flex: 1; justify-content: center; padding: 0 0.4rem; }
+.photo-btn { width: 100%; min-height: 2.9rem; }
+
+/* ------------------------------------------------------------ celular: escolha de destinos */
+
+.pick-bar p { display: flex; align-items: center; gap: 0.6rem; }
+.pick-bar p svg { flex: none; color: var(--accent); }
+.pick-bar p b { display: block; line-height: 1.2; }
+.pick-bar p span { color: var(--muted); }
+.pick-bar p span b { color: var(--text); }
+.pick-bar ol { display: flex; gap: 0.35rem; margin: 0; padding: 0; overflow-x: auto; scrollbar-width: none; list-style: none; }
+.pick-bar li { flex: none; display: flex; align-items: center; gap: 0.4rem; height: 2rem; padding: 0 0.7rem 0 0.25rem; border-radius: 1rem; background: var(--raised); font-size: 0.875rem; font-weight: 600; }
+.pick-bar li i { display: grid; place-items: center; min-width: 1.5rem; height: 1.5rem; border-radius: 0.75rem; background: var(--accent); color: var(--accent-ink); font-style: normal; font-weight: 700; }
+.pick-bar .btn { font-size: 0.9375rem; padding-inline: 0.5rem; }
+.wide .pick-bar { left: calc(var(--sal) + var(--edge)); right: auto; bottom: calc(var(--sab) + var(--edge)); width: min(30rem, 60%); padding-bottom: 0.5rem; border-radius: 0.6rem; }
+
+/* ------------------------------------------------------------ celular: avisos, roteiro, legenda e chat */
+
+.compact .toasts { top: var(--head); width: min(27rem, 100% - 2 * var(--edge) - var(--sal) - var(--sar)); }
+.compact .toast { padding-block: 0.5rem; }
+.wide .toasts { width: min(24rem, 60%); }
+.wide:has(> .sheet) .toasts { left: calc(var(--side) + var(--sal) + 2 * var(--edge)); right: calc(4.1rem + var(--sar) + var(--edge)); width: auto; transform: none; }
+.wide:has(> .build-sheet) .toasts { display: none; }
+.compact .world-note { z-index: 8; top: var(--head); left: calc(var(--edge) + var(--sal)); right: calc(var(--edge) + var(--sar)); width: auto; max-width: 36rem; margin: 0 auto; transform: none; font-size: 0.875rem; }
+.wide .world-note { right: calc(4.1rem + var(--sar) + var(--edge)); }
+.compact .world-note ~ .toasts, .compact .relief-scale ~ .toasts { top: calc(var(--head) + 3.6rem); }
+.compact > .relief-scale { position: absolute; top: var(--head); left: 50%; transform: translateX(-50%); white-space: nowrap; }
+.compact .world-note ~ .relief-scale { top: calc(var(--head) + 3.6rem); }
+.compact .cursor-tag { width: max-content; max-width: 15rem; white-space: normal; }
+
+.compact .steps { top: auto; }
+.tall .steps { inset: auto var(--edge) calc(var(--foot) + var(--edge)); width: auto; max-width: 28rem; margin: 0 auto; }
+.wide .steps { left: calc(var(--sal) + var(--edge)); bottom: calc(var(--sab) + var(--edge)); width: 19rem; }
+/* só o passo da vez */
+.compact .steps li:not(.now) { display: none; }
+.compact .steps li > div { flex: 1; }
+.compact .steps-head { min-height: 2.75rem; }
+
+.compact .chat:not(.open) { inset: auto var(--edge) calc(var(--foot) + var(--edge)); z-index: 4; }
+.wide .chat:not(.open) { right: auto; left: calc(var(--sal) + var(--edge)); max-width: 19rem; }
+.compact .chat-peek { position: static; width: auto; max-width: none; }
+.compact .chat:has(.chat-peek) ~ .steps { display: none; }
+.app.compact > .chat.sheet { height: 100%; }
+.compact .chat header { padding-right: 0.3rem; }
+.compact .chat header svg { width: 1.2rem; height: 1.2rem; }
+.compact .chat form input, .compact .chat form .btn { height: 2.75rem; }
+.compact .chat form .btn { width: 3.25rem; }
+
+/* ------------------------------------------------------------ celular: diálogos na tela toda */
+
+.compact .modal-bg { place-items: stretch; background: var(--panel); }
+.compact .modal {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0 auto;
+  padding: 0 calc(0.9rem + var(--sar)) calc(1rem + max(var(--sab), var(--keys, 0px))) calc(0.9rem + var(--sal));
+  border-radius: 0;
+  box-shadow: none;
+  overscroll-behavior: contain;
+}
+.compact .modal-head { position: sticky; z-index: 4; top: 0; margin-bottom: 0.4rem; padding: calc(var(--sat) + 0.45rem) 0 0.45rem; background: var(--panel); }
+.compact .modal-head h2 { font-size: 1.375rem; }
+.compact .modal-head .icon-btn { margin-right: -0.4rem; background: var(--raised); color: var(--text); }
+.tall .modal.menu, .compact .modal.newmap { max-width: 32rem; }
+/* deitado: os botões de um lado, as preferências do outro */
+.wide .modal.menu { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 0.8fr) minmax(0, 1fr); column-gap: 1.5rem; max-width: 56rem; padding-bottom: 0; overflow: hidden; }
+.wide .menu .modal-head { grid-column: 1 / -1; }
+.wide .menu > :is(.menu-items, .menu-prefs) { align-content: start; padding-bottom: calc(0.9rem + max(var(--sab), var(--keys, 0px))); overflow-y: auto; overscroll-behavior: contain; }
+.wide .menu-prefs { padding-left: 0.25rem; }
+.wide .menu-prefs > h3:first-child { margin-top: 0; }
+
+.install-how { margin: 0; padding: 0.7rem 1rem 0.4rem; color: var(--muted); font-size: 0.9375rem; }
+ol.install-how { padding-left: 2.1rem; }
+.install-how li + li { margin-top: 0.35rem; }
+.install-how b { color: var(--text); }
+.install-how svg { vertical-align: -0.15rem; color: var(--accent); }
+
+.tall .help-cols { grid-template-columns: 1fr; gap: 1.2rem; }
+.wide .help-cols { grid-template-columns: 1fr 1fr; }
+
+/* mapa grande: o desenho em cima, a legenda rolando embaixo */
+.compact .modal.world-map { padding-bottom: calc(0.6rem + var(--sab)); overflow: hidden; }
+.tall .world-map-body { grid-template: minmax(0, 1fr) minmax(0, 36%) / minmax(0, 1fr); gap: 0.6rem; }
+.wide .world-map-body { grid-template-columns: minmax(0, 1fr) 15rem; gap: 0.8rem; }
+.tall .map-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; column-gap: 1rem; }
+.tall .map-side > :not(.opt) { grid-column: 1 / -1; }
+.tall .map-side > .opt:nth-of-type(5) { grid-column: 1 / -1; }
+.compact .map-side h3 { margin: 0.6rem 0 0.35rem; }
+.compact .map-side h3:first-child { margin-top: 0; }
+.compact .map-side .opt { gap: 0.3rem; }
+.compact .map-side :is(.switch, .map-legend svg) { flex: none; }
+.tall .map-legend { gap: 0.45rem; font-size: 0.875rem; line-height: 1.15; }
+.compact .map-keys { margin-top: 0.4rem; }
+
+/* finanças */
+.compact .fin-tabs { align-self: stretch; }
+.compact .fin-tabs button { flex: 1; justify-content: center; }
+/* deitado: as abas na linha do título */
+.wide .fin-tabs { position: relative; z-index: 5; margin: -3.15rem 3.4rem 0.6rem 9.5rem; }
+@media (max-height: 360px) { .wide .fin-bar + p { display: none; } }
+.compact .fin-scroll { overscroll-behavior: contain; }
+/* tocar em qualquer parte da linha abre o veículo */
+.compact .fin-vehicles tbody tr { position: relative; }
+.compact .fin-vehicles tbody th button::after { content: ''; position: absolute; inset: 0; }
+.wide .fin-top { display: grid; grid-template-columns: 1fr 1fr; }
+.wide .fin-top dl { min-width: 0; }
+.wide .fin-vehicles tbody th small { display: block; max-width: 13rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tall .fin-top dl { min-width: 0; }
+.tall .fin-bar .fleet-tabs { width: 100%; }
+.tall .fin-bar .fleet-tabs button { padding: 0 0.3rem; }
+/* cada veículo vira um cartão: nome e saldo em cima, o resto embaixo */
+.tall .fin-vehicles, .tall .fin-vehicles :is(thead, tbody, tfoot) { display: block; }
+.tall .fin-vehicles thead { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+.tall .fin-vehicles thead tr { display: flex; justify-content: space-between; }
+.tall .fin-vehicles thead th { position: static; padding: 0; background: none; box-shadow: none; }
+.tall .fin-vehicles thead button { min-height: 2.4rem; }
+.tall .fin-vehicles thead button:not(.on) svg { display: none; }
+.tall .fin-vehicles tbody tr, .tall .fin-vehicles tfoot > tr { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; row-gap: 0.15rem; padding: 0.55rem 0; }
+.tall .fin-vehicles tbody :is(td, th), .tall .fin-vehicles tfoot > tr > * { position: static; height: auto; padding: 0; box-shadow: none; }
+.tall .fin-vehicles :is(tbody, tfoot) th { grid-area: 1 / 1 / 2 / 3; min-width: 0; }
+.tall .fin-vehicles tbody th span { min-width: 0; }
+.tall .fin-vehicles tbody th :is(button, small) { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tall .fin-vehicles .num.net { grid-area: 1 / 3; padding: 0; font-size: 1.0625rem; }
+.tall .fin-vehicles .num:not(.net) { padding: 0; font-size: 0.875rem; text-align: left; }
+.tall .fin-vehicles .num:not(.net):nth-child(3) { text-align: center; }
+.tall .fin-vehicles .num.fin-paid { text-align: right; }
+.tall .fin-vehicles .num[data-label]::before { content: attr(data-label) ' '; color: var(--muted); }
+.tall .fin-vehicles tfoot > tr { position: sticky; bottom: 0; background: var(--panel); box-shadow: inset 0 1px 0 var(--line); }
+
+/* ranking: só a medida escolhida, com as outras a um toque */
+.compact .rank-lead { margin-bottom: 0.4rem; }
+.tall .ranking table, .tall .ranking :is(thead, tbody) { display: block; }
+.tall .rank-scroll { overflow-x: hidden; }
+.tall .ranking thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.tall .ranking thead tr { display: flex; flex-wrap: wrap; gap: 0.35rem; padding-bottom: 0.6rem; }
+.tall .ranking thead th { position: static; padding: 0; background: none; box-shadow: none; }
+.tall .ranking thead th:not(.num) { display: none; }
+.tall .ranking thead th.num { display: block; }
+.tall .ranking thead button { height: 2.3rem; padding: 0 0.7rem; border-radius: 0.3rem; background: var(--raised); }
+.tall .ranking thead button.on { background: var(--accent); color: var(--accent-ink); }
+.tall .ranking thead button svg { display: none; }
+.tall .ranking tbody tr { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr) auto; align-items: center; column-gap: 0.4rem; min-height: 3.75rem; }
+.tall .ranking tbody :is(td, th) { width: auto; max-width: none; height: auto; padding: 0.35rem 0.4rem; }
+.tall .ranking tbody td.num:not(.on) { display: none; }
+.tall .ranking tbody td.num.on { display: block; font-size: 1.0625rem; }
+.wide .ranking :is(.rank-road, .rank-stations) { display: table-cell; }
+.wide .ranking :is(th, td) { padding-inline: 0.45rem; }
+.wide .ranking thead button { white-space: normal; line-height: 1.15; text-align: right; }
+.tall .rank-profit > span { min-width: 0; }
+
+/* oficina: tudo numa rolagem só, com o trem sempre à vista em cima e a compra embaixo */
+.compact .modal.workshop { padding-bottom: 0; }
+.compact .ws { overflow-y: auto; overscroll-behavior: contain; margin: 0 -0.9rem; padding: 0 0.9rem; }
+.compact .ws-train { --car: 4.2rem; position: sticky; z-index: 3; top: 0; height: 7rem; margin-top: 0; padding: 0.5rem 0.6rem; box-shadow: 0 0 0 0.35rem var(--panel); }
+.compact .ws-train.is-long { --car: 3.1rem; }
+.compact .ws-bar { flex-wrap: wrap; gap: 0.4rem 0.8rem; padding: 0.45rem 0; }
+.compact .ws-acts { flex-wrap: wrap; }
+.tall .ws-acts { width: 100%; margin: 0; }
+.tall .ws-acts .btn { flex: 1; padding-inline: 0.5rem; }
+.tall .ws-acts select { width: 100%; }
+.compact .ws-specs { grid-template-columns: 1fr 1fr; height: auto; }
+.compact .ws-specs > div { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; padding: 0.45rem 0.65rem; }
+.compact .ws-specs dt { flex: none; }
+.compact .ws-specs dd { font-size: 1rem; text-align: right; white-space: nowrap; }
+.compact .ws-specs small { display: none; }
+.compact .ws-specs .ws-loads { grid-column: 1 / -1; }
+.compact .ws-specs .ws-loads dd { justify-content: flex-end; font-size: 0.875rem; white-space: normal; }
+/* deitado: o trem de um lado, a loja rolando do outro */
+.wide .ws { display: grid; grid-template: minmax(4rem, 1fr) auto auto auto / minmax(0, 1fr) minmax(0, 1fr); column-gap: 0.9rem; overflow: hidden; }
+.wide .ws-train { --car: 3.4rem; position: relative; height: auto; box-shadow: none; }
+.wide .ws-train.is-long { --car: 2.7rem; }
+.wide .ws-acts { width: 100%; margin: 0; }
+.wide .ws-acts select { flex: 1 1 100%; }
+.wide .ws-acts .btn { flex: 1; padding-inline: 0.4rem; }
+/* com uma peça escolhida, os comandos dela tomam o lugar do desempenho */
+.wide .ws-bar:has(.ws-acts) + .ws-specs { display: none; }
+.compact .ws-shop { flex: none; min-height: 0; overflow: visible; }
+.compact .ws-shop header { flex-wrap: wrap; }
+.tall .ws-shop header select { order: 3; width: 100%; }
+.compact .ws-shop section { display: block; }
+.compact .ws-shop h4 { padding: 0.5rem 0 0.35rem; }
+.compact .ws-part { min-height: 4rem; }
+.wide .ws-shop { grid-area: 1 / 2 / 4 / 3; margin-top: 0; overflow-y: auto; overscroll-behavior: contain; }
+.wide .ws-shop header h3 { display: none; }
+.wide .ws-shop header select { flex: 1 1 7rem; min-width: 0; order: 3; }
+.wide .ws-shop header .seg { margin-right: auto; }
+.wide .ws-shop header .seg button { min-width: 2.1rem; padding: 0 0.3rem; }
+.compact .ws footer { position: sticky; z-index: 3; bottom: 0; flex-wrap: wrap; gap: 0.5rem 0.8rem; margin: 0.8rem -0.9rem 0; padding: 0.6rem calc(0.9rem + var(--sar)) calc(0.7rem + var(--sab)) calc(0.9rem + var(--sal)); background: var(--panel); box-shadow: 0 -1px 0 var(--line); }
+.tall .ws footer > span { flex: 1 1 60%; flex-wrap: wrap; gap: 0 0.8rem; }
+.tall .ws-go { flex: 1 1 100%; min-height: 3rem; }
+.tall .ws-deal { flex: 1 1 100%; }
+.wide .ws footer { grid-column: 1 / -1; position: static; margin-top: 0.6rem; padding-top: 0.5rem; }
+/* celular pequeno deitado: só o que se usa */
+@media (max-height: 360px) {
+  .wide .ws { grid-template-rows: minmax(3.4rem, 1fr) auto auto auto; }
+  .wide .ws-train { padding-block: 0.3rem; }
+  .wide .ws-bar { min-height: 0; }
+  .wide .ws-bar > :is(b, .muted) { display: none; }
+  .wide .ws-specs { margin-top: 0.4rem; }
+  .wide .ws-specs > div { gap: 0.3rem; padding: 0.3rem 0.5rem; }
+  .wide .ws-specs :is(dt, dd) { font-size: 0.875rem; white-space: nowrap; }
+}
+
+/* ------------------------------------------------------------ celular: cabine e foto */
+
+.compact .ride-bar, .compact .photo-bar { bottom: calc(var(--sab) + var(--edge)); }
+.tall .ride-bar { left: var(--edge); right: var(--edge); display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; max-width: 30rem; margin: 0 auto; padding: 0.6rem; transform: none; }
+.tall .ride-who { min-width: 0; }
+.tall .ride-who b { max-width: none; }
+.tall .ride-speed { padding: 0; border: 0; }
+.tall .ride-to { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 0.8rem; width: auto; padding: 0; border: 0; }
+.tall .ride-to small { flex: none; }
+.tall .ride-bar .btn { justify-content: center; min-height: 2.75rem; }
+.compact .ride-bar .btn + .btn { margin-left: 0; }
+.wide .ride-bar { gap: 0.6rem; }
+.wide .ride-to { width: 11rem; }
+.compact .photo-bar { width: max-content; max-width: calc(100% - 2 * var(--edge)); }
+
+/* interface grande em celular estreito */
+@media (max-width: 380px) {
+  .phone-top .sky-clock svg { display: none; }
+  .phone-top .clock-face { padding-left: 0.7rem; }
+  .strip-options { gap: 0.5rem; }
+  .strip-options .stepper button { width: 2.2rem; }
+}

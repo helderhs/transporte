@@ -449,7 +449,7 @@ kbd {
 /* o que é de outra companhia */
 .owned { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; padding: 0.45rem 0.65rem; border-radius: 0.3rem; background: var(--sunk); }
 .owned i { flex: none; width: 0.85rem; height: 0.85rem; border-radius: 0.2rem; }
-.veh-running { margin-top: 0.35rem; font-size: 0.875rem; }
+.veh-running { margin: 0.35rem 0 0.6rem; font-size: 0.875rem; }
 
 /* abas dentro da frota */
 .fleet-tabs { flex: none; display: flex; gap: 2px; margin: 0.15rem 0.5rem 0.2rem; padding: 2px; border-radius: 0.35rem; background: var(--sunk); }
@@ -471,14 +471,16 @@ kbd {
 .fleet-tabs .kind-rail { color: #7fbaf5; }
 .fleet-tabs .kind-road { color: #f3b04f; }
 
-/* quem está parado: a linha só existe quando há alguém, e cada botão filtra a lista */
-.fleet-idle { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin: 0.3rem 0.5rem 0.1rem; padding-left: 0.5rem; color: var(--muted); font-size: 0.875rem; }
+/* quem está parado ou travado: sempre à vista, numa linha só, e cada botão filtra a lista */
+.fleet-idle { flex: none; display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.3rem 0.5rem 0.1rem; }
 .fleet-idle button {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  justify-content: center;
+  gap: 0.25rem;
   height: 1.7rem;
-  padding: 0 0.45rem;
+  padding: 0 0.2rem;
   border-radius: 1rem;
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--text);

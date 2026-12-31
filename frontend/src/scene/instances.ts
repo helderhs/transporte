@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { settle } from './dispose';
 import type { SceneryResult } from './scenery';
 
 /** Esfera em volta de todas as cópias. A conta do Three passa pela geometria de cada uma: com 300 mil cópias, trava o carregamento. */
@@ -220,6 +221,7 @@ export class FarScenery {
       c.meshes.push(out);
       c.group.add(out);
     }
+    settle(c.group);
     c.stale = false;
   }
 

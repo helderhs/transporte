@@ -3,12 +3,13 @@ import type { ReactNode } from 'react';
 import { GAP_MAX, GAP_MIN, type SignalKind } from '@engine/rail/signalPlan';
 import { COST } from '@engine/world/construction';
 import { DIG_COST, FILL_COST, TERRAFORM_COST } from '@engine/world/terraform';
+import { say } from '../device';
 import { fmtMoney } from '../format';
 import { ReliefScale } from './ReliefScale';
 import type { GameUIState, Tool } from '../types';
 import { BridgeIcon, DozerIcon, GarageIcon, RailIcon, RoadIcon, RoadStopIcon, SignalIcon, StationIcon, TerrainIcon, TrainShedIcon, TunnelIcon } from './icons';
 
-interface ToolDef {
+export interface ToolDef {
   id: Tool;
   label: string;
   key: string;
@@ -20,7 +21,7 @@ interface ToolDef {
 
 const each = (v: number, unit: string) => `${fmtMoney(v)} por ${unit}`;
 
-const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: ToolDef[] }[] = [
+export const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: ToolDef[] }[] = [
   {
     id: 'nav',
     label: 'Mapa',
@@ -63,6 +64,9 @@ const SIGNAL_HINTS: Record<SignalKind, string> = {
   erase: 'Clique num sinal ou arraste pela via.',
 };
 
+/** A ferramenta ligada e o grupo dela. */
+export const toolOf = (id: Tool) => GROUPS.flatMap((g) => g.tools.map((tool) => ({ tool, group: g }))).find((t) => t.tool.id === id)!;
+
 export interface BuildDockProps {
   ui: GameUIState;
   onTool: (t: Tool) => void;
@@ -72,6 +76,9 @@ export interface BuildDockProps {
   onRotateAxis: () => void;
   onRoadStopKind: (k: 'bus' | 'truck') => void;
   onTerraMode: (m: 'raise' | 'lower' | 'level') => void;
+  /** no toque: faz a obra desenhada, ou desiste dela */
+  onFinish: () => void;
+  onDrop: () => void;
 }
 
 function Choice<T extends string | number>({ value, options, onPick }: { value: T; options: [T, ReactNode][]; onPick: (v: T) => void }) {
@@ -86,9 +93,9 @@ function Choice<T extends string | number>({ value, options, onPick }: { value: 
   );
 }
 
-/** Faixa acima da barra: opções da ferramenta ligada, como usar e quanto custa. */
-function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
-  const { ui, tool } = p;
+/** Opções da ferramenta ligada, como usar e quanto custa. */
+export function toolSetup(p: BuildDockProps, tool: ToolDef): { options: ReactNode; hint: string; price?: string } {
+  const { ui } = p;
   let hint = tool.hint;
   let price = tool.price;
   let options: ReactNode = null;
@@ -155,25 +162,51 @@ function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
     );
   }
 
+  return { options, hint: say(hint), price };
+}
+
+/** No toque, a obra desenhada fica à espera destes dois botões: o dedo cobre o lugar e erra mais que o mouse. */
+export function WorkButtons({ ui, onFinish, onDrop }: Pick<BuildDockProps, 'ui' | 'onFinish' | 'onDrop'>) {
+  const tag = ui.cursorTag;
+  const verb = ui.tool === 'demolish' || (ui.tool === 'signal' && ui.signalKind === 'erase') ? 'Demolir' : ui.tool === 'signal' ? 'Colocar' : ui.tool === 'terraform' ? 'Fazer' : 'Construir';
+  // de uma linha comprida com um trecho impossível, o resto ainda se faz
+  const what = tag?.part ? `${verb} o resto` : verb;
+  const price = tag?.part ? fmtMoney(tag.part) : tag?.text.startsWith('R$') ? tag.text : '';
+  return (
+    <div className="work-btns">
+      <button className="btn" onClick={onDrop}>Desistir</button>
+      <button className="btn main" disabled={!tag?.go} onClick={onFinish}>
+        {what}
+        {price && <b>{price}</b>}
+      </button>
+    </div>
+  );
+}
+
+/** Faixa acima da barra: opções da ferramenta ligada, como usar e quanto custa. */
+function ToolBar(p: BuildDockProps & { tool: ToolDef }) {
+  const { ui, tool } = p;
+  const { options, hint, price } = toolSetup(p, tool);
   return (
     <div className={`toolbar panel ${options ? 'has-options' : ''} ${tool.id === 'signal' ? 'wide' : ''}`}>
       <b className="toolbar-name">{tool.label}</b>
       {options}
       <span className="toolbar-hint">{hint}</span>
       {price && <span className="toolbar-price">{price}</span>}
+      {ui.pending && <WorkButtons {...p} />}
     </div>
   );
 }
 
 export function BuildDock(p: BuildDockProps) {
   const { ui, onTool } = p;
-  const active = GROUPS.flatMap((g) => g.tools.map((tool) => ({ tool, group: g.id }))).find((t) => t.tool.id === ui.tool);
+  const active = toolOf(ui.tool);
 
   return (
-    <div className={`dock-wrap g-${active?.group}`}>
+    <div className={`dock-wrap g-${active.group.id}`}>
       {(ui.reliefScale || ui.tool !== 'pan') && (
         <div className="dock-top">
-          {active && ui.tool !== 'pan' && <ToolBar {...p} tool={active.tool} />}
+          {ui.tool !== 'pan' && <ToolBar {...p} tool={active.tool} />}
           {ui.reliefScale && <ReliefScale scale={ui.reliefScale} />}
         </div>
       )}
@@ -189,7 +222,7 @@ export function BuildDock(p: BuildDockProps) {
                   <kbd>{t.key}</kbd>
                   <span className="dock-tip panel" role="tooltip">
                     <b>{t.label}</b>
-                    {t.hint}
+                    {say(t.hint)}
                     {t.price && <em>{t.price}</em>}
                   </span>
                 </button>

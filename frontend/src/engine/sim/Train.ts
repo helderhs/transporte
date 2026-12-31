@@ -73,6 +73,8 @@ const TURN_AFTER = 25;
 const BACK_AFTER = 6;
 /** segundos até avisar o jogador de que os trens se travaram */
 const STUCK_AFTER = 40;
+/** Tempo (`stuckFor`, em segundos) a partir do qual trem, ônibus ou caminhão conta como travado: 20 minutos, a pedido do jogador. */
+export const STUCK_TIME = 20 * 60;
 /** tempo que os destroços ficam nos trilhos */
 export const CRASH_TIME = 9;
 
@@ -147,6 +149,11 @@ export class Train {
   /** segundos parado em sinal vermelho */
   waiting = 0;
   held = 0;
+  /** segundos sem chegar mais perto do destino por falta de passagem (ver `countStuck`) */
+  stuckFor = 0;
+  /** destino da ordem atual e o mais perto dele que o trem já esteve (tiles de trilho) */
+  private aim = '';
+  private nearest = Infinity;
   /** sem ordens: esperar até encher nas estações que fornecem a carga */
   fullLoad = false;
   /** lista de ordens (vazia = para em toda estação, como antes) */
@@ -385,6 +392,38 @@ export class Train {
     this.lost = false;
     this.pbsWait = false;
     if (this.state === 'load') this.readLoadMode();
+  }
+
+  /**
+   * Há quanto tempo o trem não acha passagem. Parado num sinal ele às vezes dá meia-volta e tenta de novo, o que zera `waiting`; aqui
+   * só zera quem chega mais perto do destino das ordens, para numa estação ou fica guardado. Ir à revisão e voltar para a mesma fila
+   * também não é avançar. A distância é vista uma vez por dia (2 s).
+   */
+  countStuck(dt: number, newDay: boolean) {
+    this.stuckFor += dt;
+    const away = this.serviceDepot >= 0;
+    if (this.stopped || this.state === 'load' || (this.lost && !away)) {
+      this.stuckFor = 0;
+      this.nearest = Infinity;
+      return;
+    }
+    // voltando para dar passagem, o caminho que ele guarda não é o do destino
+    if (!newDay || away || this.state !== 'run' || this.yielding === 'turn' || this.yielding === 'back') return;
+    const { goal } = this;
+    const rest = this.route.length ? this.route : this.best;
+    if (!goal || !rest.length) {
+      if (!this.waiting) this.stuckFor = 0;
+      return;
+    }
+    const left = this.chainLen() - this.head + routeLength(this.ahead) + routeLength(rest);
+    const aim = `${goal.kind} ${goal.id}`;
+    if (aim !== this.aim) {
+      this.aim = aim;
+      this.nearest = left;
+    } else if (left < this.nearest - 1) {
+      this.nearest = left;
+      this.stuckFor = 0;
+    }
   }
 
   /** Está parado na estação da ordem atual? Falso quando o jogador escolheu outra ordem com ele já na plataforma. */
@@ -1066,6 +1105,7 @@ function stopDistance(w: World, t: Train): { d: number; kind: StopKind } {
 export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: readonly Train[], eco: Economy): ArrivalEvent | null {
   if (t.state === 'crashed') {
     t.timer -= dt;
+    t.stuckFor = 0;
     return null;
   }
   t.work = 0;
@@ -1074,10 +1114,12 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   if (t.pbsRetry > 0) t.pbsRetry -= dt;
   if (t.waiting > 0 || t.home.length || t.yielding) t.held += dt;
   const day = Math.floor(eco.day);
-  if (day !== t.lastDay) {
+  const newDay = day !== t.lastDay;
+  if (newDay) {
     t.lastDay = day;
     t.daily(w, eco.day, rng);
   }
+  t.countStuck(dt, newDay);
 
   // ordem condicional na vez (ex.: o jogador pulou para ela): resolve
   if (t.order?.kind === 'jump') resolveJumps(t, t.condCtx(eco.day));

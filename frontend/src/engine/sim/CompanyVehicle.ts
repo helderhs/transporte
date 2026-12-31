@@ -203,6 +203,8 @@ export class CompanyVehicle extends RoadVehicle {
   cur = 0;
   /** parado pelo jogador */
   stopped = true;
+  /** segundos sem sair do quadro por falta de passagem: numa cancela que não abre, ou no portão da garagem */
+  stuckFor = 0;
   // ---- horário (timetable)
   autofill = false;
   lateness = 0;
@@ -468,6 +470,8 @@ export class CompanyVehicle extends RoadVehicle {
       this.lastDay = di;
       this.daily(w, day, rng);
     }
+    this.stuckFor += dt;
+    if (this.stopped || this.state === 'load' || (this.state === 'service' && this.timer > 0)) this.stuckFor = 0;
     if (this.state === 'broken') {
       this.timer -= dt;
       if (this.timer <= 0) this.state = 'run';
@@ -510,10 +514,12 @@ export class CompanyVehicle extends RoadVehicle {
       this.vel = 0;
       return null;
     }
-    const i = w.idx(this.x, this.y);
+    const { x, y } = this;
+    const i = w.idx(x, y);
     const atStop = this.target >= 0 && this.t < 0.5 && this.onBridge < 0 && w.obj[i] === Obj.RoadStop && w.station[i] === this.target;
-    if (this.drive(w, dt * w.settings.roadSpeed, rng, traffic, atStop ? 0.5 : Infinity)) return this.arrive(w, eco);
-    return null;
+    const there = this.drive(w, dt * w.settings.roadSpeed, rng, traffic, atStop ? 0.5 : Infinity);
+    if (this.x !== x || this.y !== y) this.stuckFor = 0;
+    return there ? this.arrive(w, eco) : null;
   }
 
   /** Carrega aos poucos; retorna true quando já pode partir. */

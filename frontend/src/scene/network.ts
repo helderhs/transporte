@@ -459,6 +459,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const gate = buildCrossingGate3D(group, i, x, y, track === 1 << TRACK_X, zOf(x + 0.5, y + 0.5));
         gates.push(gate);
         for (const o of [gate.barA, gate.barB, gate.lampA, gate.lampB]) live.add(o);
+        gate.barA.userData.moves = gate.barB.userData.moves = true;
       }
 
       if (o === Obj.Station) {

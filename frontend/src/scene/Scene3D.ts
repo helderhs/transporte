@@ -31,7 +31,7 @@ import type { Order } from '@engine/sim/orders';
 import type { RoadVehicle } from '@engine/sim/RoadVehicle';
 import { waitsFor } from '@engine/sim/pbs';
 import { closedSignals, railNet, SIG_BOTH } from '@engine/sim/signals';
-import { crossingAhead, KMH_PER_TILE, Train } from '@engine/sim/Train';
+import { crossingAhead, KMH_PER_TILE, STUCK_TIME, Train } from '@engine/sim/Train';
 import {
   adjacentStation,
   checkDepot,
@@ -95,9 +95,10 @@ import type {
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSign, type PreviewSpot, type PreviewTile } from './buildOverlay';
 import type { PreviewArrow, PreviewModel, PreviewSpan } from './ghost';
 import { Motion, type Body, type Spot } from './motion';
-import { AutoGraphics, GRAPHICS, type GraphicsLevel, type GraphicsPref } from './graphics';
+import { TOUCH } from '../device';
+import { AutoGraphics, GRAPHICS, pixelRatioFor, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
-import { CHUNK_SIZE, chunkBounds, type TileBounds } from './dispose';
+import { CHUNK_SIZE, chunkBounds, settle, type TileBounds } from './dispose';
 import { SPAN_MAX, spanTile } from './bridges';
 import { setLiveries, setLiveryNight } from './livery';
 import { mapWays, paintMinimap, type MapData, type MapSpot, type MapWays } from './minimap';
@@ -135,6 +136,7 @@ import { WorldLife } from './life';
 import { SmokeSystem } from './smoke';
 import { SpinnerRenderer } from './spinners';
 import { buildTerrain, ELEV, type TerrainResult } from './terrain';
+import { TouchControl, type TouchActions } from './touch';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import { updateRelief } from './relief';
 import { WIND_TIME } from './wind';
@@ -154,6 +156,19 @@ const TRAIN_LIFT = 0.014;
 /** segundos de jogo entre uma nuvem de fumaça e outra, e a distância da câmera em que ela já não se vê */
 const SMOKE_BEAT = 0.08;
 const SMOKE_DIST = 220;
+
+/** O tile sob o mouse ou o dedo, e o ponto exato dentro dele. */
+interface HoverTile {
+  fx: number;
+  fy: number;
+  x: number;
+  y: number;
+}
+
+/** tocando até esta distância (px) da ponta de uma obra que espera, é ela que o dedo pega */
+const GRAB = 40;
+/** a esta distância da borda livre, o mapa anda enquanto se desenha (px) */
+const EDGE_PX = 56;
 
 interface LabelAnchor {
   /** `town_<id>`, `st_<id>` ou `ind_<id>` */
@@ -304,7 +319,7 @@ export class Scene3D {
   private areaQueue: TileBounds[] = [];
   private graphics: GraphicsLevel = GRAPHICS.high;
   private graphicsPref: GraphicsPref = 'auto';
-  private autoGraphics = new AutoGraphics();
+  private autoGraphics = new AutoGraphics(TOUCH);
   private labelAnchors: LabelAnchor[] = [];
   private labelsLayer: HTMLDivElement;
   private popupsLayer: HTMLDivElement;
@@ -392,16 +407,28 @@ export class Scene3D {
   /** até onde a maquete da prévia chega na tela, para a etiqueta do cursor não cobri-la */
   private ghostEdge: { right: number; bottom: number } | null = null;
   private cursorEl: HTMLElement | null = null;
-  private hoverTile: { fx: number; fy: number; x: number; y: number } | null = null;
+  private hoverTile: HoverTile | null = null;
   private pointerScreen = { x: 0, y: 0 };
   /** o mouse está sobre o mapa (e não sobre um painel) */
   private pointerOver = false;
   /** de onde a câmera olhava quando o tile sob o mouse foi calculado */
   private aimedFrom = new THREE.Matrix4();
-  private dragStart: { fx: number; fy: number; x: number; y: number } | null = null;
+  private dragStart: HoverTile | null = null;
   private panDownScreen: { x: number; y: number } | null = null;
   /** botão do mouse apertado sobre o mapa */
   private dragging = false;
+  private touch: TouchControl;
+  /** a obra desenhada com o dedo espera o botão Construir (não há desfazer, e o dedo tampa o que se está fazendo) */
+  private confirmWork = true;
+  /** obra desenhada, esperando a confirmação */
+  private pending = false;
+  /** em volta de que tile as setas de túnel foram procuradas */
+  private scouted = { x: -1, y: -1 };
+  /** a obra que esperava antes de o dedo encostar: volta se era só para mexer no mapa */
+  private kept: { start: HoverTile; end: HoverTile } | null = null;
+  /** quanto a interface cobre de cada lado do mapa (px) e quanto o meio da vista já se afastou por isso */
+  private cover = { top: 0, right: 0, bottom: 0, left: 0 };
+  private lens = { x: 0, y: 0 };
   private toolArea: number[] | null = null;
   private hoverData: HoverTileData | null = null;
 
@@ -510,23 +537,15 @@ export class Scene3D {
       MIDDLE: THREE.MOUSE.ROTATE,
       RIGHT: THREE.MOUSE.ROTATE,
     };
-    this.controls.touches = {
-      ONE: THREE.TOUCH.PAN,
-      TWO: THREE.TOUCH.DOLLY_ROTATE,
-    };
+    // o toque é todo do `TouchControl`: aqui não vale nada
+    this.controls.touches = {};
     this.controls.maxPolarAngle = Math.PI * 0.44;
     this.controls.minPolarAngle = 0.2;
     this.controls.minDistance = 3.6;
     this.controls.maxDistance = 380;
     this.controls.autoRotateSpeed = 0.7;
-    this.controls.addEventListener('start', () => {
-      this.followKey = null;
-      this.flyTarget = null;
-      if (this.autoOrbit) {
-        this.autoOrbit = false;
-        this.controls.autoRotate = false;
-      }
-    });
+    this.controls.addEventListener('start', this.cameraTaken);
+    this.touch = new TouchControl(this.camera, this.controls, this.renderer.domElement, this.touchActions());
 
     this.composer = new EffectComposer(this.renderer);
     // quem suaviza as bordas é o MSAA do alvo do pós-processamento (o antialias do canvas não valeria aqui)
@@ -583,6 +602,7 @@ export class Scene3D {
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
     dom.addEventListener('pointerleave', this.onPointerLeave);
     dom.addEventListener('wheel', this.onWheel, { passive: true });
     dom.addEventListener('dblclick', this.onDoubleClick);
@@ -633,7 +653,7 @@ export class Scene3D {
     const { game, focus } = Game.create(seed, { ...SOLO }, true);
     game.world.companies[0].color = this.companyColor;
     this.adopt(new SoloSession(game), focus);
-    this.toast('news', 'Duas linhas já estão rodando', 'Clique num trem, numa cidade ou numa estação para abrir. Esc abre o menu; ? mostra os controles.', 7000);
+    this.toast('news', 'Duas linhas já estão rodando', TOUCH ? 'Toque num trem, numa cidade ou numa estação para abrir. O menu fica no alto, à esquerda.' : 'Clique num trem, numa cidade ou numa estação para abrir. Esc abre o menu; ? mostra os controles.', 7000);
   }
 
   /** Passa a mostrar este mundo, olhando para `focus`. */
@@ -648,7 +668,9 @@ export class Scene3D {
     const fz = focus.y + 0.5;
     const fy = this.world.surfaceZ(fx, fz) * ELEV;
     this.controls.target.set(fx, fy, fz);
-    this.camera.position.set(fx + 22, fy + 16, fz + 24);
+    // na tela em pé cabe pouco mapa de lado a lado: começa mais de longe
+    const far = this.camera.aspect < 1 ? 1.4 : 1;
+    this.camera.position.set(fx + 22 * far, fy + 16 * far, fz + 24 * far);
     this.controls.update();
     this.emitUI();
   }
@@ -661,6 +683,7 @@ export class Scene3D {
     this.closePanels();
     this.flyTarget = null;
     this.dragStart = null;
+    this.pending = false;
     this.hoverTile = null;
     this.buildOverlay.clear();
     this.vehPoses.clear();
@@ -757,6 +780,7 @@ export class Scene3D {
       const net = buildNetwork(this.world, this.tex, b);
       this.networkChunks.set(key, net);
       this.networkGroup.add(net.group);
+      settle(net.group);
       for (const [kind, list] of Object.entries(net.props)) this.pools[kind as PropKind].set(key, list);
       if (level !== undefined) net.setDetail(level);
     }
@@ -769,6 +793,7 @@ export class Scene3D {
       const sc = buildScenery(this.world, this.tex, this.terrain.sampleVisualY, b);
       this.sceneryChunks.set(key, sc);
       this.sceneryGroup.add(sc.group);
+      settle(sc.group);
       if (level !== undefined) sc.setDetail(level);
       this.far.invalidate(key);
     }
@@ -849,6 +874,7 @@ export class Scene3D {
     const x1 = Math.min(N - 1, d.x1 + margin);
     const y1 = Math.min(N - 1, d.y1 + margin);
     this.terrain.updateArea({ x0, y0, x1, y1 });
+    settle(this.terrain.group);
     paintMinimap(this.world, this.minimapCanvas, this.relief, { x0, y0, x1, y1 });
     this.minimapWays = null;
     const chunksPerSide = Math.ceil(N / CHUNK_SIZE);
@@ -897,6 +923,9 @@ export class Scene3D {
     this.far = new FarScenery(chunksPerSide);
     this.worldRoot.add(this.terrain.group, this.networkGroup, this.sceneryGroup, this.far.group);
     for (const p of Object.values(this.pools)) this.worldRoot.add(p.group);
+    settle(this.terrain.group);
+    // quem está em cima também precisa estar parado, senão tudo embaixo é refeito
+    for (const o of [this.scene, this.worldRoot, this.networkGroup, this.sceneryGroup, this.far.group]) o.matrixAutoUpdate = false;
     for (let cy = 0; cy < chunksPerSide; cy++) {
       for (let cx = 0; cx < chunksPerSide; cx++) this.rebuildChunk(cx, cy);
     }
@@ -1205,6 +1234,7 @@ export class Scene3D {
     const m = this.photo ? null : this.hoverTile;
     if (!m) {
       this.buildOverlay.clear();
+      this.scoutTunnels();
       this.ghostEdge = null;
       this.toolArea = null;
       this.showArea();
@@ -1226,11 +1256,13 @@ export class Scene3D {
     let lanes: Seg[][] = [];
     let tag: CursorTagData | null = null;
     let area: ReturnType<Economy['catchmentFor']> | null = null;
+    /** o que ainda dá para fazer de uma obra com erro no meio */
+    let part = 0;
 
     const costTag = (base: number, reason?: string, sub?: string): CursorTagData | null => {
       if (reason) return { text: reason, kind: 'error' };
       const cost = buildPrice(w.settings, base);
-      if (cost > 0) return { text: fmtMoney(cost), sub, kind: cost <= w.money ? 'cost' : 'error' };
+      if (cost > 0) return { text: fmtMoney(cost), sub, kind: cost <= w.money ? 'cost' : 'error', poor: cost > w.money };
       return null;
     };
 
@@ -1262,6 +1294,7 @@ export class Scene3D {
           else if (!c.ok) err ??= c.reason;
         }
         tag = costTag(cost, err, 'Trilhos');
+        if (err) part = buildPrice(w.settings, cost);
         break;
       }
 
@@ -1287,6 +1320,11 @@ export class Scene3D {
           }
         }
         tag = this.signalTag(p);
+        // virar ou refazer é de graça, e ainda assim é obra
+        if (!p.reason) {
+          tag.poor = tag.kind === 'error';
+          tag.go = !tag.poor && p.spots.some((s) => s.was !== s.now);
+        }
         break;
       }
 
@@ -1378,6 +1416,7 @@ export class Scene3D {
           tag = costTag(cost, err, more ? `${size}, o máximo por vez. Para continuar, encoste outra` : list.length > 1 ? size : 'Estação');
           area = this.eco.catchmentFor(list, 'rail');
           if (tag && !err) tag.lines = this.cargoLines(area, 'rail');
+          if (err) part = buildPrice(w.settings, cost);
         }
         break;
       }
@@ -1414,6 +1453,7 @@ export class Scene3D {
         }
         if (!plan.length) tiles.push({ x: m.x, y: m.y, color: 0xf5c04e, alpha: 0.2 });
         tag = costTag(cost, err, 'Estrada');
+        if (err) part = buildPrice(w.settings, cost);
         break;
       }
 
@@ -1475,7 +1515,8 @@ export class Scene3D {
           else err ??= c.reason;
         }
         // aqui o preço já veio com o multiplicador do mundo
-        tag = err ? costTag(0, err) : cost ? { text: fmtMoney(cost), sub: 'Demolir', kind: cost <= w.money ? 'cost' : 'error' } : null;
+        tag = err ? costTag(0, err) : cost ? { text: fmtMoney(cost), sub: 'Demolir', kind: cost <= w.money ? 'cost' : 'error', poor: cost > w.money } : null;
+        if (err) part = cost;
         break;
       }
     }
@@ -1487,7 +1528,25 @@ export class Scene3D {
     this.placeCursorTag();
     this.toolArea = area?.tiles ?? null;
     this.showArea();
+    if (tag && part > 0) tag.part = part;
+    if (tag) tag.go ??= tag.kind === 'cost' || part > 0;
     this.cursorTag = tag;
+  }
+
+  /** No toque não há mouse passeando: as setas de onde cabe um túnel aparecem em volta do meio da vista. */
+  private scoutTunnels() {
+    const at = this.viewTile;
+    if (!at || this.tool !== 'tunnel' || this.photo) return;
+    const spots = tunnelsNear(this.world, at.fx, at.fy, TUNNEL_SPOTS).map((s) => ({ x: s.x0, y: s.y0, dir: s.dir, level: s.h }));
+    this.buildOverlay.render(this.world, [], [], [], [], [], [], spots, [], [], false, []);
+  }
+
+  /** O tile no meio da vista, que no toque faz as vezes do que estaria sob o mouse (null = há mouse). */
+  private get viewTile(): HoverTile | null {
+    const { x: fx, z: fy } = this.controls.target;
+    const x = Math.floor(fx);
+    const y = Math.floor(fy);
+    return TOUCH && this.world.inside(x, y) ? { fx, fy, x, y } : null;
   }
 
   /** Borda direita e de baixo, em pixels, do que a prévia ocupa na tela. */
@@ -1814,7 +1873,7 @@ export class Scene3D {
     for (const [id, e] of this.vehPoses) {
       if ((id[0] !== 't' && id[0] !== 'r') || e.hidden) continue;
       const p = this.projTmp.set(e.x, e.z + 0.2, e.y);
-      const reach = Math.max(10, (0.34 * pxPerUnit) / this.camera.position.distanceTo(p));
+      const reach = Math.max(TOUCH ? 22 : 10, (0.34 * pxPerUnit) / this.camera.position.distanceTo(p));
       p.project(this.camera);
       if (p.z > 1) continue;
       const d = Math.hypot(r.left + (p.x * 0.5 + 0.5) * r.width - clientX, r.top + (-p.y * 0.5 + 0.5) * r.height - clientY);
@@ -1917,6 +1976,7 @@ export class Scene3D {
   // ------------------------------------------------------------ eventos de input
 
   private onPointerMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return this.touch.move(e);
     if (this.rideKey) {
       if (e.buttons) this.rider.drag(e.clientX - this.pointerScreen.x, e.clientY - this.pointerScreen.y);
       this.pointerScreen = { x: e.clientX, y: e.clientY };
@@ -1950,6 +2010,16 @@ export class Scene3D {
     if (!this.cursorEl) return;
     let x = this.pointerScreen.x + 18;
     let y = this.pointerScreen.y + 14;
+    if (this.touch.drawing) {
+      // acima do dedo, que tampa o que está embaixo dele (e abaixo, se não couber)
+      const half = this.cursorEl.offsetWidth / 2;
+      const tall = this.cursorEl.offsetHeight;
+      x = THREE.MathUtils.clamp(this.pointerScreen.x - half, 8, Math.max(8, this.host.clientWidth - half * 2 - 8));
+      y = this.pointerScreen.y - 64 - tall;
+      if (y < this.cover.top + 6) y = this.pointerScreen.y + 60;
+      this.cursorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      return;
+    }
     if (this.ghostEdge) {
       // sai de cima da maquete pelo lado mais curto; se ela for grande demais, fica junto do mouse
       const right = this.ghostEdge.right + 8 - x;
@@ -1978,6 +2048,7 @@ export class Scene3D {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return this.touch.down(e);
     this.pointerScreen = { x: e.clientX, y: e.clientY };
     if (this.rideKey) {
       // arrastar vale mesmo passando por cima da barra ou saindo da janela
@@ -1999,6 +2070,7 @@ export class Scene3D {
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return this.touch.up(e);
     if (this.rideKey) {
       this.renderer.domElement.style.cursor = 'grab';
       return;
@@ -2030,7 +2102,179 @@ export class Scene3D {
     if (this.rideKey) this.rider.recenter();
   };
 
-  private onPointerLeave = () => {
+  private onPointerCancel = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') this.touch.lost(e);
+  };
+
+  /** O jogador pegou a câmera: ela larga o que estava fazendo sozinha. */
+  private cameraTaken = () => {
+    this.followKey = null;
+    this.flyTarget = null;
+    if (!this.autoOrbit) return;
+    this.autoOrbit = false;
+    this.controls.autoRotate = false;
+  };
+
+  // ------------------------------------------------------------ toque
+
+  private touchActions(): TouchActions {
+    const aim = (x: number, y: number) => {
+      this.pointerScreen = { x, y };
+      this.aimCursor();
+      this.placeCursorTag();
+    };
+    return {
+      riding: () => !!this.rideKey,
+      tooled: () => this.tool !== 'pan',
+      taken: this.cameraTaken,
+      look: (dx, dy) => this.rider.drag(dx, dy),
+      pinch: (k) => this.rider.zoom(-Math.log(k) * 900),
+      recenter: () => this.rider.recenter(),
+      floor: (x, y) => {
+        const at = this.pickTerrain(x, y);
+        return at ? this.world.surfaceZ(at.fx, at.fy) * ELEV : this.controls.target.y;
+      },
+      begin: (x, y) => {
+        const { dragStart, hoverTile, pending } = this;
+        this.kept = pending && dragStart && hoverTile ? { start: dragStart, end: hoverTile } : null;
+        const at = this.pickTerrain(x, y);
+        if (!at) return;
+        // pegou a ponta da obra que esperava: continua dali, em vez de começar outra
+        const grabbed = this.kept && this.nearOnScreen(this.kept.end, x, y, GRAB);
+        if (!grabbed) this.dragStart = { ...at };
+        this.pending = false;
+        this.pointerOver = true;
+        aim(x, y);
+        this.uiTimer = 0;
+      },
+      draw: (x, y) => this.pointerOver && aim(x, y),
+      end: () => {
+        this.pointerOver = false;
+        if (!this.dragStart || !this.hoverTile) return this.dropWork();
+        const own = this.tool === 'depot' || this.tool === 'raildepot' ? this.ownDepotAt(this.hoverTile) : false;
+        if (this.confirmWork && !own) this.pending = true;
+        else this.finishWork();
+        this.emitUI();
+      },
+      cancel: () => {
+        this.pointerOver = false;
+        const { kept } = this;
+        this.dragStart = kept?.start ?? null;
+        this.hoverTile = kept?.end ?? null;
+        this.pending = !!kept;
+        this.updatePreview();
+        this.emitUI();
+      },
+      tap: (x, y) => {
+        if (this.photo) return;
+        this.pointerScreen = { x, y };
+        this.tapInspect(x, y);
+        // o dedo já saiu: nada fica marcado embaixo dele
+        this.hoverTile = null;
+        this.updatePreview();
+        this.emitUI();
+      },
+    };
+  }
+
+  /** Este tile aparece perto daquele ponto da tela? */
+  private nearOnScreen(t: HoverTile, x: number, y: number, px: number) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const p = this.projTmp.set(t.fx, this.world.surfaceZ(t.fx, t.fy) * ELEV, t.fy).project(this.camera);
+    return p.z < 1 && Math.hypot(r.left + (p.x * 0.5 + 0.5) * r.width - x, r.top + (-p.y * 0.5 + 0.5) * r.height - y) < px;
+  }
+
+  private ownDepotAt(t: HoverTile) {
+    const w = this.world;
+    const i = w.idx(t.x, t.y);
+    return this.tool === 'depot' ? w.obj[i] === Obj.Depot && w.depots[w.objData[i]]?.owner === w.player : w.obj[i] === Obj.RailDepot && w.ownsRail(i);
+  }
+
+  /** O dedo é bem maior que a ponta do mouse: se não acertou nada, vale o que houver logo ao lado. */
+  private tapInspect(x: number, y: number) {
+    const hits = (tx: number, ty: number) => {
+      this.pointerScreen = { x: tx, y: ty };
+      this.hoverTile = this.pickTerrain(tx, ty);
+      if (this.orderPick) {
+        const t = this.orderPickTile();
+        return !!t && !!this.orderTargetAt(t.x, t.y);
+      }
+      return !!this.labelAt(tx, ty) || !!this.vehicleAt(tx, ty) || (!!this.hoverTile && this.inspectTiles(this.hoverTile.x, this.hoverTile.y).length > 0);
+    };
+    let found = hits(x, y);
+    for (const r of [13, 24]) for (let k = 0; k < 8 && !found; k++) found = hits(x + Math.cos((k * Math.PI) / 4) * r, y + Math.sin((k * Math.PI) / 4) * r);
+    if (!found) hits(x, y);
+    this.clickInspect();
+  }
+
+  setConfirmWork(on: boolean) {
+    this.confirmWork = on;
+  }
+
+  /** Faz a obra que esperava (botão Construir). */
+  finishWork() {
+    if (this.dragStart && this.hoverTile) this.commitTool();
+    this.dropWork();
+  }
+
+  /** Desiste da obra desenhada, sem largar a ferramenta. */
+  dropWork() {
+    this.pending = false;
+    this.dragStart = null;
+    this.hoverTile = null;
+    this.updatePreview();
+    this.emitUI();
+  }
+
+  /** Desenhando perto da borda, o mapa anda para lá: a obra pode ser maior que a tela. */
+  private edgeScroll(dt: number) {
+    const { x, y } = this.pointerScreen;
+    const { top, right, bottom, left } = this.cover;
+    const near = (d: number) => THREE.MathUtils.clamp((EDGE_PX - d) / EDGE_PX, 0, 1);
+    const sx = near(this.host.clientWidth - right - x) - near(x - left);
+    const sy = near(y - top) - near(this.host.clientHeight - bottom - y);
+    if (!sx && !sy) return;
+    const ahead = this.camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+    const step = this.camera.position.distanceTo(this.controls.target) * 0.55 * dt;
+    const move = new THREE.Vector3(-ahead.z * sx + ahead.x * sy, 0, ahead.x * sx + ahead.z * sy).multiplyScalar(step);
+    this.controls.target.add(move);
+    this.camera.position.add(move);
+  }
+
+  /** Quanto a interface cobre de cada lado do mapa: o meio da vista passa a ser o meio do que sobra. */
+  setCover(cover: { top: number; right: number; bottom: number; left: number }) {
+    this.cover = cover;
+  }
+
+  private aimLens(dt: number, plain: boolean) {
+    const { cover: c, lens } = this;
+    const x = plain ? 0 : (c.left - c.right) / 2;
+    const y = plain ? 0 : (c.top - c.bottom) / 2;
+    if (lens.x === x && lens.y === y) return;
+    const k = dt ? 1 - Math.exp(-dt * 9) : 1;
+    lens.x += (x - lens.x) * k;
+    lens.y += (y - lens.y) * k;
+    if (Math.hypot(x - lens.x, y - lens.y) < 0.5) this.lens = { x, y };
+    this.applyLens();
+  }
+
+  private applyLens() {
+    const { x, y } = this.lens;
+    const w = this.host.clientWidth;
+    const h = Math.max(1, this.host.clientHeight);
+    if (x || y) this.camera.setViewOffset(w, h, -x, -y, w, h);
+    else if (this.camera.view?.enabled) this.camera.clearViewOffset();
+  }
+
+  /** Botões de câmera de quem joga com uma mão só: valem enquanto apertados. */
+  holdCamera(key: 'q' | 'e' | 'up' | 'down' | 'in' | 'out', on: boolean) {
+    if (on) this.keys.add(key);
+    else this.keys.delete(key);
+  }
+
+  private onPointerLeave = (e?: PointerEvent) => {
+    // o dedo que sai da tela não leva junto a obra que espera
+    if (e?.pointerType === 'touch') return;
     this.pointerOver = false;
     this.hoverTile = null;
     this.cursorTag = null;
@@ -2044,7 +2288,8 @@ export class Scene3D {
     const h = Math.max(1, this.host.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const ratio = Math.min(window.devicePixelRatio || 1, this.graphics.pixelRatio);
+    this.applyLens();
+    const ratio = pixelRatioFor(this.graphics, w, h);
     this.renderer.setPixelRatio(ratio);
     this.composer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
@@ -2120,6 +2365,8 @@ export class Scene3D {
     this.tool = tool;
     if (tool !== 'pan') this.orderPick = false;
     this.dragStart = null;
+    if (TOUCH) this.hoverTile = null;
+    this.pending = false;
     this.stationTurned = false;
     this.controls.mouseButtons.LEFT = tool === 'pan' ? THREE.MOUSE.PAN : null as unknown as THREE.MOUSE;
     this.updatePreview();
@@ -3195,6 +3442,7 @@ export class Scene3D {
       profit: v.profit,
       ...earnings(v),
       stopped: v.stopped,
+      stuck: v.stuckFor >= STUCK_TIME,
       reliability: Math.round(v.reliability),
     };
     if (v instanceof Train) {
@@ -3381,6 +3629,8 @@ export class Scene3D {
       depot: this.buildDepotData(),
       hover: this.hoverData,
       cursorTag: this.cursorTag,
+      drawing: this.touch.drawing,
+      pending: this.pending,
       toasts: this.toasts,
       photo: this.photo,
       ride: this.rideKey ? { key: this.rideKey, view: this.rider.view } : null,
@@ -3757,6 +4007,10 @@ export class Scene3D {
       } else this.followKey = null;
     }
 
+    if (!riding) this.touch.update(dt);
+    if (this.touch.drawing && !riding) this.edgeScroll(dt);
+    this.aimLens(riding ? 0 : dt, riding || this.photo);
+
     if (this.flyTarget) {
       this.moveCameraTo(this.flyTarget, 1 - Math.exp(-dt * 6));
       if (this.controls.target.distanceTo(this.flyTarget) < 0.05) this.flyTarget = null;
@@ -3780,6 +4034,10 @@ export class Scene3D {
     if (this.keys.has('a') || this.keys.has('arrowleft')) right -= 1;
     if (this.keys.has('q')) turn += 1;
     if (this.keys.has('e')) turn -= 1;
+    const lean = Number(this.keys.has('down')) - Number(this.keys.has('up'));
+    const zoom = Number(this.keys.has('out')) - Number(this.keys.has('in'));
+    if (lean) this.touch.tilt(lean * 0.9 * dt);
+    if (zoom) this.touch.zoom(Math.exp(zoom * 1.6 * dt));
     if (fwd || right || turn) {
       this.followKey = null;
       this.flyTarget = null;
@@ -3842,7 +4100,7 @@ export class Scene3D {
     this.clouds.update(dt, haze, this.relief && !plain ? 0 : this.tool !== 'pan' ? 0.3 : 1, this.controls.target, w.size);
     const heights = HEIGHT_TOOLS.includes(this.tool);
     const reach = heights ? THREE.MathUtils.clamp(dist * 0.55, 15, 50) : THREE.MathUtils.clamp(dist * 0.35, 8, 26);
-    const at = this.tool === 'pan' ? null : this.hoverTile;
+    const at = this.tool === 'pan' ? null : this.hoverTile ?? (heights ? this.viewTile : null);
     updateRelief(dt, this.relief && !plain, at && { x: at.fx, y: at.fy, radius: reach, force: heights ? 1 : 0.5 }, (1 - p.night * 0.3) / p.exposure);
     this.routeOverlay.update(this.elapsed, dist);
     const side = Math.ceil(w.size / CHUNK_SIZE);
@@ -3860,6 +4118,11 @@ export class Scene3D {
     if (this.uiTimer <= 0) {
       this.uiTimer = 0.2;
       if (this.speed > 0) this.arrivals.update(w, this.dayAcc, [...this.myTrains, ...this.myFleet].map((v) => ({ key: vehicleKey(v), v })));
+      const scout = this.tool === 'tunnel' && !this.hoverTile ? this.viewTile : null;
+      if (scout && (scout.x !== this.scouted.x || scout.y !== this.scouted.y)) {
+        this.scouted = { x: scout.x, y: scout.y };
+        this.updatePreview();
+      }
       // o veículo passa e o estado dele muda com o mouse parado
       if (this.hoverTile && this.tool === 'pan' && !this.orderPick && !this.photo) this.cursorTag = this.inspectTag();
       this.emitUI();
@@ -3878,7 +4141,9 @@ export class Scene3D {
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
+    this.touch.dispose();
     dom.removeEventListener('wheel', this.onWheel);
     dom.removeEventListener('dblclick', this.onDoubleClick);
     this.controls.dispose();

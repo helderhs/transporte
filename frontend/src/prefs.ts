@@ -19,6 +19,8 @@ export interface Prefs {
   /** tamanho do chat aberto, em rem (0 = o que couber ao lado da barra) */
   chatW: number;
   chatH: number;
+  /** no toque, a obra desenhada espera pelo botão Construir (o dedo erra mais que o mouse) */
+  confirm: boolean;
 }
 
 export const SCALES: [number, string][] = [
@@ -51,7 +53,7 @@ export const CHAT_H = [12, 60] as const;
 const within = (v: unknown, [min, max]: readonly [number, number]) => (Number(v) > 0 ? Math.max(min, Math.min(max, Number(v))) : 0);
 
 const KEY = 'ferrovias.interface';
-const DEFAULTS: Prefs = { scale: 1, fps: true, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1, chatW: 0, chatH: 0 };
+const DEFAULTS: Prefs = { scale: 1, fps: true, graphics: 'auto', volume: DEFAULT_VOLUME, company: COMPANY_COLORS[0].hex, steps: true, mapZoom: 1, chatW: 0, chatH: 0, confirm: true };
 
 function load(): Prefs {
   try {
@@ -66,6 +68,7 @@ function load(): Prefs {
       mapZoom: Math.max(1, Math.min(MINI_ZOOM, Number(p.mapZoom) || 1)),
       chatW: within(p.chatW, CHAT_W),
       chatH: within(p.chatH, CHAT_H),
+      confirm: !!p.confirm,
     };
   } catch {
     return DEFAULTS;

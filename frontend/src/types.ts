@@ -70,6 +70,12 @@ export interface CursorTagData {
   /** listas curtas de cargas, com a cor de cada uma */
   lines?: { label: string; items: { name: string; color: string }[] }[];
   kind: 'cost' | 'error' | 'info';
+  /** a obra desenhada tem o que fazer: o botão Construir vale */
+  go?: boolean;
+  /** parte dela não dá: quanto custa o que ainda se consegue fazer */
+  part?: number;
+  /** o preço passa do que há em caixa */
+  poor?: boolean;
 }
 
 export interface VehicleRowData {
@@ -96,6 +102,8 @@ export interface VehicleRowData {
   year: number;
   month: number;
   stopped: boolean;
+  /** há 20 minutos ou mais sem achar passagem (`STUCK_TIME`) */
+  stuck: boolean;
   inDepot?: boolean;
   reliability: number;
   /** trem misto: quanto leva de cada carga (vazio = uma só, que já está nos campos acima) */
@@ -420,6 +428,10 @@ export interface GameUIState {
   depot: DepotPanelData | null;
   hover: HoverTileData | null;
   cursorTag: CursorTagData | null;
+  /** no toque: o dedo está desenhando uma obra */
+  drawing: boolean;
+  /** no toque: a obra desenhada espera a confirmação */
+  pending: boolean;
   toasts: ToastItem[];
   photo: boolean;
   /** viajando com um veículo: na cabine ou por trás dele */

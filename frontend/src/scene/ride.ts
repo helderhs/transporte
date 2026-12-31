@@ -38,6 +38,9 @@ const NEAR = 0.06;
 /** Entrar vindo de mais longe que isto começa já perto do veículo, sem atravessar o mapa voando. */
 const FAR_ENTRY = 60;
 
+/** Na tela em pé a vista de cima a baixo se abre, senão os lados ficariam estreitos como um canudo. */
+const widen = (fov: number, aspect: number) => (Math.atan(Math.tan((fov * Math.PI) / 360) * THREE.MathUtils.clamp(0.8 / aspect, 1, 1.6)) * 360) / Math.PI;
+
 const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2;
 const ease = (t: number) => t * t * (3 - 2 * t);
 const dirOf = (yaw: number, pitch: number, out = new THREE.Vector3()) => out.set(Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
@@ -61,6 +64,7 @@ export class RideCamera {
   private yaw = 0;
   private focus = new THREE.Vector3();
   private floor = 0;
+  private aspect = 1;
 
   constructor(private surfaceY: (x: number, z: number) => number) {}
 
@@ -112,7 +116,7 @@ export class RideCamera {
       pos: new THREE.Vector3(f.x + Math.cos(f.yaw) * ahead, f.y + up + Math.sin(f.pitch) * ahead, f.z + Math.sin(f.yaw) * ahead),
       yaw: this.yaw + this.look.yaw,
       pitch: f.pitch * 0.7 * Math.cos(this.look.yaw) - 0.06 - back * 0.16 + this.look.pitch,
-      fov: CAB_FOV,
+      fov: widen(CAB_FOV, this.aspect),
     };
   }
 
@@ -125,11 +129,12 @@ export class RideCamera {
     this.floor = dt ? THREE.MathUtils.damp(this.floor, ground, 6, dt) : ground;
     pos.y = Math.max(pos.y, this.floor);
     const to = this.focus.clone().sub(pos);
-    return { pos, yaw: psi, pitch: Math.atan2(to.y, Math.hypot(to.x, to.z)), fov: CHASE_FOV };
+    return { pos, yaw: psi, pitch: Math.atan2(to.y, Math.hypot(to.x, to.z)), fov: widen(CHASE_FOV, this.aspect) };
   }
 
   /** Coloca a câmera no lugar deste quadro. Chame depois de os veículos andarem. */
   update(dt: number, p: RidePose, camera: THREE.PerspectiveCamera) {
+    this.aspect = camera.aspect;
     const spot = p.shed ? 'shed' : p.crashed ? 'chase' : this.view;
     const at = spot === 'shed' ? p.shed! : spot === 'cab' ? p.front : p.mid;
     const moved = Math.hypot(at.x - this.last.x, at.z - this.last.z);

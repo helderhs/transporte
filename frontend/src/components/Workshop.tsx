@@ -5,9 +5,11 @@ import { cargoRoute } from '@engine/economy/Economy';
 import { assemblyCost, assemblyIssue, CAR_SPECS, ENGINE_IDS, isEngine, newPiece, presetPieces, REFIT_COST, TRAIN_PRESETS, WAGON_IDS, type CarSpecId, type Piece, type TrainKind } from '@engine/sim/catalog';
 import { HILL, KMH_PER_TILE, trainSpecs } from '@engine/sim/Train';
 import type { WorldSettings } from '@engine/game/settings';
+import { say, TOUCH } from '../device';
 import { fmtInt, fmtMoney } from '../format';
 import type { CarView, VehicleRowData, WorkshopData } from '../types';
 import { CarDrawing } from './ConsistStrip';
+import { useForm } from './Sheet';
 import { useArmed } from './useArmed';
 import { Modal } from './Window';
 
@@ -129,6 +131,7 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
   const today = train?.cars ?? [];
   const id = train ? `${train.key} ${today.map((c) => `${c.spec}.${c.cargo}.${c.flip}`).join()}` : 'novo';
   const original = () => today.map((c, own): Piece => ({ spec: c.spec, cargo: c.cargo, flip: c.flip, own }));
+  const form = useForm();
   const [cars, setCars] = useState(() => items(draft?.id === id ? draft.pieces : original()));
   const [like, setLike] = useState(draft?.id === id ? draft.like : null);
   const [withOrders, setWithOrders] = useState(true);
@@ -240,7 +243,8 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
   /** Segurar e mover uma peça: do trem para outro lugar dele, ou da prateleira direto para onde ela vai. */
   const grab = (e: ReactPointerEvent, what: Held) => {
     dropped.current = false;
-    if (e.button !== 0) return;
+    // com o dedo, arrastar rola a tela: a peça muda de lugar pelas setas
+    if (e.button !== 0 || e.pointerType === 'touch') return;
     const from = { x: e.clientX, y: e.clientY };
     let at: Slot | null = null;
     let moving = false;
@@ -332,7 +336,7 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
               {c.cargo && <i style={{ background: CARGO[c.cargo].css }} />}
             </button>
           ))}
-          {!cars.length && <p>Clique nas peças aqui embaixo, começando por uma locomotiva.</p>}
+          {!cars.length && <p>{say('Clique nas peças à venda, começando por uma locomotiva.')}</p>}
         </div>
 
         <div className="ws-bar">
@@ -360,7 +364,7 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
               </span>
             </>
           ) : (
-            <span className="muted">{cars.length ? 'Clique numa peça para trocar a carga, repetir ou tirar. Arraste para mudar de lugar.' : 'Também dá para arrastar a peça até o trilho.'}</span>
+            <span className="muted">{TOUCH ? `${cars.length ? 'Toque' : 'Depois, toque'} numa peça do trem para trocar a carga, mudar de lugar, repetir ou tirar.` : cars.length ? 'Clique numa peça para trocar a carga, repetir ou tirar. Arraste para mudar de lugar.' : 'Também dá para arrastar a peça até o trilho.'}</span>
           )}
         </div>
 
@@ -401,7 +405,7 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
             <h3>Peças</h3>
             {!train && (
               <select value="" onChange={(e) => copyFrom(e.target.value)} aria-label="Começar de um trem pronto">
-                <option value="">Começar de um trem pronto…</option>
+                <option value="">{form === 'wide' ? 'Trem pronto…' : 'Começar de um trem pronto…'}</option>
                 {trains.length > 0 && (
                   <optgroup label="Duplicar um dos seus">
                     {trains.map((t) => <option key={t.key} value={t.key}>{t.name}, {count(t.cars.length, 'peça', 'peças')}</option>)}

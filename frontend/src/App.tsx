@@ -1,36 +1,32 @@
 import { SOLO } from '@engine/game/settings';
 import { COMPANY_COLORS } from '@engine/world/company';
-import { CalendarDays, CircleAlert, CircleCheck, CloudOff, Info, Moon, Newspaper, Pause, Save, Volume2, VolumeX } from 'lucide-react';
+import { CircleAlert, CircleCheck, CloudOff, Info, Moon, Newspaper } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { BuildDock } from './components/BuildDock';
+import { BuildDock, type BuildDockProps } from './components/BuildDock';
 import { Chat } from './components/Chat';
 import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
 import { Finances } from './components/Finances';
 import { FirstSteps } from './components/FirstSteps';
-import { Logo, SpeedIcon } from './components/icons';
 import { LIGHTS, Minimap } from './components/Minimap';
+import { BuildSheet, PhoneNav, PickBar, ToolStrip, ViewSheet, type PhonePanel } from './components/Phone';
+import { ReliefScale } from './components/ReliefScale';
+import { PhoneContext, useCover, useForm } from './components/Sheet';
 import { TagCard } from './components/TagCard';
 import { Ranking } from './components/Ranking';
 import { WorldMap } from './components/WorldMap';
 import { PhotoBar } from './components/PhotoBar';
 import { RideBar } from './components/RideBar';
 import { SidePanels } from './components/SidePanels';
-import { SkyClock } from './components/SkyClock';
+import { PhoneTop, TopBar } from './components/TopBar';
 import { VehiclePanel } from './components/VehiclePanel';
 import { Workshop } from './components/Workshop';
-import { fmtDate, fmtHour, fmtMoney, fmtMoneyShort, hexColor } from './format';
+import { say, useKeyboardInset, usePhone } from './device';
+import { hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
 import type { Session } from './session/Session';
 import type { GameUIState, LightingMode } from './types';
-
-const SPEEDS = [
-  { v: 0, label: 'Pausar (Espaço)', icon: <Pause size={15} fill="currentColor" strokeWidth={1.5} /> },
-  { v: 1, label: 'Velocidade normal', icon: <SpeedIcon n={1} /> },
-  { v: 2, label: 'Velocidade 2×', icon: <SpeedIcon n={2} /> },
-  { v: 4, label: 'Velocidade 4×', icon: <SpeedIcon n={3} /> },
-];
 
 const TOAST_ICONS = {
   error: CircleAlert,
@@ -87,6 +83,8 @@ const INITIAL: GameUIState = {
   depot: null,
   hover: null,
   cursorTag: null,
+  drawing: false,
+  pending: false,
   toasts: [],
   photo: false,
   ride: null,
@@ -98,31 +96,22 @@ const INITIAL: GameUIState = {
   steps: { openedVehicle: false, busStops: 0, garages: 0, buses: 0, running: false, earned: false },
 };
 
-/** Caixa da companhia, com o ritmo dela embaixo; o que entra aparece por um instante ao lado. Abre as finanças. */
-function Cash({ value, monthly, onOpen }: { value: number; monthly: number | null; onOpen: () => void }) {
-  const last = useRef(value);
-  const [gain, setGain] = useState({ id: 0, value: 0 });
-  useEffect(() => {
-    const d = value - last.current;
-    last.current = value;
-    if (d > 0) setGain((g) => ({ id: g.id + 1, value: d }));
-  }, [value]);
-  return (
-    <button className={`cash ${value < 0 ? 'neg' : ''}`} onClick={onOpen} title={`Finanças (F)${monthly === null ? '' : '\nEmbaixo: lucro ou prejuízo por mês, em média, nos últimos 12 meses'}`} aria-label={`Caixa: ${fmtMoney(value)}. Abrir as finanças`}>
-      <b>{fmtMoney(value)}</b>
-      {monthly !== null && <small className={monthly < 0 ? 'neg' : ''}>{fmtMoneyShort(monthly)}/mês</small>}
-      {gain.value > 0 && <i key={gain.id} className="cash-gain" onAnimationEnd={() => setGain({ ...gain, value: 0 })}>+{fmtMoney(gain.value)}</i>}
-    </button>
-  );
-}
-
 export interface AppProps {
   /** entra num mundo de vários jogadores; sem ela, é um mapa só para quem está nesta tela */
   open?: () => Promise<Session>;
   onLeave?: () => void;
 }
 
-export default function App({ open, onLeave }: AppProps) {
+export default function App(props: AppProps) {
+  return (
+    <PhoneContext.Provider value={usePhone()}>
+      <Play {...props} />
+    </PhoneContext.Provider>
+  );
+}
+
+function Play({ open, onLeave }: AppProps) {
+  const appRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<Scene3D | null>(null);
   const [loading, setLoading] = useState(true);
@@ -130,6 +119,8 @@ export default function App({ open, onLeave }: AppProps) {
   const [failed, setFailed] = useState<string | null>(null);
   const [ui, setUi] = useState(INITIAL);
   const [prefs, setPrefs] = usePrefs();
+  const form = useForm();
+  useKeyboardInset();
 
   useEffect(() => {
     // no desenvolvimento, salvar um arquivo monta a cena de novo com o App no lugar: voltando a "carregando", os efeitos
@@ -172,6 +163,8 @@ export default function App({ open, onLeave }: AppProps) {
 
   useEffect(() => sceneRef.current?.setVolume(prefs.volume), [prefs.volume, loading]);
 
+  useEffect(() => sceneRef.current?.setConfirmWork(prefs.confirm), [prefs.confirm, loading]);
+
   /** volume a retomar quando o som voltar */
   const loud = useRef(prefs.volume || DEFAULT_VOLUME);
   if (prefs.volume) loud.current = prefs.volume;
@@ -208,53 +201,62 @@ export default function App({ open, onLeave }: AppProps) {
   const color = open ? ui.company.color : prefs.company;
   const world = ui.world;
   const riding = ui.ride && ui.vehicles.find((v) => v.key === ui.ride!.key);
+  const tooled = ui.tool !== 'pan';
+
+  // ---- no celular uma coisa por vez cobre o mapa: a janela de alguma coisa ou um destes painéis
+
+  const [panel, setPanel] = useState<PhonePanel>(null);
+  const [unread, setUnread] = useState(0);
+  const chatting = panel === 'chat';
+  useCover(appRef, form, !loading, s);
+  const win = ui.vehicle ? ui.vehicle.row.key : (['station', 'industry', 'town', 'railDepot', 'depot'] as const).filter((k) => ui[k]).map((k) => `${k} ${ui[k]!.id}`).join();
+  const picking = !!form && !!ui.vehicle?.picking;
+  useEffect(() => {
+    if (!win || !form) return;
+    // a lista continua embaixo da janela que ela abriu, e volta quando a janela se fecha
+    setPanel((p) => (p === 'list' ? p : null));
+    s()?.setTool('pan');
+  }, [win, form]);
+  useEffect(() => {
+    if (tooled && form) setPanel(null);
+  }, [tooled, form]);
+  const openPanel = (p: PhonePanel) => {
+    s()?.closePanels();
+    if (p === 'list' && !ui.list) s()?.setList('fleet');
+    setPanel(p);
+  };
+
+  const dock: BuildDockProps = {
+    ui,
+    onTool: (t) => {
+      if (form) s()?.closePanels();
+      s()?.setTool(t);
+      setPanel(null);
+    },
+    onSignals: (o) => s()?.setSignals(o),
+    onBridgeKind: (k) => s()?.setBridgeKind(k),
+    onStationMode: (m) => s()?.setStationMode(m),
+    onRotateAxis: () => s()?.rotateStationAxis(),
+    onRoadStopKind: (k) => s()?.setRoadStopKind(k),
+    onTerraMode: (m) => s()?.setTerraMode(m),
+    onFinish: () => s()?.finishWork(),
+    onDrop: () => s()?.dropWork(),
+  };
 
   return (
     <div
-      className={`app ${ui.photo ? 'photo' : ui.ride ? 'riding' : ''}`}
+      ref={appRef}
+      className={`app ${ui.photo ? 'photo' : ui.ride ? 'riding' : ''} ${form ? `compact ${form}` : ''}`}
       style={{ '--company': hexColor(color), '--chat-w': prefs.chatW ? `${prefs.chatW}rem` : undefined, '--chat-h': prefs.chatH ? `${prefs.chatH}rem` : undefined } as CSSProperties}
       onClickCapture={(e) => {
         if ((e.target as HTMLElement).closest('button')) s()?.audio.play('click');
       }}
     >
-      <div ref={hostRef} className="viewport" />
+      {/* tocar no mapa (arrastar não conta) guarda o painel aberto */}
+      <div ref={hostRef} className="viewport" onClick={() => form && setPanel(null)} />
       <div className="vignette" />
 
-      <div className="company panel">
-        <button className="menu-btn" onClick={() => s()?.setDialog('menu')} title="Menu (Esc)" aria-label="Abrir o menu">
-          <Logo size={32} />
-          <span className="company-name">{world ? ui.company.name : 'Kargo Lines'}</span>
-        </button>
-        <Cash key={ui.seed} value={ui.money} monthly={ui.monthly} onOpen={() => s()?.setDialog('finances')} />
-        {prefs.fps && <span className="fps">{ui.fps} FPS</span>}
-      </div>
-
-      <div className={`clock panel ${ui.speed === 0 ? 'paused' : ''}`}>
-        <SkyClock hour={ui.hour} fixed={ui.light !== 'auto'} onAuto={() => setLight('auto')} />
-        <span className="clock-date">
-          <CalendarDays size={16} />
-          {fmtDate(ui.day)}
-        </span>
-        {ui.boss ? (
-          <div className="speeds">
-            {SPEEDS.map((sp) => (
-              <button key={sp.v} className={ui.speed === sp.v ? 'active' : ''} aria-pressed={ui.speed === sp.v} onClick={() => s()?.setSpeed(sp.v)} title={sp.label} aria-label={sp.label}>
-                {sp.icon}
-              </button>
-            ))}
-            {world && (
-              <button onClick={() => s()?.saveWorld()} title={`Salvar o mundo agora${world.savedAt ? ` (última vez às ${fmtHour(world.savedAt)})` : ''}`} aria-label="Salvar o mundo agora">
-                <Save size={16} />
-              </button>
-            )}
-          </div>
-        ) : (
-          <span className="pace" title="Quem administra o mundo é que pausa e acelera">{ui.speed ? `${ui.speed}×` : 'Pausado'}</span>
-        )}
-        <button className="sound-btn" aria-pressed={prefs.volume > 0} onClick={toggleSound} title={prefs.volume ? 'Desligar o som (M)' : 'Ligar o som (M)'} aria-label={prefs.volume ? 'Desligar o som' : 'Ligar o som'}>
-          {prefs.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
-        </button>
-      </div>
+      {form ? <PhoneTop ui={ui} prefs={prefs} getScene={s} onSound={toggleSound} /> : <TopBar ui={ui} prefs={prefs} getScene={s} onSound={toggleSound} />}
 
       {world && (world.link !== 'on' || !world.open) && (
         <p className={`world-note panel ${world.link === 'lost' ? 'lost' : ''}`} role="status">
@@ -266,9 +268,23 @@ export default function App({ open, onLeave }: AppProps) {
         </p>
       )}
 
-      <Directory ui={ui} onTab={(t) => s()?.setList(t)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} onRanking={() => s()?.setDialog('ranking')} />
+      {(!form || (panel === 'list' && !win)) && <Directory ui={ui} onTab={(t) => s()?.setList(t)} onClose={() => setPanel(null)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} onRanking={() => s()?.setDialog('ranking')} />}
 
-      {world && !loading && <Chat key={world.id} world={world} me={ui.company.id} people={ui.people} away={!!ui.dialog || ui.photo} size={prefs} onSize={(size) => setPrefs(size)} onSay={(text) => s()?.talk(text) ?? false} />}
+      {world && !loading && (
+        <Chat
+          key={world.id}
+          world={world}
+          me={ui.company.id}
+          people={ui.people}
+          away={!!ui.dialog || ui.photo}
+          open={chatting}
+          onOpen={(on) => (form && on ? openPanel('chat') : setPanel(on ? 'chat' : null))}
+          onUnread={setUnread}
+          size={prefs}
+          onSize={(size) => setPrefs(size)}
+          onSay={(text) => s()?.talk(text) ?? false}
+        />
+      )}
 
       <SidePanels
         ui={ui}
@@ -285,7 +301,7 @@ export default function App({ open, onLeave }: AppProps) {
         onFundBuildings={(id) => s()?.townFundBuildings(id)}
       />
 
-      {ui.vehicle && (
+      {ui.vehicle && !picking && (
         <VehiclePanel
           key={ui.vehicle.row.key}
           v={ui.vehicle}
@@ -306,13 +322,13 @@ export default function App({ open, onLeave }: AppProps) {
       )}
 
       {/* mesmo lugar das janelas: com uma aberta, o roteiro espera */}
-      {prefs.steps && !loading && !(ui.vehicle || ui.station || ui.industry || ui.town || ui.railDepot || ui.depot) && (
+      {prefs.steps && !loading && !win && !(form && (panel || tooled)) && (
         <FirstSteps ui={ui} onStart={(k) => s()?.startStep(k)} onClose={() => setPrefs({ steps: false })} />
       )}
 
-      <Minimap getScene={s} ui={ui} scale={prefs.scale} zoom={prefs.mapZoom} onZoom={(mapZoom) => setPrefs({ mapZoom })} onLight={setLight} />
+      {!form && <Minimap getScene={s} ui={ui} scale={prefs.scale} zoom={prefs.mapZoom} onZoom={(mapZoom) => setPrefs({ mapZoom })} onLight={setLight} />}
 
-      {ui.hover && (
+      {ui.hover && !form && (
         <div className="tile-info panel">
           <b>{ui.hover.title}</b>
           <span>
@@ -323,26 +339,46 @@ export default function App({ open, onLeave }: AppProps) {
         </div>
       )}
 
-      <BuildDock
-        ui={ui}
-        onTool={(t) => s()?.setTool(t)}
-        onSignals={(o) => s()?.setSignals(o)}
-        onBridgeKind={(k) => s()?.setBridgeKind(k)}
-        onStationMode={(m) => s()?.setStationMode(m)}
-        onRotateAxis={() => s()?.rotateStationAxis()}
-        onRoadStopKind={(k) => s()?.setRoadStopKind(k)}
-        onTerraMode={(m) => s()?.setTerraMode(m)}
-      />
+      {!form ? (
+        <BuildDock {...dock} />
+      ) : (
+        <>
+          {panel === 'build' && <BuildSheet tool={ui.tool} onTool={dock.onTool} onClose={() => setPanel(null)} />}
+          {panel === 'view' && <ViewSheet ui={ui} getScene={s} onClose={() => setPanel(null)} />}
+          {ui.reliefScale && !win && !panel && <ReliefScale scale={ui.reliefScale} />}
+          {tooled ? (
+            <ToolStrip {...dock} />
+          ) : picking ? (
+            <PickBar
+              v={ui.vehicle!}
+              onOrder={(a) => s()?.editOrders(ui.vehicle!.row.key, a)}
+              onDone={() => s()?.setOrderPick(false)}
+              onGo={() => {
+                s()?.setOrderPick(false);
+                s()?.toggleStop(ui.vehicle!.row.key);
+              }}
+            />
+          ) : (
+            <PhoneNav
+              panel={win && panel === 'list' ? null : panel}
+              onPanel={openPanel}
+              onMap={() => s()?.setDialog('map')}
+              problems={ui.vehicles.filter((v) => v.tone === 'bad').length}
+              unread={world ? unread : null}
+            />
+          )}
+        </>
+      )}
 
       <div className="toasts" role="status">
-        {ui.toasts.map((t) => {
+        {ui.toasts.slice(form ? -2 : 0).map((t) => {
           const Icon = TOAST_ICONS[t.kind];
           return (
             <div key={t.id} className={`toast panel t-${t.kind}`}>
               <Icon size={19} />
               <div>
                 <b>{t.title}</b>
-                {t.text && <p>{t.text}</p>}
+                {t.text && <p>{say(t.text)}</p>}
               </div>
               {t.at && <button className="btn" onClick={() => s()?.flyTo(t.at!.x, t.at!.y)}>Ver</button>}
             </div>
@@ -351,7 +387,7 @@ export default function App({ open, onLeave }: AppProps) {
       </div>
 
       {/* custo ou motivo do erro, colado no cursor */}
-      {ui.cursorTag && (
+      {ui.cursorTag && !(form && ui.pending) && (
         <div ref={cursorRef} className={`cursor-tag tag-${ui.cursorTag.kind}`}>
           <TagCard tag={ui.cursorTag} />
         </div>

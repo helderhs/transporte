@@ -1,7 +1,9 @@
 import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { fmtInt, fmtMoney } from '../format';
+import { say } from '../device';
 import type { RankingRowData } from '../types';
+import { useForm } from './Sheet';
 import { Modal } from './Window';
 
 type Measure = 'worth' | 'money' | 'profit' | 'trains' | 'road' | 'stations';
@@ -44,6 +46,7 @@ function Months({ months }: { months: readonly number[] }) {
 
 /** Quem está na frente neste mundo, pela medida que a pessoa escolher. */
 export function Ranking({ rows, world, onClose }: { rows: RankingRowData[]; world: string; onClose: () => void }) {
+  const form = useForm();
   const [by, setBy] = useState<Measure>('worth');
   const column = COLUMNS.find((c) => c.id === by)!;
   const order = [...rows].sort((a, b) => b[by] - a[by] || b.worth - a.worth || a.id - b.id);
@@ -102,7 +105,7 @@ export function Ranking({ rows, world, onClose }: { rows: RankingRowData[]; worl
           </tbody>
         </table>
       </div>
-      <p className="rank-foot">{world}. Clique no nome de uma coluna para ordenar por ela.</p>
+      <p className="rank-foot">{world}. {form ? 'Toque numa medida para comparar por ela.' : say('Clique no nome de uma coluna para ordenar por ela.')}</p>
     </Modal>
   );
 }

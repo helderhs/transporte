@@ -1,11 +1,13 @@
 import { CircleHelp, Dices, LogOut, Map as MapIcon, Maximize, Minimize, Play } from 'lucide-react';
 import { COMPANY_COLORS } from '@engine/world/company';
 import { useEffect, useState, type ReactNode } from 'react';
+import { TOUCH } from '../device';
 import { hexColor } from '../format';
 import { GRAPHICS_OPTS, SCALES, VOLUMES, type Prefs } from '../prefs';
 import type { CarView } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { Logo } from './icons';
+import { InstallItem } from './InstallItem';
 import { Modal } from './Window';
 
 const HELP: [string, [string[], string][]][] = [
@@ -49,11 +51,42 @@ const HELP: [string, [string[], string][]][] = [
   ],
 ];
 
+/** O mesmo, com os dedos. */
+const HELP_TOUCH: [string, [string[], string][]][] = [
+  [
+    'Mapa',
+    [
+      [['1 dedo'], 'Mover o mapa'],
+      [['2 dedos'], 'Afastar, aproximar e girar'],
+      [['2 dedos', '↕'], 'Deitar ou levantar a câmera'],
+      [['Toque'], 'Abrir trem, estação, cidade, indústria ou depósito'],
+    ],
+  ],
+  [
+    'Construir',
+    [
+      [['1 dedo'], 'Desenhar a obra: encoste e arraste'],
+      [['2 dedos'], 'Mover o mapa sem largar a ferramenta'],
+      [['Na ponta'], 'Puxar a ponta da obra continua o desenho'],
+      [['Na borda'], 'O mapa anda junto com o dedo'],
+    ],
+  ],
+  [
+    'Janelas e cabine',
+    [
+      [['Puxar', '↑'], 'A janela ocupa a tela'],
+      [['Puxar', '↓'], 'A janela diminui e fecha'],
+      [['1 dedo'], 'Na cabine, olhar em volta'],
+      [['2 toques'], 'Na cabine, olhar para a frente'],
+    ],
+  ],
+];
+
 export function HelpDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Controles" className="help" onClose={onClose}>
       <div className="help-cols">
-        {HELP.map(([group, rows]) => (
+        {(TOUCH ? HELP_TOUCH : HELP).map(([group, rows]) => (
           <section key={group}>
             <h3>{group}</h3>
             <dl>
@@ -135,31 +168,36 @@ export function MenuDialog(p: MenuDialogProps) {
         {item(<Play size={18} />, 'Continuar', p.onClose, true)}
         {!p.world && item(<MapIcon size={18} />, 'Novo mapa', p.onNewMap)}
         {item(<CircleHelp size={18} />, 'Controles', p.onHelp)}
-        {item(full ? <Minimize size={18} /> : <Maximize size={18} />, full ? 'Sair da tela cheia' : 'Tela cheia', toggleFull)}
+        {/* o iPhone não tem tela cheia numa página: lá é instalando o jogo */}
+        {document.fullscreenEnabled && item(full ? <Minimize size={18} /> : <Maximize size={18} />, full ? 'Sair da tela cheia' : 'Tela cheia', toggleFull)}
+        <InstallItem />
         {p.onLeave && item(<LogOut size={18} />, p.world ? 'Voltar aos mundos' : 'Página inicial', p.onLeave)}
       </div>
-      {p.world && (
-        <>
-          <h3>Nome da companhia</h3>
-          <CompanyName key={p.company.name} name={p.company.name} onName={p.onCompanyName} />
-        </>
-      )}
-      <h3 id="company-color">Cor da companhia</h3>
-      <div className="swatches" role="radiogroup" aria-labelledby="company-color">
-        {COMPANY_COLORS.map((c) => {
-          const taken = p.company.taken.includes(c.hex);
-          return <button key={c.hex} role="radio" aria-checked={p.company.color === c.hex} aria-label={c.name} title={taken ? `${c.name}: já é de outra companhia` : c.name} disabled={taken} style={{ background: hexColor(c.hex) }} onClick={() => p.onColor(c.hex)} />;
-        })}
+      <div className="menu-prefs">
+        {p.world && (
+          <>
+            <h3>Nome da companhia</h3>
+            <CompanyName key={p.company.name} name={p.company.name} onName={p.onCompanyName} />
+          </>
+        )}
+        <h3 id="company-color">Cor da companhia</h3>
+        <div className="swatches" role="radiogroup" aria-labelledby="company-color">
+          {COMPANY_COLORS.map((c) => {
+            const taken = p.company.taken.includes(c.hex);
+            return <button key={c.hex} role="radio" aria-checked={p.company.color === c.hex} aria-label={c.name} title={taken ? `${c.name}: já é de outra companhia` : c.name} disabled={taken} style={{ background: hexColor(c.hex) }} onClick={() => p.onColor(c.hex)} />;
+          })}
+        </div>
+        <p className="muted swatches-hint">Pinta a cerca da sua ferrovia, as estações, os depósitos e as pontes.</p>
+        <h3>Interface</h3>
+        <Pick label="Tamanho" value={p.prefs.scale} options={SCALES} onPick={(scale) => p.onPrefs({ scale })} />
+        <Pick label="Gráficos" title="No automático, a qualidade baixa sozinha se o jogo ficar lento" value={p.prefs.graphics} options={GRAPHICS_OPTS} onPick={(graphics) => p.onPrefs({ graphics })} />
+        <Pick label="Som" value={p.prefs.volume} options={VOLUMES} onPick={(volume) => p.onPrefs({ volume })} />
+        {TOUCH && <Toggle label="Confirmar antes de construir" on={p.prefs.confirm} onChange={(confirm) => p.onPrefs({ confirm })} />}
+        <Toggle label="Primeiros passos" on={p.prefs.steps} onChange={(steps) => p.onPrefs({ steps })} />
+        <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
+        <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />
+        {!p.world && <p className="muted menu-seed">Mapa nº {p.seed}</p>}
       </div>
-      <p className="muted swatches-hint">Pinta a cerca da sua ferrovia, as estações, os depósitos e as pontes.</p>
-      <h3>Interface</h3>
-      <Pick label="Tamanho" value={p.prefs.scale} options={SCALES} onPick={(scale) => p.onPrefs({ scale })} />
-      <Pick label="Gráficos" title="No automático, a qualidade baixa sozinha se o jogo ficar lento" value={p.prefs.graphics} options={GRAPHICS_OPTS} onPick={(graphics) => p.onPrefs({ graphics })} />
-      <Pick label="Som" value={p.prefs.volume} options={VOLUMES} onPick={(volume) => p.onPrefs({ volume })} />
-      <Toggle label="Primeiros passos" on={p.prefs.steps} onChange={(steps) => p.onPrefs({ steps })} />
-      <Toggle label="Nomes no mapa" on={p.labels} onChange={p.onLabels} />
-      <Toggle label="Quadros por segundo" on={p.prefs.fps} onChange={(fps) => p.onPrefs({ fps })} />
-      {!p.world && <p className="muted menu-seed">Mapa nº {p.seed}</p>}
     </Modal>
   );
 }

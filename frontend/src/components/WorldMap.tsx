@@ -5,6 +5,7 @@ import { cargoRoute } from '@engine/economy/Economy';
 import type { WorldSettings } from '@engine/game/settings';
 import { MAP_COLORS, type MapLayer } from '../scene/minimap';
 import { LEVEL_COLORS } from '../scene/relief';
+import { TOUCH } from '../device';
 import { hexColor } from '../format';
 import type { Scene3D } from '../scene/Scene3D';
 import { ALL_LAYERS, MapView, type MapFilter } from './MapView';
@@ -84,7 +85,7 @@ export function WorldMap({ getScene, scale, rules, relief, onClose }: { getScene
           ) : (
             <p className="map-hint">Escolha uma carga para ver no mapa de onde ela sai e para onde vai.</p>
           )}
-          <p className="map-hint map-keys">Clique para ir até o lugar. Arraste para mover e use a roda para aproximar.</p>
+          <p className="map-hint map-keys">{TOUCH ? 'Toque para ir até o lugar. Arraste para mover e use dois dedos para aproximar.' : 'Clique para ir até o lugar. Arraste para mover e use a roda para aproximar.'}</p>
         </aside>
       </div>
     </Modal>

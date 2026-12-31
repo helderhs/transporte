@@ -4,9 +4,10 @@ import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS } from '@engine/game/settings';
 import { pieceForEdges } from '@engine/rail/track';
 import type { Piece } from '@engine/sim/catalog';
+import type { CompanyVehicle } from '@engine/sim/CompanyVehicle';
 import { waitsFor } from '@engine/sim/pbs';
 import { signalFor } from '@engine/sim/signals';
-import type { Train } from '@engine/sim/Train';
+import { STUCK_TIME, type Train } from '@engine/sim/Train';
 import { Obj } from '@engine/world/types';
 
 type Spot = [number, number];
@@ -96,7 +97,7 @@ function yard(trains: number, both = false, passing = 0) {
       for (const t of fleet) if (laneOf(t) >= 0 && held.size < n) held.add(t);
       return held.size === n;
     });
-  return { g, w, fleet, held, front, laneOf, until, fill };
+  return { g, w, ok, fleet, held, front, laneOf, until, fill };
 }
 
 for (const both of [false, true]) {
@@ -171,4 +172,58 @@ test('preso atrás de quem não sai, com outra plataforma livre: recua até ante
   doors(2);
   until('ele recuar e atravessar por outra', 90, () => front(stuck).y === TOP);
   assert.ok(held.has(fleet[0]) && laneOf(fleet[0]) === 0, 'o outro nem se mexeu');
+});
+
+for (const both of [false, true]) {
+  test(`20 minutos sem achar plataforma: o trem conta como travado, mesmo indo e voltando (${both ? 'mão dupla' : 'mão única'})`, () => {
+    const { fleet, held, laneOf, until, fill } = yard(4, both);
+    fill(3);
+    const last = fleet.find((t) => !held.has(t))!;
+    // de mão única ele não tem por onde sair do sinal; de mão dupla dá voltas, e parado de uma vez só fica pouco
+    let still = 0;
+    until('a espera chegar a 20 minutos', STUCK_TIME + 240, () => {
+      still = Math.max(still, last.waiting);
+      return last.stuckFor >= STUCK_TIME;
+    });
+    assert.equal(still < STUCK_TIME / 2, both, `${still.toFixed(0)} s parado de uma vez`);
+    assert.deepEqual([...held].map((t) => t.stuckFor), [0, 0, 0], 'quem está carregando não espera passagem');
+    const [out] = held;
+    held.delete(out);
+    out.timer = 0;
+    until('ele entrar na que vagou', 120, () => laneOf(last) >= 0);
+    until('a conta zerar', 1, () => last.stuckFor === 0);
+  });
+}
+
+test('andando sem ninguém no caminho, o trem não passa de alguns segundos na conta dos travados', () => {
+  const { g, fleet } = yard(1);
+  for (let n = 0; n < 20 * 300; n++) {
+    g.step();
+    assert.ok(fleet[0].stuckFor < 60, `${(n / 20).toFixed(0)} s: ${fleet[0].stuckFor.toFixed(0)} s`);
+  }
+});
+
+test('ônibus diante de uma cancela que não abre conta como travado, e deixa de contar quando ela abre', () => {
+  const { g, w, ok, until } = yard(0);
+  const [x0, y, cross] = [25, 25, 34];
+  ok({ type: 'road', pieces: Array.from({ length: 18 }, (_, k) => ({ x: x0 + k, y, add: (k ? 8 : 0) | (k < 17 ? 2 : 0) })) });
+  const garage = ok({ type: 'garage', x: x0 - 1, y, dir: 1 }).id!;
+  const stops = [x0 + 3, x0 + 14].map((x) => ok({ type: 'roadStop', x, y, kind: 'bus' }).id!);
+  ok({ type: 'track', pieces: Array.from({ length: 16 }, (_, k) => ({ x: cross, y: y - 8 + k, piece: 1 })) });
+  ok({ type: 'railDepot', x: cross, y: y - 9, dir: 2 });
+  const train = g.find(ok({ type: 'assemble', depot: w.railDepots.length - 1, pieces: [{ spec: 'mogul', cargo: null, flip: false, own: null }] }).key!) as Train;
+  train.stopped = false;
+  until('o trem chegar à passagem de nível', 60, () => train.segs.some((s) => s.x === cross && s.y === y));
+  train.stopped = true;
+  const key = ok({ type: 'buyRoad', depot: garage, cargo: 'bus' }).key!;
+  const bus = g.find(key) as CompanyVehicle;
+  for (const target of stops) ok({ type: 'orders', key, action: { type: 'add', kind: 'station', target } });
+  assert.equal(bus.stuckFor, 0, 'guardado, à espera do jogador');
+  ok({ type: 'stop', key, on: false });
+  until('o ônibus ficar 20 minutos na cancela', STUCK_TIME + 60, () => bus.stuckFor >= STUCK_TIME);
+  assert.deepEqual([bus.x, bus.y], [cross - 1, y]);
+  assert.equal(train.stuckFor, 0, 'o trem foi parado pelo jogador');
+  train.stopped = false;
+  until('o ônibus atravessar', 60, () => bus.x > cross);
+  assert.ok(bus.stuckFor < 5);
 });
