@@ -8,6 +8,9 @@ import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { industryDrawer, TREE_CONIFERS, type Chimney, type Item } from './industries';
 import { instanceSphere } from './instances';
+import { doorOffset, facadeMaterial, type FacadeKind } from './facades';
+import { FOOT_SHADE, footprint } from './contact';
+import { flatRoof, gableEnds, gableRoof, gableWall, sawRoof, tiledRoof, traySlab, yardPad } from './roofs';
 import { ELEV } from './terrain';
 import type { Spinner } from './spinners';
 import type { ProceduralTextures } from './textures';
@@ -109,19 +112,6 @@ function makeSoftPineGeo(radial = 10, rows = 3, open = false): THREE.BufferGeome
   return geo;
 }
 
-function makeGableGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.5, 0);
-  shape.lineTo(0.5, 0);
-  shape.lineTo(0, 1);
-  shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false });
-  geo.translate(0, 0, -0.5);
-  geo.rotateY(Math.PI / 2);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 function makeCoolingTowerGeo(): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [];
   const steps = 14;
@@ -141,10 +131,11 @@ function makeSawtoothGeo(): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   shape.moveTo(-0.5, 0);
   const teeth = 3;
+  // a face em pé (a vidraça) dá para +x, que é de onde a câmera costuma olhar
   for (let k = 0; k < teeth; k++) {
     const x0 = -0.5 + k / teeth;
     const x1 = -0.5 + (k + 1) / teeth;
-    shape.lineTo(x0, 1);
+    shape.lineTo(x1, 1);
     shape.lineTo(x1, 0);
   }
   shape.closePath();
@@ -233,6 +224,8 @@ function makeFenceGeo(): THREE.BufferGeometry {
 }
 
 const TREE_GREENS = [0x4c9154, 0x3b784c, 0x72ad58, 0x589856, 0x629e52];
+/** redonda, fraca e larga (ver `FOOT_SHADE`) */
+const TREE_FOOT = new THREE.Color(1, 0.5, 0.15);
 const TREE_AUTUMN = [0xd47d42, 0xe0b54e, 0xb85240, 0x709e52];
 /** Terra arada, trigo, hortaliças e milho: fileiras por tile, altura e largura de cada uma e dois tons. */
 const CROPS = [
@@ -265,7 +258,12 @@ const RIDGE_LOD: LodGeos = [markShared(makeCropRowGeo(8, false, true)), markShar
 const LUMPS_LOD: LodGeos = [markShared(makeCropRowGeo(8, true)), markShared(makeCropRowGeo(4, true)), null];
 const FENCE_GEO = markShared(makeFenceGeo());
 const FENCE_LOD: LodGeos = [FENCE_GEO, FENCE_GEO, null];
-const SHARED_GABLE_GEO = markShared(makeGableGeometry());
+const SHARED_GABLE_GEO = markShared(gableRoof());
+const SHARED_ENDS_GEO = markShared(gableEnds());
+const SHARED_TRAY_GEO = markShared(traySlab());
+/** a sombra no pé das peças só se desenha de perto */
+const FOOT_GEO = markShared(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
+const FOOT_LOD: LodGeos = [FOOT_GEO, null, null];
 const SHARED_SAW_GEO = markShared(makeSawtoothGeo());
 const SHARED_CYL_GEO = markShared(new THREE.CylinderGeometry(0.46, 0.52, 1, 12));
 const SHARED_DOME_GEO = markShared(new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2));
@@ -286,22 +284,14 @@ function sceneryMaterials(tex: ProceduralTextures): SceneryMaterials {
   return m;
 }
 
-/** Fachadas com janelas que acendem. */
+/** Fachadas e telhados com janelas que acendem. */
 export function windowMaterials(tex: ProceduralTextures) {
   const m = sceneryMaterials(tex);
-  return [m.houseA, m.houseB, m.aptA, m.aptB, m.office, m.factory];
+  return [m.house, m.houseBrick, m.apt, m.aptBrick, m.office, m.factory, m.roofSaw];
 }
 
 function makeMaterials(tex: ProceduralTextures) {
-  const facade = (f: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture }, rough = 0.82, metal = 0.05) =>
-    new THREE.MeshStandardMaterial({
-      map: f.map,
-      emissive: new THREE.Color(0xffd28a),
-      emissiveMap: f.emissive,
-      emissiveIntensity: 0.06,
-      roughness: rough,
-      metalness: metal,
-    });
+  const facade = (kind: FacadeKind) => facadeMaterial(kind, tex.facades[kind]);
   const low = (m: THREE.MeshStandardMaterial) => {
     patchShader(m, 'hug', hugsGround);
     return m;
@@ -313,16 +303,18 @@ function makeMaterials(tex: ProceduralTextures) {
     crop: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0, lean: 0.4, sheen: 0.22, sinks: true }),
     trunk: low(new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 })),
     rock: low(new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true })),
-    houseA: facade(tex.facadeHouse),
-    houseB: facade(tex.facadeHouseB),
-    aptA: facade(tex.facadeApt, 0.8),
-    aptB: facade(tex.facadeAptB, 0.8),
-    office: facade(tex.facadeOffice, 0.4, 0.38),
-    factory: facade(tex.facadeFactory, 0.86),
+    house: facade('house'),
+    houseBrick: facade('houseBrick'),
+    apt: facade('apt'),
+    aptBrick: facade('aptBrick'),
+    office: facade('office'),
+    factory: facade('factory'),
     wall: new THREE.MeshStandardMaterial({ roughness: 0.86 }),
-    roofFlat: new THREE.MeshStandardMaterial({ roughness: 0.78 }),
-    roofTile: new THREE.MeshStandardMaterial({ bumpMap: tex.roofTileBump, bumpScale: 0.06, roughness: 0.78 }),
-    roofSaw: new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.18 }),
+    roofFlat: flatRoof(tex.finish),
+    roofTile: tiledRoof(tex.finish),
+    roofSaw: sawRoof(tex.finish),
+    gableWall: gableWall(tex.finish),
+    pad: yardPad(tex.finish),
     cylinder: new THREE.MeshStandardMaterial({ roughness: 0.8 }),
     dome: new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.68 }),
     cooling: new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }),
@@ -365,9 +357,13 @@ export function buildScenery(
   const aptsBodyB: Item[] = [];
   const officesBody: Item[] = [];
   const factoryBody: Item[] = [];
+  const bodies = [housesBodyA, housesBodyB, aptsBodyA, aptsBodyB, officesBody];
   const plainWalls: Item[] = [];
   const roofsFlat: Item[] = [];
   const roofsGable: Item[] = [];
+  const ends: Item[] = [];
+  const pads: Item[] = [];
+  const feet: Item[] = [];
   const roofsSaw: Item[] = [];
   const cyls: Item[] = [];
   const domes: Item[] = [];
@@ -376,8 +372,21 @@ export function buildScenery(
   const glow: Item[] = [];
 
   const dummy = new THREE.Object3D();
+  /** altura do piso do lote em construção: o que se põe em cima dele ganha a sombra no pé */
+  let floor: number | null = null;
+  const stand = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, turn: number) => {
+    const heap = list === heaps;
+    const round = heap || list === cyls;
+    if (!round && list !== plainWalls && list !== factoryBody && !bodies.includes(list)) return;
+    const [low, high] = heap ? [y, y + sy] : [y - sy / 2, y + sy / 2];
+    const wide = heap ? 1.26 : round ? 1.04 : 1;
+    if (low > floor! + 0.035 || high < floor! + 0.055 || Math.min(sx, sz) < 0.03) return;
+    const tall = Math.min(1, (high - floor!) / 0.4);
+    feet.push(footprint(x, floor! + 0.004, z, sx * wide, sz * wide, turn, round, 0.34 + tall * 0.3, 0.035 + tall * 0.085));
+  };
   /** Uma peça: centro, tamanho, cor e giro (x, y, z). */
   const put = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx = 0, ry = 0, rz = 0) => {
+    if (floor !== null && !rx && !rz) stand(list, x, y, z, sx, sy, sz, ry);
     dummy.position.set(x, y, z);
     dummy.rotation.set(rx, ry, rz);
     dummy.scale.set(sx, sy, sz);
@@ -416,6 +425,12 @@ export function buildScenery(
     dummy.scale.set(scale, scale, scale);
     dummy.updateMatrix();
     trunks.push({ matrix: dummy.matrix.clone() });
+    // sombra no pé, deitada na encosta
+    const [e, r] = [0.12, 0.42 * scale];
+    const tilt = new THREE.Vector3(1, (sampleVisualY(fx + e, fy) - sampleVisualY(fx - e, fy)) / (2 * e), 0).normalize();
+    const back = new THREE.Vector3(0, (sampleVisualY(fx, fy + e) - sampleVisualY(fx, fy - e)) / (2 * e), 1).normalize();
+    const up = new THREE.Vector3().crossVectors(back, tilt).normalize();
+    feet.push({ matrix: new THREE.Matrix4().makeBasis(tilt.multiplyScalar(r), up, back.multiplyScalar(r)).setPosition(fx, gy + 0.012, fy), color: TREE_FOOT });
 
     const pal = isConifer ? TREE_CONIFERS : groupIdx === 2 ? TREE_AUTUMN : TREE_GREENS;
     const col = new THREE.Color(pal[Math.floor(hash2(seed, 13, 107) * pal.length)]);
@@ -445,7 +460,7 @@ export function buildScenery(
   };
 
   const drawIndustry = industryDrawer({
-    lists: { wall: plainWalls, brick: factoryBody, home: housesBodyA, gable: roofsGable, saw: roofsSaw, flat: roofsFlat, cyl: cyls, dome: domes, cooling: coolingTowers, heaps, cone: coneCrowns, glow, row: ridges, stalk: lumps, hedge: hedges, rock: rocks, fence: fences },
+    lists: { wall: plainWalls, brick: factoryBody, home: housesBodyA, gable: roofsGable, ends, saw: roofsSaw, flat: roofsFlat, cyl: cyls, dome: domes, cooling: coolingTowers, heaps, cone: coneCrowns, glow, row: ridges, stalk: lumps, hedge: hedges, rock: rocks, fence: fences },
     put,
     addTree,
     chimneys,
@@ -562,9 +577,12 @@ export function buildScenery(
         if (def.kind === 'church') {
           const plH = ELEV * 1.45;
           put(plainWalls, cx, by + 0.03 - plH * 0.5, cz, 0.94, plH, 0.94, 0xc9c3b6);
+          floor = by + 0.03;
           put(housesBodyA, cx + 0.06, by + 0.28, cz, 0.68, 0.56, 0.5, def.wall);
           put(roofsGable, cx + 0.06, by + 0.56, cz, 0.74, 0.28, 0.58, def.roof);
+          put(ends, cx + 0.06, by + 0.56, cz, 0.68, 0.227, 0.5, def.wall);
           put(plainWalls, cx - 0.25, by + 0.62, cz + 0.14, 0.24, 1.24, 0.24, def.wall);
+          floor = null;
           put(spires, cx - 0.25, by + 1.56, cz + 0.14, 0.22, 0.72, 0.22, 0x46586a);
           // cruz dourada
           put(plainWalls, cx - 0.25, by + 1.98, cz + 0.14, 0.03, 0.16, 0.03, 0xe5c058);
@@ -586,6 +604,10 @@ export function buildScenery(
         }
 
         const rotY = Math.floor(hash2(x, y, 173) * 4) * (Math.PI / 2);
+        // a frente (porta e lojas) dá para a rua
+        const streets = [0, 1, 2, 3].filter((e) => w.inside(x + EDGE_DX[e], y + EDGE_DY[e]) && w.road[w.idx(x + EDGE_DX[e], y + EDGE_DY[e])]);
+        const street = streets.length ? streets[Math.floor(hash2(x, y, 211) * streets.length)] : -1;
+        const front = street < 0 ? rotY : Math.atan2(EDGE_DX[street], EDGE_DY[street]);
         const size = 1 - def.inset * 2;
         const fh = def.kind === 'apartment' ? 0.22 : 0.23;
         // coerência histórica 1950: limita altura de prédios comerciais em cidades pequenas
@@ -594,20 +616,25 @@ export function buildScenery(
         const h = Math.max(0.25, capFloors * fh + 0.09);
         // suaviza tom de prédios comerciais escuros para harmonizar com a cidade de 1950
         const officeWarm = [0xd6cfc2, 0xc4ccd4, 0xd8c8b4, 0xbec9d2];
-        const useB = hash2(x, y, 181) > 0.5;
-        const body = def.kind === 'office' ? officesBody : def.kind === 'apartment' ? (useB ? aptsBodyB : aptsBodyA) : useB ? housesBodyB : housesBodyA;
-        put(body, cx, by + h * 0.5, cz, size, h, size, def.kind === 'office' ? officeWarm[d % officeWarm.length] : def.wall, 0, rotY);
+        // cor de barro é tijolo aparente; as claras, reboco
+        const brick = (def.wall >> 16) > (def.wall & 255) * 1.35;
+        const body = def.kind === 'office' ? officesBody : def.kind === 'apartment' ? (brick ? aptsBodyB : aptsBodyA) : brick ? housesBodyB : housesBodyA;
+        floor = by + (isHome && drop <= 0.01 && !w.foundation[i] ? 0.004 : 0.022);
+        // a cumeeira corre pelo lado mais comprido: a diferença é só para o shader saber qual é a empena
+        const turn = rotY + (def.roofType === 'gable-v' ? Math.PI / 2 : 0);
+        const ridge = def.roofType === 'flat' ? 0 : Math.abs(Math.cos(turn - front)) > 0.5 ? 1 : -1;
+        put(body, cx, by + h * 0.5, cz, size * (ridge > 0 ? 1.004 : 1), h, size * (ridge < 0 ? 1.004 : 1), def.kind === 'office' ? officeWarm[d % officeWarm.length] : def.wall, 0, front);
+        floor = null;
 
         if (isHome) {
           // quintal: caminho até a rua, cerca ou sebe nos outros lados, arbusto e às vezes uma árvore
-          const streets = [0, 1, 2, 3].filter((e) => w.inside(x + EDGE_DX[e], y + EDGE_DY[e]) && w.road[w.idx(x + EDGE_DX[e], y + EDGE_DY[e])]);
-          const street = streets.length ? streets[Math.floor(hash2(x, y, 211) * streets.length)] : -1;
           if (street >= 0) {
             const mid = (size / 2 + 0.5) / 2;
             const len = 0.5 - size / 2;
             const px = EDGE_DX[street];
             const pz = EDGE_DY[street];
-            put(plainWalls, cx + px * mid, by + 0.016, cz + pz * mid, px ? len : 0.13, 0.03, px ? 0.13 : len, 0xcfc6b3);
+            const aside = doorOffset('house', size);
+            put(plainWalls, cx + px * mid + pz * aside, by + 0.012, cz + pz * mid - px * aside, px ? len : 0.1, 0.022, px ? 0.1 : len, 0xcfc6b3);
           }
           const style = hash2(x, y, 223);
           for (let e = 0; e < 4 && style < 0.72; e++) {
@@ -628,16 +655,32 @@ export function buildScenery(
 
         const roofColor = new THREE.Color(def.roof);
         if (def.roofType === 'flat') {
-          put(roofsFlat, cx, by + h + 0.03, cz, size + 0.05, 0.06, size + 0.05, roofColor, 0, rotY);
+          put(roofsFlat, cx, by + h + 0.02, cz, size + 0.05, 0.04, size + 0.05, roofColor, 0, rotY);
+          // em cima da laje: casa de máquinas, antena, caixa-d'água de madeira e chaminés de ventilação
+          const top = by + h + 0.04;
+          floor = top;
           if (def.kind === 'office' && h > 1.0) {
-            put(roofsFlat, cx + 0.1, by + h + 0.12, cz - 0.08, 0.22, 0.16, 0.22, 0x9ca4ad);
-            put(cyls, cx - 0.16, by + h + 0.22, cz + 0.14, 0.024, 0.38, 0.024, 0x525c68);
+            put(plainWalls, cx + 0.1, top + 0.08, cz - 0.08, 0.24, 0.16, 0.22, 0xb4b0a8);
+            put(plainWalls, cx + 0.1, top + 0.165, cz - 0.08, 0.27, 0.014, 0.25, 0x7d8288);
+            put(cyls, cx - 0.16, top + 0.17, cz + 0.14, 0.024, 0.34, 0.024, 0x525c68);
+            put(plainWalls, cx - 0.17, top + 0.035, cz - 0.16, 0.13, 0.07, 0.1, 0x9ca4ad);
           } else if (def.kind === 'apartment') {
-            put(roofsFlat, cx - 0.12, by + h + 0.1, cz - 0.1, 0.18, 0.11, 0.15, 0x8e959c);
+            put(plainWalls, cx - 0.12, top + 0.05, cz - 0.1, 0.18, 0.1, 0.15, 0xb4aa9a);
+            put(plainWalls, cx - 0.12, top + 0.105, cz - 0.1, 0.205, 0.012, 0.175, 0x7d7a74);
           }
+          if (def.kind !== 'office' && hash2(x, y, 233) < 0.45) {
+            const [ox, oz] = [cx + 0.15, cz + 0.12];
+            for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) put(plainWalls, ox + px * 0.042, top + 0.035, oz + pz * 0.042, 0.012, 0.07, 0.012, 0x4b4038);
+            put(cyls, ox, top + 0.13, oz, 0.14, 0.13, 0.14, 0x8a6244);
+            put(cyls, ox, top + 0.13, oz, 0.147, 0.01, 0.147, 0x4b4038);
+            put(spires, ox, top + 0.215, oz, 0.31, 0.12, 0.31, 0x59483d);
+          }
+          for (const k of [0, 1]) if (hash2(x, y, 239 + k) < 0.6) put(cyls, cx + (k ? -0.2 : 0.02), top + 0.03, cz + (k ? 0.08 : -0.24), 0.036, 0.06, 0.036, 0x8d9298);
+          floor = null;
         } else {
           const rh = isHome ? 0.24 : 0.27;
-          put(roofsGable, cx, by + h, cz, size + 0.1, rh, size + 0.1, roofColor, 0, rotY + (def.roofType === 'gable-v' ? Math.PI / 2 : 0));
+          put(roofsGable, cx, by + h, cz, size + 0.1, rh, size + 0.1, roofColor, 0, turn);
+          put(ends, cx, by + h, cz, size, rh * (size / (size + 0.1) - 0.05), size, def.wall, 0, turn);
           if (isHome && hash2(x, y, 229) < 0.72) put(plainWalls, cx - size * 0.2, by + h + rh * 0.72, cz - size * 0.15, 0.07, 0.18, 0.07, 0x8c5244);
         }
         continue;
@@ -651,8 +694,10 @@ export function buildScenery(
         // pátio contínuo sob a indústria toda (os tiles se encostam, sem fresta entre as placas)
         const spec = INDUSTRY[w.industries[w.industryAt[i]]?.kind ?? 'factory'];
         const padH = Math.max(0.06, (Math.max(...tc) - Math.min(...tc)) * ELEV + ELEV * 0.4);
-        if (spec.pad !== undefined) put(plainWalls, x + 0.5, by + 0.015 - padH * 0.5, y + 0.5, 1, padH, 1, spec.pad);
+        if (spec.pad !== undefined) put(pads, x + 0.5, by + 0.015 - padH * 0.5, y + 0.5, 1, padH, 1, spec.pad);
+        floor = by + 0.015;
         drawIndustry(key, x, y, by);
+        floor = null;
       }
     }
   }
@@ -684,6 +729,7 @@ export function buildScenery(
   addLod(RIDGE_LOD, mats.crop, ridges, 'none');
   addLod(LUMPS_LOD, mats.crop, lumps, 'none');
   addLod(FENCE_LOD, mats.wall, fences, 'near');
+  addLod(FOOT_LOD, FOOT_SHADE, feet, 'none');
 
   let level: DetailLevel = 0;
   let near = false;
@@ -704,15 +750,17 @@ export function buildScenery(
     const mesh = makeInstanced(group, geo, mat, items);
     if (mesh) solids.push(mesh);
   };
-  add(SHARED_BOX_GEO, mats.houseA, housesBodyA);
-  add(SHARED_BOX_GEO, mats.houseB, housesBodyB);
-  add(SHARED_BOX_GEO, mats.aptA, aptsBodyA);
-  add(SHARED_BOX_GEO, mats.aptB, aptsBodyB);
+  add(SHARED_BOX_GEO, mats.house, housesBodyA);
+  add(SHARED_BOX_GEO, mats.houseBrick, housesBodyB);
+  add(SHARED_BOX_GEO, mats.apt, aptsBodyA);
+  add(SHARED_BOX_GEO, mats.aptBrick, aptsBodyB);
   add(SHARED_BOX_GEO, mats.office, officesBody);
   add(SHARED_BOX_GEO, mats.factory, factoryBody);
   add(SHARED_BOX_GEO, mats.wall, plainWalls);
-  add(SHARED_BOX_GEO, mats.roofFlat, roofsFlat);
+  add(SHARED_BOX_GEO, mats.pad, pads);
+  add(SHARED_TRAY_GEO, mats.roofFlat, roofsFlat);
   add(SHARED_GABLE_GEO, mats.roofTile, roofsGable);
+  add(SHARED_ENDS_GEO, mats.gableWall, ends);
   add(SHARED_SAW_GEO, mats.roofSaw, roofsSaw);
   add(SHARED_CYL_GEO, mats.cylinder, cyls);
   add(SHARED_DOME_GEO, mats.dome, domes);

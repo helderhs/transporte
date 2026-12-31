@@ -101,6 +101,8 @@ const C_SEABED = new THREE.Color(0x28677e);
 const C_DIRT = new THREE.Color(0x9e8666);
 const C_PAVED = new THREE.Color(0xc9c3b6);
 const C_ROUGH = new THREE.Color(0x848b58);
+/** chão da mata: mais escuro embaixo das copas, e a árvore não parece solta no gramado */
+const C_WOODS = new THREE.Color(0x3f6638);
 const C_CROPS = [
   new THREE.Color(0x8a6843),
   new THREE.Color(0xd2b157),
@@ -275,6 +277,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         let fYard = 0;
         let yard = C_YARD.coal;
         let fRough = 0;
+        let fWoods = 0;
         let cropIdx = 0;
         let cWgt = 0;
         const bx = Math.floor(fx);
@@ -301,10 +304,12 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
             } else if (t === Terrain.Dirt) fDirt += k;
             else if (t === Terrain.Paved || w.obj[i] === Obj.Station) fPaved += k;
             else if (t === Terrain.Rough) fRough += k;
+            if (w.obj[i] === Obj.Trees) fWoods += k * Math.min(4, w.objData[i] & 7);
             cWgt += k * 0.0001;
           }
         }
         if (fRough > 0) mixColor(baseCol, baseCol, C_ROUGH, Math.min(0.76, fRough * 0.62));
+        if (fWoods > 0) mixColor(baseCol, baseCol, C_WOODS, Math.min(0.62, fWoods * 0.17));
         if (fField > 0) {
           mixColor(baseCol, baseCol, C_CROPS[cropIdx], Math.min(0.94, fField * 0.92));
         }

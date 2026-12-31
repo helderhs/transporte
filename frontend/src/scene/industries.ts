@@ -22,7 +22,7 @@ export type PutPiece = (list: Item[], x: number, y: number, z: number, sx: numbe
 
 /** O que `scenery.ts` empresta: as listas de peças do bloco (cada uma vira um desenho só) e o que ele já sabe fazer. */
 export interface IndustryKit {
-  lists: Record<'wall' | 'brick' | 'home' | 'gable' | 'saw' | 'flat' | 'cyl' | 'dome' | 'cooling' | 'heaps' | 'cone' | 'glow' | 'row' | 'stalk' | 'hedge' | 'rock' | 'fence', Item[]>;
+  lists: Record<'wall' | 'brick' | 'home' | 'gable' | 'ends' | 'saw' | 'flat' | 'cyl' | 'dome' | 'cooling' | 'heaps' | 'cone' | 'glow' | 'row' | 'stalk' | 'hedge' | 'rock' | 'fence', Item[]>;
   put: PutPiece;
   addTree: (fx: number, fy: number, group: number, seed: number) => void;
   chimneys: Chimney[];
@@ -47,7 +47,7 @@ const SAME: Record<string, string> = { factory_chimney: 'power_chimney', forest_
  * x para a direita e z para baixo no mapa (de −0,5 a 0,5) e y para cima. As chaves são as de `layout` em `world/industry.ts`.
  */
 export function industryDrawer(kit: IndustryKit) {
-  const { wall, brick, home, gable, saw, flat, cyl, dome, cooling, heaps, cone, glow, row, stalk, hedge, rock, fence } = kit.lists;
+  const { wall, brick, home, gable, ends, saw, flat, cyl, dome, cooling, heaps, cone, glow, row, stalk, hedge, rock, fence } = kit.lists;
   /** tile e chão do que está sendo desenhado */
   let x = 0;
   let y = 0;
@@ -57,6 +57,11 @@ export function industryDrawer(kit: IndustryKit) {
   const addTree = (px: number, pz: number, group: number, seed: number) => kit.addTree(x + 0.5 + px, y + 0.5 + pz, group, seed);
   const smoke = (c: Chimney) => kit.chimneys.push({ ...c, x: x + 0.5 + c.x, y: ground + c.y, z: y + 0.5 + c.z });
   const spin = (s: Spinner) => kit.spinners.push({ ...s, x: x + 0.5 + s.x, y: ground + s.y, z: y + 0.5 + s.z });
+  /** Telhado de duas águas sobre um corpo de `body` de largura (z), com a empena na cor dele. */
+  const roof = (px: number, py: number, pz: number, sx: number, h: number, sz: number, color: number, long: number, body: number, walls: number) => {
+    put(gable, px, py, pz, sx, h, sz, color);
+    put(ends, px, py, pz, long, h * (body / sz - 0.05), body, walls);
+  };
   /** Peça comprida de um ponto a outro, com o eixo `axis` da geometria virado para lá. */
   const span = (list: Item[], a: V3, b: V3, axis: V3, size: (len: number) => THREE.Vector3, color: number) => {
     const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
@@ -225,14 +230,14 @@ export function industryDrawer(kit: IndustryKit) {
     put(wall, px, h * 0.64, 0, 0.16, 0.03, 0.38, 0xa29c90);
   };
   /** Armazém com docas dos dois lados. */
-  const dock = (body: number, roof: number, door: number) => {
+  const dock = (body: number, top: number, door: number) => {
     put(wall, 0, 0.21, 0, 0.86, 0.42, 0.7, body);
     put(wall, 0, 0.055, 0, 0.92, 0.09, 0.84, 0x8f867a);
-    put(gable, 0, 0.42, 0, 0.94, 0.17, 0.8, roof);
+    roof(0, 0.42, 0, 0.94, 0.17, 0.8, top, 0.86, 0.7, body);
     for (const ox of [-0.27, 0, 0.27]) {
       for (const s of [-1, 1]) {
         put(wall, ox, 0.2, s * 0.352, 0.19, 0.22, 0.012, door);
-        put(wall, ox, 0.34, s * 0.4, 0.22, 0.015, 0.12, roof, s * 0.25);
+        put(wall, ox, 0.34, s * 0.4, 0.22, 0.015, 0.12, top, s * 0.25);
       }
     }
   };
@@ -250,11 +255,11 @@ export function industryDrawer(kit: IndustryKit) {
     bushes();
   };
   /** Casinha de administração. */
-  const cottage = (body: number, roof: number) => {
+  const cottage = (body: number, top: number) => {
     put(home, 0, 0.18, -0.06, 0.6, 0.36, 0.46, body);
-    put(gable, 0, 0.36, -0.06, 0.7, 0.24, 0.58, roof);
+    roof(0, 0.36, -0.06, 0.7, 0.24, 0.58, top, 0.6, 0.46, body);
     put(wall, -0.16, 0.54, -0.1, 0.07, 0.2, 0.07, 0x8c5244);
-    put(wall, 0, 0.12, 0.176, 0.12, 0.22, 0.014, roof);
+    put(wall, 0, 0.12, 0.176, 0.12, 0.22, 0.014, top);
     bushes();
   };
   /** Sacas de juta empilhadas: `n` camadas de duas. */
@@ -310,7 +315,7 @@ export function industryDrawer(kit: IndustryKit) {
     },
     coal_building() {
       put(brick, 0, 0.24, 0, 0.78, 0.48, 0.68, 0xa65c44);
-      put(gable, 0, 0.48, 0, 0.84, 0.26, 0.74, 0x4d545d);
+      roof(0, 0.48, 0, 0.84, 0.26, 0.74, 0x4d545d, 0.78, 0.68, 0xa65c44);
     },
     coal_shed() {
       // galpão de triagem com a esteira que traz o carvão do pátio
@@ -370,7 +375,7 @@ export function industryDrawer(kit: IndustryKit) {
     farm_house() {
       // casa da fazenda, com varanda e chaminé
       put(home, 0, 0.2, -0.04, 0.58, 0.4, 0.5, 0xf3ece0);
-      put(gable, 0, 0.4, -0.04, 0.68, 0.26, 0.62, 0x8a4a3b);
+      roof(0, 0.4, -0.04, 0.68, 0.26, 0.62, 0x8a4a3b, 0.58, 0.5, 0xf3ece0);
       put(wall, -0.18, 0.6, 0.06, 0.08, 0.22, 0.08, 0x8c5244);
       put(wall, 0, 0.215, 0.32, 0.56, 0.022, 0.24, 0x8a4a3b, 0.16);
       for (const ox of [-0.25, 0, 0.25]) put(wall, ox, 0.1, 0.4, 0.022, 0.2, 0.022, 0xf3ece0);
@@ -389,7 +394,7 @@ export function industryDrawer(kit: IndustryKit) {
       const top = 1.16;
       const tz = -0.2;
       put(brick, 0, 0.19, 0.3, 0.56, 0.38, 0.36, 0x9a5642);
-      put(gable, 0, 0.38, 0.3, 0.62, 0.15, 0.42, 0x495059);
+      roof(0, 0.38, 0.3, 0.62, 0.15, 0.42, 0x495059, 0.56, 0.36, 0x9a5642);
       for (const [ox, oz] of [[-0.19, -0.17], [0.19, -0.17], [-0.19, 0.15], [0.19, 0.15]]) beam(wall, [ox, 0, tz + oz], [ox * 0.42, top, tz + oz * 0.42], 0.035, 0.035, 0x39424d);
       for (const s of [-1, 1]) beam(wall, [s * 0.24, 0.42, 0.22], [s * 0.08, top, tz + 0.05], 0.035, 0.035, 0x39424d);
       for (const oy of [0.36, 0.72]) {
@@ -411,12 +416,12 @@ export function industryDrawer(kit: IndustryKit) {
       // armazém com docas
       put(wall, 0, 0.2, 0, 0.84, 0.4, 0.72, 0xc9bfae);
       put(wall, 0, 0.06, 0, 0.86, 0.1, 0.74, 0x8f867a);
-      put(gable, 0, 0.4, 0, 0.9, 0.16, 0.8, 0x59656f);
+      roof(0, 0.4, 0, 0.9, 0.16, 0.8, 0x59656f, 0.84, 0.72, 0xc9bfae);
       for (const ox of [-0.26, 0, 0.26]) for (const s of [-1, 1]) put(wall, ox, 0.15, s * 0.365, 0.17, 0.24, 0.012, 0x3f6d8f);
     },
     farm_barn() {
       put(wall, 0, 0.24, 0, 0.82, 0.48, 0.66, 0xb23e30);
-      put(gable, 0, 0.48, 0, 0.88, 0.28, 0.74, 0x524640);
+      roof(0, 0.48, 0, 0.88, 0.28, 0.74, 0x524640, 0.82, 0.66, 0xb23e30);
       // porteiras com moldura branca nos dois lados
       for (const s of [-1, 1]) {
         put(wall, 0, 0.17, s * 0.332, 0.3, 0.31, 0.012, 0xf1ece0);
@@ -450,7 +455,7 @@ export function industryDrawer(kit: IndustryKit) {
       // cabana dos lenhadores, de toras, com a chaminé de pedra e a pilha de lenha
       for (let k = 0; k < 6; k++) for (const s of [-1, 1]) log(-0.04, 0.035 + k * 0.056, -0.08 + s * 0.2, 0.62, 0.031, 0, k * 3 + s);
       for (const s of [-1, 1]) put(wall, -0.04 + s * 0.255, 0.18, -0.08, 0.05, 0.35, 0.38, 0x80583a);
-      put(gable, -0.04, 0.35, -0.08, 0.72, 0.24, 0.58, 0x4e6b4f);
+      roof(-0.04, 0.35, -0.08, 0.72, 0.24, 0.58, 0x4e6b4f, 0.56, 0.4, 0x80583a);
       put(wall, -0.04, 0.13, 0.146, 0.13, 0.24, 0.02, 0x4b3524);
       put(wall, 0.15, 0.2, 0.146, 0.1, 0.09, 0.02, 0xf0c878);
       put(wall, -0.3, 0.34, -0.16, 0.1, 0.68, 0.12, 0x8d8880);
@@ -479,8 +484,8 @@ export function industryDrawer(kit: IndustryKit) {
       for (const s of [-1, 1]) put(wall, s * 0.44, 0.28, -0.17, 0.05, 0.5, 0.42, 0xa97a4c);
       for (const ox of [-0.44, 0, 0.44]) put(wall, ox, 0.28, 0.37, 0.045, 0.5, 0.045, 0x6d4a30);
       put(wall, 0, 0.52, 0.37, 0.94, 0.05, 0.05, 0x6d4a30);
-      put(gable, 0, 0.53, 0, 1, 0.26, 0.96, 0x9c4636);
-      for (const ox of [-0.22, 0.12]) put(flat, ox, 0.7, 0.2, 0.16, 0.02, 0.2, 0xb9d2dc, 0.5);
+      roof(0, 0.53, 0, 1, 0.26, 0.96, 0x9c4636, 0.92, 0.78, 0xb98a58);
+      for (const ox of [-0.22, 0.12]) put(wall, ox, 0.71, 0.2, 0.16, 0.02, 0.2, 0xb9d2dc, 0.5);
       put(wall, 0, 0.12, 0.16, 0.8, 0.04, 0.2, 0x5f6b74);
       for (const ox of [-0.34, 0.34]) put(wall, ox, 0.08, 0.16, 0.05, 0.08, 0.18, 0x4c5660);
       spin({ kind: 'saw', x: 0.06, y: 0.17, z: 0.2, seed: x * 3 + y });
@@ -499,7 +504,7 @@ export function industryDrawer(kit: IndustryKit) {
     sawmill_boiler() {
       // caldeira a serragem: casa de máquinas, chaminé e o monte de serragem
       put(brick, -0.12, 0.2, -0.1, 0.6, 0.4, 0.56, 0xa65c44);
-      put(gable, -0.12, 0.4, -0.1, 0.68, 0.2, 0.64, 0x59656f);
+      roof(-0.12, 0.4, -0.1, 0.68, 0.2, 0.64, 0x59656f, 0.6, 0.56, 0xa65c44);
       put(cyl, 0.3, 0.6, -0.24, 0.12, 1.2, 0.12, 0x4a525c);
       put(cyl, 0.3, 1.2, -0.24, 0.145, 0.05, 0.145, 0x343b44);
       put(wall, 0.3, 0.06, -0.24, 0.24, 0.12, 0.24, 0x8c4a3b);
@@ -524,7 +529,7 @@ export function industryDrawer(kit: IndustryKit) {
     },
     sawmill_office() {
       put(home, 0, 0.18, -0.06, 0.6, 0.36, 0.46, 0xd9b98a);
-      put(gable, 0, 0.36, -0.06, 0.7, 0.24, 0.58, 0x4e6b4f);
+      roof(0, 0.36, -0.06, 0.7, 0.24, 0.58, 0x4e6b4f, 0.6, 0.46, 0xd9b98a);
       put(wall, 0, 0.03, 0.26, 0.6, 0.04, 0.18, 0x9c7b52);
       for (const ox of [-0.26, 0.26]) put(wall, ox, 0.14, 0.33, 0.024, 0.24, 0.024, 0x6d4a30);
       put(wall, 0, 0.265, 0.27, 0.62, 0.02, 0.2, 0x4e6b4f, 0.14);
@@ -537,7 +542,7 @@ export function industryDrawer(kit: IndustryKit) {
       const isHall = key === 'power_hall';
       const h = isHall ? 0.66 : 0.4;
       put(brick, 0, h * 0.5, 0, 0.82, h, 0.74, isHall ? 0xc8baa2 : 0xcfc6b5);
-      put(flat, 0, h + 0.04, 0, 0.86, 0.08, 0.78, isHall ? 0x677078 : 0x5c4842);
+      put(flat, 0, h + 0.025, 0, 0.86, 0.05, 0.78, isHall ? 0x677078 : 0x5c4842);
     },
 
     // ---- fazenda: pasto ----
@@ -676,7 +681,7 @@ export function industryDrawer(kit: IndustryKit) {
     meat_hall() {
       put(brick, 0, 0.26, 0, 0.92, 0.52, 0.8, 0xf1efe9);
       put(wall, 0, 0.07, 0, 0.93, 0.14, 0.81, 0x3f7f86);
-      put(gable, 0, 0.52, 0, 0.98, 0.2, 0.88, 0x6f8792);
+      roof(0, 0.52, 0, 0.98, 0.2, 0.88, 0x6f8792, 0.92, 0.8, 0xf1efe9);
       for (const ox of [-0.28, 0, 0.28]) {
         put(cyl, ox, 0.75, 0, 0.1, 0.08, 0.1, 0xd9dde0);
         put(cyl, ox, 0.8, 0, 0.13, 0.025, 0.13, 0x8b959e);
@@ -739,7 +744,7 @@ export function industryDrawer(kit: IndustryKit) {
       put(wall, 0, top + 0.03, 0, 0.18, 0.05, 0.18, 0xc84336);
       put(cyl, 0, 0.62, 0, 0.022, 1.1, 0.022, 0x2f343b);
       put(wall, 0.3, 0.19, 0.3, 0.26, 0.2, 0.2, 0x7b8a72);
-      put(gable, 0.3, 0.29, 0.3, 0.3, 0.09, 0.24, 0x4b5662);
+      roof(0.3, 0.29, 0.3, 0.3, 0.09, 0.24, 0x4b5662, 0.26, 0.2, 0x7b8a72);
       for (const ox of [-0.36, -0.29]) put(cyl, ox, 0.13, 0.32, 0.06, 0.09, 0.06, 0x2f6f63);
     },
     oil_tank() {
@@ -822,7 +827,7 @@ export function industryDrawer(kit: IndustryKit) {
     },
     cane_shed() {
       put(wall, 0, 0.2, -0.06, 0.7, 0.4, 0.5, 0xb98a58);
-      put(gable, 0, 0.4, -0.06, 0.8, 0.24, 0.62, 0xa8573f);
+      roof(0, 0.4, -0.06, 0.8, 0.24, 0.62, 0xa8573f, 0.7, 0.5, 0xb98a58);
       put(wall, 0, 0.15, 0.196, 0.28, 0.3, 0.016, 0x5b3f29);
       for (const ox of [-0.25, 0.25]) put(wall, ox, 0.24, 0.196, 0.1, 0.1, 0.014, 0xf0e6cf);
       for (const [ox, oz] of [[-0.3, 0.36], [0.28, 0.38]]) caneBundle(ox, 0.03, oz, 0.3, ox);
@@ -839,9 +844,9 @@ export function industryDrawer(kit: IndustryKit) {
     },
     distillery_hall() {
       put(brick, 0, 0.29, 0, 0.94, 0.58, 0.78, 0xc58a5e);
-      put(gable, 0, 0.58, 0, 1, 0.26, 0.88, 0xa8573f);
+      roof(0, 0.58, 0, 1, 0.26, 0.88, 0xa8573f, 0.94, 0.78, 0xc58a5e);
       put(wall, 0, 0.82, 0, 0.6, 0.08, 0.2, 0xd9c8a4);
-      put(gable, 0, 0.86, 0, 0.64, 0.09, 0.26, 0xa8573f);
+      roof(0, 0.86, 0, 0.64, 0.09, 0.26, 0xa8573f, 0.6, 0.2, 0xd9c8a4);
       for (const s of [-1, 1]) put(wall, 0, 0.14, s * 0.392, 0.24, 0.28, 0.012, 0x3f5a47);
     },
     distillery_chimney() {
@@ -891,7 +896,7 @@ export function industryDrawer(kit: IndustryKit) {
         for (const oy of [0.3, 0.7]) put(cyl, ox, oy, oz, 0.436, 0.015, 0.436, 0xb7b1a5);
       }
       put(wall, 0, 1.19, -0.02, 0.8, 0.16, 0.34, 0x8fa9ad);
-      put(gable, 0, 1.27, -0.02, 0.86, 0.09, 0.4, 0x5c6d74);
+      roof(0, 1.27, -0.02, 0.86, 0.09, 0.4, 0x5c6d74, 0.8, 0.34, 0x8fa9ad);
       put(wall, 0, 0.62, 0.42, 0.1, 1.24, 0.08, 0x8fa9ad);
     },
     cement_tower() {
@@ -941,7 +946,7 @@ export function industryDrawer(kit: IndustryKit) {
       // casarão da fazenda: paredes brancas, portas e janelas azuis e varanda na frente
       put(wall, 0, 0.035, 0, 0.92, 0.07, 0.8, 0xb9a78c);
       put(wall, 0, 0.22, -0.06, 0.8, 0.32, 0.5, 0xf6f1e4);
-      put(gable, 0, 0.37, 0.02, 0.96, 0.24, 0.86, 0xb5573a);
+      roof(0, 0.37, 0.02, 0.96, 0.24, 0.86, 0xb5573a, 0.8, 0.72, 0xf6f1e4);
       for (const ox of [-0.42, -0.21, 0, 0.21, 0.42]) put(wall, ox, 0.21, 0.36, 0.024, 0.3, 0.024, 0xf6f1e4);
       put(wall, 0, 0.13, 0.36, 0.86, 0.014, 0.012, 0x3f6d9c);
       put(wall, 0, 0.17, 0.194, 0.11, 0.2, 0.012, 0x3f6d9c);
@@ -965,7 +970,7 @@ export function industryDrawer(kit: IndustryKit) {
       for (const ox of [-0.26, 0, 0.26]) for (const oz of [-0.24, 0.14]) put(wall, ox, 0.05, oz, 0.06, 0.1, 0.06, 0x8f867a);
       put(wall, 0, 0.27, -0.05, 0.66, 0.34, 0.5, 0x8a5f3c);
       for (const oy of [0.16, 0.26, 0.36]) put(wall, 0, oy, -0.05, 0.668, 0.012, 0.508, 0x6d4a30);
-      put(gable, 0, 0.44, -0.05, 0.78, 0.22, 0.62, 0xb5573a);
+      roof(0, 0.44, -0.05, 0.78, 0.22, 0.62, 0xb5573a, 0.66, 0.5, 0x8a5f3c);
       put(wall, 0, 0.22, 0.206, 0.16, 0.22, 0.012, 0x4b3524);
       put(wall, 0, 0.055, 0.3, 0.16, 0.02, 0.22, 0x9a7650, 0.45);
       sacks(0.32, 0.34, 3);
@@ -985,7 +990,7 @@ export function industryDrawer(kit: IndustryKit) {
     },
     roastery_hall() {
       put(brick, 0, 0.29, 0, 0.94, 0.58, 0.8, 0x9c5b43);
-      put(gable, 0, 0.58, 0, 1, 0.26, 0.9, 0x4a4038);
+      roof(0, 0.58, 0, 1, 0.26, 0.9, 0x4a4038, 0.94, 0.8, 0x9c5b43);
       put(wall, 0, 0.555, 0, 0.96, 0.04, 0.82, 0xe6d3ac);
       // letreiro com a xícara
       for (const s of [-1, 1]) {

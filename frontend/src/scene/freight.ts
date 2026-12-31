@@ -4,7 +4,7 @@ import { TRACK_X } from '@engine/rail/track';
 import { Obj, type Station } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CONTACT_STRIP, contactStrip, joinStrips } from './contact';
-import { markShared } from './dispose';
+import { BRICK, BRICK_DARK, DARK, DECK, DECK_JOINT, DECK_LIP, DECK_SIDE, EDGE, extrude, PANE_GLASS, pieceKit, ROOF, ROOF_DARK, ROOF_SEAM, STEEL, STONE, WOOD, WOOD_LIGHT } from './pieces';
 
 /**
  * Estação de carga: um armazém só, no fundo, e dali para a frente plataformas abertas, para os trens e a carga ficarem à vista. Os
@@ -124,41 +124,10 @@ export function craneRuns(w: World, st: Station): CraneRun[] {
   return out;
 }
 
-const solid = (color: number, metal = false) => markShared(new THREE.MeshStandardMaterial({ color, roughness: metal ? 0.45 : 0.85, metalness: metal ? 0.6 : 0 }));
-
-const DECK = solid(0xb4aa99);
-const DECK_JOINT = solid(0x948a7a);
-const DECK_LIP = solid(0xd2cabb);
-const DECK_SIDE = solid(0x8f8778);
-const EDGE = solid(0xf0c24e);
-const BRICK = solid(0xad5f47);
-const BRICK_DARK = solid(0x8f4a38);
-const STONE = solid(0xd9d0bf);
-const ROOF = solid(0x7d8a91);
-const ROOF_SEAM = solid(0x9ba7ac);
-const ROOF_DARK = solid(0x59646c);
-const WOOD = solid(0x7a5236);
-const WOOD_LIGHT = solid(0xe4d6b8);
-const STEEL = solid(0x3a4653, true);
-const DARK = solid(0x2b323a);
-
-/** Vidraças do armazém: acendem à noite com as das casas (`applyLook`). */
-export const FREIGHT_GLASS = markShared(new THREE.MeshStandardMaterial({ color: 0x8fb4c4, emissive: 0xffd28a, emissiveIntensity: 0.02, roughness: 0.3, metalness: 0.1 }));
-
-const CUBE = markShared(new THREE.BoxGeometry(1, 1, 1));
-
 /** Corte do armazém (z, y): a parede da frente em -0,29, a cumeeira e o beiral que avança sobre a plataforma. */
 const WALL = { back: -0.497, front: -0.29 };
 const RIDGE = { z: -0.405, y: 0.72 };
 const EAVE = { back: { z: -0.53, y: 0.572 }, front: { z: -0.15, y: 0.545 } };
-
-/** Contorno (z, y) puxado ao longo de x. */
-function extrude(points: [number, number][], length: number) {
-  const s = new THREE.Shape();
-  points.forEach(([z, y], k) => (k ? s.lineTo(-z, y) : s.moveTo(-z, y)));
-  s.closePath();
-  return markShared(new THREE.ExtrudeGeometry(s, { depth: length, bevelEnabled: false }).translate(0, 0, -length / 2).rotateY(Math.PI / 2));
-}
 
 /** altura do telhado (face de baixo) em cada z */
 const under = (z: number) => {
@@ -217,34 +186,7 @@ function shadeOf({ shed, ends }: FreightTile) {
 /** Um quadro da estação de carga. `paint` = a tinta da companhia; `fine` recebe as miudezas, que só se desenham de perto. */
 export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE.Group): THREE.Group {
   const g = new THREE.Group();
-  let into = g;
-  const small = (draw: () => void) => {
-    into = fine ?? g;
-    draw();
-    into = g;
-  };
-  const box = (mat: THREE.Material, size: [number, number, number], at: [number, number, number], shadow = false, turn?: [number, number, number]) => {
-    const m = new THREE.Mesh(CUBE, mat);
-    m.scale.set(...size);
-    m.position.set(...at);
-    if (turn) m.rotation.set(...turn);
-    m.castShadow = shadow;
-    into.add(m);
-    return m;
-  };
-  /** barra entre dois pontos, com a espessura dada */
-  const beam = (mat: THREE.Material, a: [number, number, number], b: [number, number, number], w: number, h = w, shadow = false) => {
-    const [p, q] = [new THREE.Vector3(...a), new THREE.Vector3(...b)];
-    const m = box(mat, [w, h, p.distanceTo(q)], [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], shadow);
-    m.lookAt(q);
-    return m;
-  };
-  const shape = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.x = x;
-    m.castShadow = mat !== CONTACT_STRIP;
-    into.add(m);
-  };
+  const { small, box, beam, shape } = pieceKit(g, fine);
 
   // plataformas: laje clara sobre a mureta, com a faixa de segurança
   for (const s of [-1, 1]) {
@@ -311,7 +253,7 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
     // janelas altas na frente e atrás
     const pane = (x: number, z: number, wide: number) => {
       box(STONE, [wide + 0.024, 0.114, 0.01], [x, 0.4, z]);
-      box(FREIGHT_GLASS, [wide, 0.09, 0.012], [x, 0.4, z + (z > -0.4 ? 0.002 : -0.002)]);
+      box(PANE_GLASS, [wide, 0.09, 0.012], [x, 0.4, z + (z > -0.4 ? 0.002 : -0.002)]);
       small(() => box(STONE, [0.008, 0.09, 0.014], [x, 0.4, z + (z > -0.4 ? 0.002 : -0.002)]));
     };
     for (const x of [-0.32, 0.32]) pane(x, WALL.front + 0.003, 0.12);
@@ -320,7 +262,7 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
     const pitch = (x: number, z0: number, z1: number, wide: number, mat: THREE.Material, lift: number) => beam(mat, [x, under(z0) + THICK * 1.2 + lift, z0], [x, under(z1) + THICK * 1.2 + lift, z1], wide, 0.014);
     const sky = step % 2 ? 1 / 6 : -1 / 6;
     pitch(sky, -0.355, -0.205, 0.284, STONE, 0.002);
-    for (const s of [-1, 1]) pitch(sky + s * 0.068, -0.345, -0.215, 0.12, FREIGHT_GLASS, 0.007);
+    for (const s of [-1, 1]) pitch(sky + s * 0.068, -0.345, -0.215, 0.12, PANE_GLASS, 0.007);
 
     ends.forEach((end, k) => {
       if (!end) return;
@@ -334,7 +276,7 @@ export function freightModel(t: FreightTile, paint: THREE.Material, fine?: THREE
         g.add(m);
       };
       ring(0.05, STONE, 0.001);
-      ring(0.037, FREIGHT_GLASS, 0.004);
+      ring(0.037, PANE_GLASS, 0.004);
     });
   }
 }

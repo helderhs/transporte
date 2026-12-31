@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { markShared } from './dispose';
+import { HUG_GLSL, HUG_UNIFORMS } from './relief';
 
 /**
  * Sombra de contato: o escurinho onde uma peça encosta na outra. São faixas e manchas que vão do escuro ao transparente, já na malha,
@@ -33,6 +34,51 @@ export const CONTACT_BLOB = shadeMaterial(
     return 1 - THREE.MathUtils.smoothstep(r, 0.5, 1);
   }),
 );
+
+/**
+ * Sombra no pé do que está pousado no chão, na medida da peça: `footprint` dá a cópia de um quadrado deitado e a "cor" dela, que
+ * diz se a peça é redonda, a força e até onde a sombra vai.
+ */
+export const FOOT_SHADE = markShared(
+  new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    uniforms: HUG_UNIFORMS,
+    vertexShader: /* glsl */ `
+      ${HUG_GLSL}
+      varying vec2 vAt;
+      varying vec2 vHalf;
+      varying vec3 vShade;
+      void main() {
+        vec2 size = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz));
+        vShade = instanceColor;
+        // na vista das alturas o chão tem de aparecer limpo
+        vShade.g *= 1.0 - hugAt(instanceMatrix[3].xz);
+        vAt = position.xz * size;
+        vHalf = size * 0.5 - vShade.b;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec2 vAt;
+      varying vec2 vHalf;
+      varying vec3 vShade;
+      void main() {
+        float corner = vShade.r > 0.5 ? min(vHalf.x, vHalf.y) : 0.01;
+        vec2 q = abs(vAt) - vHalf + corner;
+        float far = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+        float a = 1.0 - clamp(far / vShade.b, 0.0, 1.0);
+        gl_FragColor = vec4(0.012, 0.012, 0.018, a * a * vShade.g);
+      }`,
+  }),
+);
+
+export function footprint(x: number, y: number, z: number, sx: number, sz: number, turn: number, round: boolean, strength: number, reach: number) {
+  const matrix = new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(sx + reach * 2, 1, sz + reach * 2)).setPosition(x, y, z);
+  return { matrix, color: new THREE.Color(round ? 1 : 0, strength, reach) };
+}
 
 type P3 = [number, number, number];
 

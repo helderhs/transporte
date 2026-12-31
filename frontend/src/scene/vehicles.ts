@@ -317,7 +317,9 @@ function hoodDiesel(k: Kit) {
   for (const x of row(5, -0.235, -0.115)) k.sides('paint', 0x5d1f1b, [0.018, 0.05, 0.003], [x, 0.282, 0.0785]);
   k.sides('paint', 0x5d1f1b, [0.05, 0.034, 0.003], [-0.02, 0.29, 0.0785]);
   for (const x of [-0.215, -0.15]) k.cyl('metal', 0x59616b, 0.03, 0.03, 0.012, [x, 0.344, 0], 'y', 12);
-  k.box('paint', 0x2a2e35, [0.04, 0.03, 0.03], [-0.04, 0.35, 0]);
+  // escapamento: a fumaça sai daqui (`EXHAUST`, em smoke.ts)
+  k.box('paint', 0x2a2e35, [0.056, 0.022, 0.046], [-0.04, 0.348, 0]);
+  k.cyl('metal', 0x23262b, 0.017, 0.014, 0.036, [-0.04, 0.372, 0], 'y', 10);
   // cabine
   k.bar('paint', red, 0.05, 0.168, shell(0.112, 0.168, 0.382, 0.022));
   k.bar('paint', 0x8d959f, 0.04, 0.178, shell(0.118, 0.378, 0.398, 0.018));
@@ -359,7 +361,8 @@ function express(k: Kit) {
   k.loft('paint', 0xf4f4ee, nose(0.0018, 0.166, 0.172));
   k.bar('paint', 0x9aa3ae, -0.262, 0.125, arch(0.075, 0.378, 0.396));
   for (const x of [-0.19, -0.1]) k.cyl('metal', 0x59616b, 0.032, 0.032, 0.01, [x, 0.398, 0], 'y', 12);
-  k.box('paint', 0x2a2e35, [0.05, 0.02, 0.05], [0.0, 0.4, 0]);
+  k.box('paint', 0x2a2e35, [0.05, 0.02, 0.1], [0.0, 0.4, 0]);
+  for (const z of [-0.03, 0.03]) k.cyl('metal', 0x23262b, 0.015, 0.013, 0.03, [0, 0.415, z], 'y', 10);
   // para-brisa deitado sobre a rampa do nariz
   for (const z of [-0.042, 0.042]) k.box('metal', GLASS, [0.082, 0.006, 0.074], [0.2045, 0.3315, z], -0.905);
   windowRow(k, 'cabin', [0.128], 0.326, 0.05, 0.044, 0.114);
@@ -399,6 +402,7 @@ function coach(k: Kit, body: number, trim: number, ends = false) {
     k.box('light', TAIL, [0.004, 0.018, 0.024], [-x1 - 0.004, 0.196, z]);
   }
   k.box('paint', 0x3c424a, [0.06, 0.02, 0.05], [-0.1, 0.4, 0.03]);
+  k.cyl('metal', 0x23262b, 0.013, 0.012, 0.032, [-0.1, 0.415, 0.03], 'y', 10);
   k.headlight(0.27, 0.056, 1.6, 0.196);
 }
 

@@ -108,7 +108,8 @@ import {
   type NetworkResult,
   type PropKind,
 } from './network';
-import { FREIGHT_GLASS, freightBack, isFreightStation, platformsOf, servesIndustry } from './freight';
+import { freightBack, isFreightStation, platformsOf, servesIndustry } from './freight';
+import { PANE_GLASS } from './pieces';
 import { GAUGE } from './rails';
 import { RideCamera, TunnelInside, type RidePose } from './ride';
 import { ROAD_TOP } from './roads';
@@ -144,6 +145,9 @@ const CAR_VIEW_DIST = 170;
 /** assenta as rodas no asfalto e no boleto dos trilhos (os modelos têm as rodas um pouco abaixo disso) */
 const ROAD_LIFT = ROAD_TOP - 0.024;
 const TRAIN_LIFT = 0.014;
+/** segundos de jogo entre uma nuvem de fumaça e outra, e a distância da câmera em que ela já não se vê */
+const SMOKE_BEAT = 0.08;
+const SMOKE_DIST = 220;
 
 interface LabelAnchor {
   /** `town_<id>`, `st_<id>` ou `ind_<id>` */
@@ -323,6 +327,8 @@ export class Scene3D {
   private keys = new Set<string>();
   private signalTimer = 0;
   private smokeTimer = 0;
+  private smokeBeat = 0;
+  private chimneyTimer = 0;
   private uiTimer = 0;
   private fpsAcc = 0;
   private fpsFrames = 0;
@@ -2158,7 +2164,7 @@ export class Scene3D {
       this.terrain.water.setLook({ ...p.water, sun: p.sunColor, fog: p.fog });
     }
     for (const m of windowMaterials(this.tex)) m.emissiveIntensity = p.winEmissive;
-    FREIGHT_GLASS.emissiveIntensity = p.winEmissive;
+    PANE_GLASS.emissiveIntensity = p.winEmissive;
     const { lamp, glow } = networkMaterials(this.tex);
     lamp.emissiveIntensity = p.lampEmissive;
     glow.opacity = p.halo;
@@ -2603,13 +2609,6 @@ export class Scene3D {
     } else this.flyTarget = t;
   }
 
-  /** Volta ao ângulo padrão (o do início do jogo), mantendo o ponto e a distância. */
-  faceNorth() {
-    const d = this.camera.position.distanceTo(this.controls.target);
-    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(22, 20, 24).setLength(d));
-    this.controls.update();
-  }
-
   private moveCameraTo(t: THREE.Vector3, k: number) {
     const d = t.clone().sub(this.controls.target).multiplyScalar(k);
     this.controls.target.add(d);
@@ -2739,24 +2738,6 @@ export class Scene3D {
       this.autoOrbit = false;
       this.controls.autoRotate = false;
     }
-    this.emitUI();
-  }
-
-  focusNextTrain() {
-    const mine = this.myTrains;
-    if (!mine.length) return;
-    const cur = this.followKey?.startsWith('t') ? Number(this.followKey.slice(1)) : -1;
-    this.follow(vehicleKey(mine[(mine.findIndex((t) => t.id === cur) + 1) % mine.length]));
-  }
-
-  focusOverview() {
-    this.followKey = null;
-    this.flyTarget = null;
-    const N = this.world.size;
-    const mid = N / 2;
-    this.controls.target.set(mid, 0, mid);
-    this.camera.position.set(mid + N * 0.34, N * 0.28, mid + N * 0.36);
-    this.controls.update();
     this.emitUI();
   }
 
@@ -3619,11 +3600,16 @@ export class Scene3D {
     for (const net of this.networkChunks.values()) net.updateCrossings(w.closedCrossings, this.elapsed);
 
 
+    const farFrom = (x: number, z: number) => Math.hypot(x - this.camera.position.x, this.camera.position.y, z - this.camera.position.z);
     this.smokeTimer -= simDt;
     if (this.smokeTimer <= 0 && simDt > 0) {
-      this.smokeTimer = 0.16;
+      this.smokeTimer = Math.max(0, this.smokeTimer + SMOKE_BEAT);
+      const beat = this.smokeBeat++;
       for (const t of this.trains) {
+        // o diesel solta uma nuvem por batida; o vapor e o resto, uma a cada duas
+        const even = beat % 2 === 0;
         if (t.state === 'crashed') {
+          if (!even) continue;
           const q = t.sampleAt(w, t.head - Math.random() * t.length);
           this.smoke.emit(q.x, bridgeVisualY(w, q.x, q.y, q.z, q.layer === LAYER_BRIDGE) + 0.25, q.y, 0.6, 0x2e2b2a, 3, 0.6);
           continue;
@@ -3631,7 +3617,7 @@ export class Scene3D {
         const swap = t.swapProgress;
         if (swap < 1) {
           // a locomotiva troca de ponta dentro de uma nuvem: primeiro onde some, depois onde aparece
-          if (swap < 0.3 || swap > 0.45) {
+          if (even && (swap < 0.3 || swap > 0.45)) {
             for (const p of t.poses(w).slice(0, t.swapped)) {
               if (p.layer === LAYER_TUNNEL || p.layer === LAYER_DEPOT) continue;
               const y = bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE);
@@ -3640,24 +3626,42 @@ export class Scene3D {
           }
           continue;
         }
-        if (t.state !== 'run' || t.speed < 0.05) continue;
-        for (let k = 0; k < t.consist.length; k++) {
-          const { smoke } = CAR_SPECS[t.consist[k].spec];
+        const moving = t.state === 'run' && t.speed >= 0.05;
+        const idle = !moving && !t.stopped && (t.state === 'run' || t.state === 'load');
+        if (!moving && !idle) continue;
+        for (const car of t.consist) {
+          const { smoke } = CAR_SPECS[car.spec];
           if (!smoke) continue;
-          // a chaminé fica na ponta da frente da locomotiva
-          const p = t.sampleAt(w, t.carCenter(k) + (t.consist[k].flip ? -0.13 : 0.13));
-          if (p.layer === LAYER_TUNNEL || p.layer === LAYER_DEPOT) continue;
-          const steam = smoke === 'steam';
-          // puxando ela solta mais fumaça, e mais escura numa subida; no embalo, quase nada
-          const size = (steam ? 0.44 : 0.24) * (0.7 + 0.4 * t.work + 0.35 * t.climb);
-          const color = t.climb > 0.2 ? (steam ? 0xc9c6bf : 0x45474b) : steam ? 0xf8f8f4 : 0x7c828c;
-          this.smoke.emit(p.x, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + 0.45, p.y, size, color, 2.3, 0.72);
+          // de onde o modelo está desenhado, e não de onde a simulação já o tem: num mundo compartilhado ela vai um pouco à frente
+          const b = this.motion.at(`t${t.id}_${this.carId(car)}`);
+          if (!b || b.hidden) continue;
+          // de longe, menos nuvens e maiores
+          const d = farFrom(b.x, b.z);
+          const every = d < 70 ? 1 : d < 140 ? 2 : d < SMOKE_DIST ? 4 : 0;
+          if (!every) continue;
+          if (smoke === 'steam') {
+            if (!moving || beat % Math.max(2, every)) continue;
+            // puxando ela solta mais fumaça, e mais escura numa subida; no embalo, quase nada. A chaminé fica na ponta da frente
+            const size = 0.44 * (0.7 + 0.4 * t.work + 0.35 * t.climb);
+            this.smoke.emit(b.x + Math.cos(b.yaw) * 0.13, b.y - TRAIN_LIFT + 0.45, b.z + Math.sin(b.yaw) * 0.13, size, t.climb > 0.2 ? 0xc9c6bf : 0xf8f8f4, 2.3, 0.72);
+          } else if (moving) {
+            if ((beat + t.id) % every) continue;
+            // saindo do lugar o motor engasga e solta a fumaça mais preta; freando, quase nada
+            const kick = t.work === 1 ? Math.max(0, 1 - t.speed / t.maxSpeed) : 0;
+            const effort = t.work < 0.2 ? 0.12 : Math.min(1, 0.34 + 0.44 * t.work + 0.3 * kick + 0.3 * t.climb);
+            this.smoke.diesel(car.spec, b, effort, t.speed, every === 1 ? 1 : every === 2 ? 1.15 : 1.35);
+            // depressa, uma nuvem por batida deixaria buracos no rastro
+            if (every === 1 && t.speed > 1.4) this.smoke.diesel(car.spec, b, effort, t.speed, 1, (t.speed * SMOKE_BEAT) / 2);
+          } else if ((beat + t.id) % (3 * every) === 0) this.smoke.diesel(car.spec, b, 0, 0);
         }
       }
+    }
+    // as fábricas não acompanham a velocidade do jogo: a 4× o céu viraria uma nuvem só
+    this.chimneyTimer -= lifeDt;
+    if (this.chimneyTimer <= 0 && lifeDt > 0) {
+      this.chimneyTimer = 0.16;
       for (const sc of this.sceneryChunks.values()) {
-        for (const ch of sc.chimneys) {
-          if (Math.random() < 0.65) this.smoke.emit(ch.x, ch.y, ch.z, ch.size, ch.color, 3.8, 0.62);
-        }
+        for (const ch of sc.chimneys) if (Math.random() < 0.65 && farFrom(ch.x, ch.z) < SMOKE_DIST) this.smoke.chimney(ch.x, ch.y, ch.z, ch.size, ch.color);
       }
     }
 

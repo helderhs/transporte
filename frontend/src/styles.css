@@ -881,6 +881,9 @@ kbd {
 .map-tools button:hover { background: var(--hover); color: var(--text); }
 .map-tools button.active { color: var(--accent); background: var(--raised); }
 .map-tools button:last-child::after { left: auto; right: 0; transform: none; }
+.map-tools .map-open { flex: none; display: flex; align-items: center; gap: 0.35rem; margin-right: 0.2rem; padding: 0 0.45rem; background: var(--raised); color: var(--text); font-size: 0.875rem; font-weight: 600; }
+.map-open svg { color: var(--accent); }
+.map-tools .map-open kbd { min-width: 0; padding: 0; border: 0; background: none; font-size: 0.75rem; line-height: 1; opacity: 0.75; }
 
 .modal.world-map { display: flex; flex-direction: column; width: 82rem; height: 56rem; max-width: calc(100vw - 3rem); max-height: calc(100vh - 3rem); padding: 0.9rem 1rem 1rem; overflow: hidden; }
 .world-map .modal-head { margin-bottom: 0.6rem; }

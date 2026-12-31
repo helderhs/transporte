@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { paintFacades, type FacadeKind } from './facades';
+import { paintFinish } from './roofs';
 
 function makeRng(seed: number) {
   let s = seed >>> 0;
@@ -38,13 +40,9 @@ export interface ProceduralTextures {
   asphaltBump: THREE.CanvasTexture;
   roadAtlas: THREE.CanvasTexture;
   skirtMap: THREE.CanvasTexture;
-  facadeHouse: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  facadeHouseB: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  facadeApt: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  facadeAptB: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  facadeOffice: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  facadeFactory: { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture };
-  roofTileBump: THREE.CanvasTexture;
+  facades: Record<FacadeKind, THREE.Texture>;
+  /** telha, chapa e manchas (`roofs.ts`) */
+  finish: THREE.Texture;
   fieldMap: THREE.CanvasTexture;
   fieldBump: THREE.CanvasTexture;
   ballastMap: THREE.CanvasTexture;
@@ -304,156 +302,6 @@ function buildSkirtTexture() {
   return wrapTex(c, 16, 1, true);
 }
 
-/** Fachada arquitetônica com janelas individuais + emissiveMap para luzes noturnas realistas! */
-function buildFacade(
-  cols: number,
-  rows: number,
-  seed: number,
-  kind: 'house' | 'apt' | 'office' | 'factory',
-): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
-  const S = 256;
-  const r = makeRng(seed);
-  const [c, ctx] = makeCanvas(S, S);
-  const [e, ectx] = makeCanvas(S, S);
-
-  // cor neutra clara — nas torres estilo Art Déco, pedra quente combina com casas de 1950!
-  ctx.fillStyle = kind === 'office' ? '#e8e2d8' : '#f4f0e8';
-  ctx.fillRect(0, 0, S, S);
-  ectx.fillStyle = '#000000';
-  ectx.fillRect(0, 0, S, S);
-
-  // leve escurecimento de oclusão de ambiente na base da parede
-  const ao = ctx.createLinearGradient(0, S, 0, S * 0.65);
-  ao.addColorStop(0, 'rgba(22,30,44,0.26)');
-  ao.addColorStop(1, 'rgba(22,30,44,0)');
-  ctx.fillStyle = ao;
-  ctx.fillRect(0, S * 0.65, S, S * 0.35);
-
-  // sutil textura de reboco/tijolo
-  for (let i = 0; i < 650; i++) {
-    ctx.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.03)' : 'rgba(255,255,255,0.04)';
-    ctx.fillRect(r() * S, r() * S, 3, 2);
-  }
-
-  const cw = S / cols;
-  const rh = S / rows;
-
-  // faixas de laje em prédios / escritórios
-  if (kind === 'office' || kind === 'apt') {
-    for (let row = 0; row < rows; row++) {
-      ctx.fillStyle = kind === 'office' ? 'rgba(40,56,76,0.2)' : 'rgba(90,82,74,0.14)';
-      ctx.fillRect(0, row * rh, S, kind === 'office' ? 5 : 3);
-    }
-  }
-  // térreo comercial aconchegante na variação B de prédio (mais sutil, sem estourar no bloom)
-  if (kind === 'apt' && seed % 2 === 1) {
-    ctx.fillStyle = 'rgba(46, 52, 62, 0.42)';
-    ctx.fillRect(0, (rows - 1) * rh, S, rh);
-    ectx.fillStyle = 'rgba(255, 198, 112, 0.48)';
-    ectx.fillRect(14, (rows - 1) * rh + 16, S - 28, rh - 24);
-    ctx.fillStyle = 'rgba(255, 224, 166, 0.35)';
-    ctx.fillRect(14, (rows - 1) * rh + 16, S - 28, rh - 24);
-    ctx.fillStyle = '#a8533f';
-    ctx.fillRect(4, (rows - 1) * rh + 4, S - 8, 8);
-  }
-
-  // janelas individuais
-  for (let row = 0; row < rows; row++) {
-    const isGround = row === rows - 1;
-    for (let col = 0; col < cols; col++) {
-      const padX = kind === 'office' ? 5 : kind === 'factory' ? 7 : 14;
-      const padY = kind === 'office' ? 8 : kind === 'factory' ? 14 : 14;
-      const wx = col * cw + padX;
-      const wy = row * rh + padY;
-      const ww = cw - padX * 2;
-      const wh = rh - padY * 2;
-
-      // porta no térreo para casas
-      if (kind === 'house' && isGround && col === Math.floor(cols / 2)) {
-        ctx.fillStyle = '#5e3c26';
-        ctx.fillRect(wx + ww * 0.1, wy - 4, ww * 0.8, rh - (wy - 4));
-        continue;
-      }
-
-      // moldura clara
-      if (kind !== 'office') {
-        ctx.fillStyle = 'rgba(255,255,255,0.55)';
-        ctx.fillRect(wx - 2.5, wy - 2.5, ww + 5, wh + 5);
-      }
-
-      // vidro suave e harmonioso (menos contraste nas torres, aspecto Art Déco de 1950)
-      const g = ctx.createLinearGradient(wx, wy, wx + ww, wy + wh);
-      g.addColorStop(0, kind === 'office' ? '#6c8aa3' : '#4a6680');
-      g.addColorStop(0.55, kind === 'office' ? '#526e86' : '#3a5269');
-      g.addColorStop(1, kind === 'office' ? '#435b70' : '#2f4357');
-      ctx.fillStyle = g;
-      ctx.fillRect(wx, wy, ww, wh);
-
-      // reflexo diagonal suave
-      ctx.fillStyle = 'rgba(205,232,255,0.22)';
-      ctx.beginPath();
-      ctx.moveTo(wx, wy);
-      ctx.lineTo(wx + ww * 0.55, wy);
-      ctx.lineTo(wx, wy + wh * 0.72);
-      ctx.closePath();
-      ctx.fill();
-
-      // caixilho
-      if (kind !== 'office') {
-        ctx.fillStyle = 'rgba(240,240,240,0.42)';
-        ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
-        ctx.fillRect(wx, wy + wh * 0.5 - 1, ww, 2);
-      }
-
-      // varanda discreta em prédios residenciais
-      if (kind === 'apt' && !isGround && (col + row) % 2 === 0) {
-        ctx.fillStyle = 'rgba(220,218,210,0.85)';
-        ctx.fillRect(wx - 3, wy + wh - 4, ww + 6, 7);
-      }
-
-      // luz acesa à noite somente em parte das janelas (sem estourar paredes!)
-      const litChance = kind === 'office' ? 0.34 : kind === 'house' ? 0.28 : kind === 'factory' ? 0.2 : 0.24;
-      if (r() < litChance) {
-        const warmPick = r();
-        const colCss =
-          kind === 'office'
-            ? warmPick < 0.55
-              ? '#e8be7a'
-              : '#9fc0e6'
-            : warmPick < 0.72
-              ? '#e5ac5c'
-              : '#f0cb88';
-        ectx.fillStyle = colCss;
-        const pad = kind === 'office' ? 2 : 3;
-        ectx.fillRect(wx + pad, wy + pad, Math.max(2, ww - pad * 2), Math.max(2, wh - pad * 2));
-      }
-    }
-  }
-
-  // fachadas em espaço de cor correto; emissiveMap sem multiplicar branco das paredes
-  return {
-    map: wrapTex(c, 1, 1, true),
-    emissive: wrapTex(e, 1, 1, true),
-  };
-}
-
-/** Bump suave de telhas para telhados inclinados. */
-function buildRoofTileBump() {
-  const S = 128;
-  const [c, ctx] = makeCanvas(S, S);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, S, S);
-  for (let y = 0; y < S; y += 12) {
-    const g = ctx.createLinearGradient(0, y, 0, y + 12);
-    g.addColorStop(0, '#c8c8c8');
-    g.addColorStop(0.85, '#5e5e5e');
-    g.addColorStop(1, '#363636');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y, S, 12);
-  }
-  return wrapTex(c, 2, 2, false);
-}
-
 /** Fileiras / sulcos agrícolas (deixa as plantações lindas de perto e de longe). */
 function buildFieldTextures() {
   const S = 128;
@@ -532,13 +380,8 @@ export function createProceduralTextures(): ProceduralTextures {
   const asphalt = buildAsphaltTextures();
   const roadAtlas = buildRoadAtlas();
   const skirtMap = buildSkirtTexture();
-  const facadeHouse = buildFacade(3, 2, 501, 'house');
-  const facadeHouseB = buildFacade(2, 2, 524, 'house');
-  const facadeApt = buildFacade(4, 5, 602, 'apt');
-  const facadeAptB = buildFacade(4, 5, 613, 'apt');
-  const facadeOffice = buildFacade(6, 7, 703, 'office');
-  const facadeFactory = buildFacade(4, 2, 804, 'factory');
-  const roofTileBump = buildRoofTileBump();
+  const facades = paintFacades();
+  const finish = paintFinish();
   const field = buildFieldTextures();
   const ballastMap = buildBallastTexture();
   const lampGlow = buildLampGlowTexture();
@@ -549,13 +392,8 @@ export function createProceduralTextures(): ProceduralTextures {
     asphalt.map, asphalt.bump,
     roadAtlas,
     skirtMap,
-    facadeHouse.map, facadeHouse.emissive,
-    facadeHouseB.map, facadeHouseB.emissive,
-    facadeApt.map, facadeApt.emissive,
-    facadeAptB.map, facadeAptB.emissive,
-    facadeOffice.map, facadeOffice.emissive,
-    facadeFactory.map, facadeFactory.emissive,
-    roofTileBump,
+    ...Object.values(facades),
+    finish,
     field.map, field.bump,
     ballastMap,
     lampGlow,
@@ -570,13 +408,8 @@ export function createProceduralTextures(): ProceduralTextures {
     asphaltBump: asphalt.bump,
     roadAtlas,
     skirtMap,
-    facadeHouse,
-    facadeHouseB,
-    facadeApt,
-    facadeAptB,
-    facadeOffice,
-    facadeFactory,
-    roofTileBump,
+    facades,
+    finish,
     fieldMap: field.map,
     fieldBump: field.bump,
     ballastMap,
