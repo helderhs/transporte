@@ -88,7 +88,8 @@ function applyEdit(all: readonly Orderable[], v: Orderable, a: OrderAction, day:
       if (!list[a.i]) return false;
       v.cur = a.i;
       v.legStart = -1;
-      if (v instanceof Train) v.leftStation = true;
+      // quem está carregando parte já, com o que tem: `loadStep` vê que a ordem não é mais a daqui
+      if (v instanceof Train && v.state !== 'load') v.leftStation = true;
       resolveJumps(v, condOf(v, day));
       return true;
     case 'clear':

@@ -30,6 +30,12 @@ export interface WorldSettings {
   industryGrowth: number;
   /** até quantas vezes o normal ela chega */
   industryMax: number;
+  /** quantos trabalhadores vale cada passageiro levado a uma indústria */
+  workers: number;
+  /** quanto a mais (%) ela produz com todos os trabalhadores (0 = sem bônus) */
+  workerBonus: number;
+  /** quantos trabalhadores por mês dão o bônus inteiro */
+  workerGoal: number;
   towns: number;
   industries: number;
   /** caixa de cada companhia ao entrar */
@@ -51,6 +57,8 @@ export interface SettingSpec {
   max: number;
   /** só vale ao criar: o mapa já nasce assim */
   fixed?: boolean;
+  /** fica no quadro das indústrias, e não no dos limites */
+  industry?: boolean;
 }
 
 export const MULTIPLIERS: { title: string; items: SettingSpec[] }[] = [
@@ -93,6 +101,7 @@ export const MULTIPLIERS: { title: string; items: SettingSpec[] }[] = [
     items: [
       { key: 'production', label: 'Produção das fábricas', hint: 'Minas, poços, fazendas e florestas', min: 0, max: 20 },
       { key: 'industryGrowth', label: 'Crescimento das indústrias', hint: 'Em 1, a bem atendida dobra em umas 3 horas; em 5, em 40 minutos. 0 = nunca cresce', min: 0, max: 100 },
+      { key: 'workers', label: 'Trabalhadores', hint: 'Em 2, cada passageiro levado a uma indústria vale por dois. 0 = não contam', min: 0, max: 100 },
       { key: 'buildCost', label: 'Custo de construção', hint: 'Trilhos, ruas, estações, pontes e relevo', min: 0, max: 20 },
       { key: 'industries', label: 'Quantidade de indústrias', min: 0.2, max: 5, fixed: true },
     ],
@@ -104,7 +113,9 @@ export const VALUES: SettingSpec[] = [
   { key: 'maxTrains', label: 'Trens por jogador', min: 0, max: 500 },
   { key: 'maxRoad', label: 'Ônibus e caminhões por jogador', min: 0, max: 500 },
   { key: 'maxCars', label: 'Comprimento do trem', hint: 'Peças por trem, contando as locomotivas', min: 2, max: 200 },
-  { key: 'industryMax', label: 'Produção máxima das indústrias', hint: 'Até quantas vezes o normal uma indústria bem atendida cresce', min: 1, max: 20 },
+  { key: 'industryMax', label: 'Produção máxima das indústrias', hint: 'Até quantas vezes o normal uma indústria bem atendida cresce', min: 1, max: 20, industry: true },
+  { key: 'workerBonus', label: 'Bônus máximo dos trabalhadores (%)', hint: 'Quanto a mais ela produz com todos eles. 0 = sem bônus', min: 0, max: 1000, industry: true },
+  { key: 'workerGoal', label: 'Trabalhadores para o bônus máximo', hint: 'Quantos precisam chegar por mês. Com a metade, o bônus é a metade', min: 1, max: 100_000, industry: true },
 ];
 
 export const MAP_SIZES: { size: number; label: string }[] = [
@@ -138,6 +149,9 @@ export const SOLO: WorldSettings = {
   production: 1,
   industryGrowth: 1,
   industryMax: 3,
+  workers: 1,
+  workerBonus: 50,
+  workerGoal: 100,
   towns: 1,
   industries: 1,
   money: 750_000,

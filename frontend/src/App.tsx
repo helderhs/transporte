@@ -374,7 +374,7 @@ export default function App({ open, onLeave }: AppProps) {
           onClose={closeDialog}
         />
       )}
-      {ui.dialog === 'map' && <WorldMap getScene={s} scale={prefs.scale} relief={ui.relief} onClose={closeDialog} />}
+      {ui.dialog === 'map' && <WorldMap getScene={s} scale={prefs.scale} rules={ui.rules} relief={ui.relief} onClose={closeDialog} />}
       {ui.dialog === 'workshop' && ui.workshop && (
         <Workshop key={`oficina ${ui.workshop.train?.key}`} shop={ui.workshop} rules={ui.rules} money={ui.money} fleet={ui.vehicles} onDone={(pieces, twin, orders) => s()?.assembleTrain(pieces, twin, orders)} onSell={(k) => s()?.sellVehicle(k)} onClose={closeDialog} />
       )}

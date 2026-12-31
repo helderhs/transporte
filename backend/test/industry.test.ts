@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CargoId } from '@engine/economy/cargo';
+import { cargoRoute } from '@engine/economy/Economy';
+import { makeHold, type CargoId } from '@engine/economy/cargo';
 import { Game } from '@engine/game/Game';
 import { readSettings, WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
-import { INDUSTRY, movedPct, nextLevel, type IndustryOutput } from '@engine/world/industry';
-import type { Station } from '@engine/world/types';
+import { crewBonus, INDUSTRY, movedPct, nextLevel, type Industry, type IndustryOutput } from '@engine/world/industry';
+import { ROAD_ALONG_X, ROAD_ALONG_Y } from '@engine/world/construction';
+import { Obj, Terrain, type Station } from '@engine/world/types';
 
 const world = (settings: Partial<WorldSettings> = {}) => Game.create(77, { ...WORLD_DEFAULTS, mapSize: 256, ...settings }, true).game;
 /** passos de um mês */
@@ -69,8 +71,8 @@ test('com o trem sempre carregando a mina cresce; sem ele, volta', () => {
 });
 
 /** A mina da demonstração com os trens parados e uma estação para cada dono pedido, todas no mesmo lugar. */
-function rivals(owners: number[]) {
-  const g = world({ industryGrowth: 0 });
+function rivals(owners: number[], settings: Partial<WorldSettings> = {}) {
+  const g = world({ industryGrowth: 0, ...settings });
   const w = g.world;
   for (const t of g.trains) t.stopped = true;
   const mine = w.industries.find((i) => i.kind === 'coal' && w.stations.some((s) => !s.removed && g.eco.catchment(s).industries.includes(i.id)))!;
@@ -148,25 +150,179 @@ test('estação largada com muita carga chega a zero e volta a funcionar quando 
   assert.deepEqual([saved.waiting, saved.frac], [0, 0]);
 });
 
+/** Desembarca gente vinda de uma cidade, como faz um trem ou ônibus. */
+function bring(g: Game, st: Station, people: number) {
+  const from = g.world.stations.find((s) => !s.removed && s.id !== st.id && s.tiles.length && g.eco.catchment(s).pop > 0)!;
+  const hold = { ...makeHold('pax', people), amount: people, source: from.id, day: g.eco.day };
+  const out = g.eco.unload([hold], st.id);
+  return { left: hold.amount, income: out.income };
+}
+
+test('o bônus dos trabalhadores vai até o máximo do mundo', () => {
+  const rules = { workerBonus: 50, workerGoal: 100 };
+  assert.equal(crewBonus(rules), 0);
+  assert.equal(crewBonus(rules, 40), 0.2);
+  assert.equal(crewBonus(rules, 100), 0.5);
+  assert.equal(crewBonus(rules, 900), 0.5);
+  assert.equal(crewBonus({ workerBonus: 200, workerGoal: 1000 }, 500), 1);
+});
+
+test('gente levada à mina trabalha ali, rende mais carga e vai embora aos poucos', () => {
+  const { g, mine, stations, run } = rivals([1]);
+  run(2, [1]);
+  const [plain] = run(3, [1]);
+  const { left, income } = bring(g, stations[0], 100);
+  assert.equal(left, 0, 'a estação da mina aceita passageiros');
+  assert.ok(income > 0, 'e a passagem é paga');
+  assert.deepEqual(mine.crew, { 1: 100 });
+  // chegando 100 por mês (10 a cada rodada de 3 dias), ficam uns 100
+  const got = [0, 0, 0].reduce((n) => {
+    for (let r = 0; r < 10; r++) {
+      bring(g, stations[0], 10);
+      n += run(0.1, [1])[0];
+    }
+    return n;
+  }, 0);
+  assert.ok(Math.abs(mine.crew![1] - 95) <= 5, `${mine.crew![1]} trabalhadores`);
+  assert.ok(got / plain > 1.42 && got / plain < 1.52, `${got} contra ${plain}`);
+  // o serviço é outra conta: a parte levada continua a mesma
+  assert.ok(movedPct([mine.out!.coal!])! >= 80 && movedPct([mine.out!.coal!])! <= 84);
+  assert.equal(loadGame(saveGame(g)).world.industries[mine.id].crew![1], mine.crew![1], 'vão na gravação');
+
+  run(1, [1]);
+  assert.ok(mine.crew![1] > 25 && mine.crew![1] < 45, `um mês depois: ${mine.crew![1]}`);
+  run(5, [1]);
+  assert.deepEqual(mine.crew, {});
+  const [after] = run(3, [1]);
+  assert.ok(Math.abs(after / plain - 1) < 0.02, `${after} contra ${plain}`);
+});
+
+test('o bônus é só da companhia que levou os trabalhadores', () => {
+  const { g, mine, stations, run } = rivals([1, 2]);
+  run(2, [1, 1]);
+  const [a, b] = [...run(3, [1, 1])];
+  assert.ok(Math.abs(a / b - 1) < 0.05);
+  // gente bastante para os três meses
+  bring(g, stations[1], 3000);
+  const [a2, b2] = run(3, [1, 1]);
+  assert.ok(Math.abs(a2 / a - 1) < 0.03, `o outro fica com o mesmo: ${a2} contra ${a}`);
+  assert.ok(Math.abs(b2 / b - 1.5) < 0.04, `${b2} contra ${b}`);
+  assert.deepEqual(Object.keys(mine.crew!), ['2']);
+});
+
+test('as configurações dos trabalhadores: quanto vale cada um, e desligar', () => {
+  const twice = rivals([1], { workers: 2.5 });
+  bring(twice.g, twice.stations[0], 40);
+  assert.equal(twice.mine.crew![1], 100);
+  assert.ok(cargoRoute('pax', twice.g.world.settings).to.length === 2);
+
+  for (const off of [{ workerBonus: 0 }, { workers: 0 }]) {
+    const { g, mine, stations } = rivals([1], off);
+    stations[0].catch = undefined;
+    if (g.eco.catchment(stations[0]).pop < 30) assert.equal(bring(g, stations[0], 40).left, 40, 'ninguém desembarca');
+    assert.equal(mine.crew, undefined);
+    assert.deepEqual(cargoRoute('pax', g.world.settings).to, ['Cidade']);
+  }
+  // quem só transforma não recebe
+  const kinds = new Set(twice.g.world.industries.filter((i) => !INDUSTRY[i.kind].digs).map((i) => i.kind));
+  assert.ok(kinds.size > 5);
+  for (const i of twice.g.world.industries) if (kinds.has(i.kind)) assert.equal(i.crew, undefined);
+});
+
+/** Uma rua de verdade, só por chão plano e livre, de uma rua de cidade até perto de uma indústria que recebe gente. */
+function streetToWork(g: Game) {
+  const w = g.world;
+  const free = (i: number) => w.obj[i] === Obj.None && !w.track[i] && !w.road[i] && w.terrain[i] !== Terrain.Water && w.bridgeAt[i] < 0 && w.industryAt[i] < 0;
+  const reach = (i: number): Industry | undefined => {
+    for (let dy = -3; dy <= 3; dy++)
+      for (let dx = -3; dx <= 3; dx++) {
+        const [x, y] = [(i % w.size) + dx, Math.floor(i / w.size) + dy];
+        const ind = w.inside(x, y) ? w.industries[w.industryAt[w.idx(x, y)]] : undefined;
+        if (ind && INDUSTRY[ind.kind].digs) return ind;
+      }
+  };
+  const flat = (i: number) => w.isFlat(i % w.size, Math.floor(i / w.size));
+  const from = new Map<number, number>();
+  const queue: number[] = [];
+  for (let i = 0; i < w.road.length; i++) if (w.road[i] && w.obj[i] === Obj.None && flat(i)) (from.set(i, -1), queue.push(i));
+  for (const i of queue) {
+    const steps = [];
+    for (let k = i; k >= 0; k = from.get(k)!) steps.push(k);
+    const ind = steps.length > 24 && steps.length < 60 && reach(i);
+    // os dois últimos quadros em linha: um deles vira o ponto
+    if (ind && Math.abs(steps[0] - steps[1]) === Math.abs(steps[1] - steps[2])) return { ind, path: steps.reverse() };
+    for (const d of [1, -1, w.size, -w.size]) if (w.obj[i + d] !== undefined && !from.has(i + d) && free(i + d) && flat(i + d)) (from.set(i + d, i), queue.push(i + d));
+  }
+  return null;
+}
+
+test('ônibus de verdade: sai da cidade cheio, deixa a gente na mina e ela produz mais', () => {
+  let done = 0;
+  for (const seed of [77, 78, 79, 80, 81]) {
+    const { game: g } = Game.create(seed, { ...WORLD_DEFAULTS, mapSize: 256, money: 100_000_000 }, true);
+    const w = g.world;
+    const way = streetToWork(g);
+    if (!way) continue;
+    const act = (cmd: Parameters<Game['apply']>[0]) => {
+      const out = g.apply(cmd, 1);
+      assert.ok(out.ok, `${cmd.type}: ${out.error}`);
+      return out;
+    };
+    const edge = (a: number, b: number) => (b === a + 1 ? 2 : b === a - 1 ? 8 : b === a + w.size ? 4 : 1);
+    const { path, ind } = way;
+    const at = (i: number) => ({ x: i % w.size, y: Math.floor(i / w.size) });
+    act({ type: 'road', pieces: path.map((i, k) => ({ ...at(i), add: (k ? edge(i, path[k - 1]) : 0) | (k < path.length - 1 ? edge(i, path[k + 1]) : 0) })) });
+    // o ponto da cidade: a rua reta com mais gente em volta, entre as que se alcançam
+    const straight = (i: number) => (w.road[i] === ROAD_ALONG_X || w.road[i] === ROAD_ALONG_Y) && w.obj[i] === Obj.None && w.isFlat(i % w.size, Math.floor(i / w.size));
+    const linked = [path[0]];
+    for (const i of linked) for (const [e, d] of [-w.size, 1, w.size, -1].entries()) if (w.roadLink(at(i).x, at(i).y, e) && !linked.includes(i + d) && !path.includes(i + d)) linked.push(i + d);
+    const home = linked.filter((i) => straight(i) && !path.includes(i) && Math.abs(at(i).x - at(path[0]).x) + Math.abs(at(i).y - at(path[0]).y) < 25).sort((a, b) => g.eco.catchmentFor([at(b)], 'bus').pop - g.eco.catchmentFor([at(a)], 'bus').pop)[0];
+    const work = act({ type: 'roadStop', ...at(path.at(-2)!), kind: 'bus' }).id!;
+    const town = act({ type: 'roadStop', ...at(home), kind: 'bus' }).id!;
+    const yard = [1, -1, w.size, -w.size].map((d) => path[8] + d).find((i) => !path.includes(i) && w.obj[i] === Obj.None && !w.road[i] && !w.track[i] && w.isFlat(at(i).x, at(i).y));
+    if (yard === undefined) continue;
+    const depot = act({ type: 'garage', ...at(yard), dir: Math.log2(edge(yard, path[8])) }).id!;
+    assert.ok(g.eco.accepts(w.stations[work], 'pax'), 'o ponto de ônibus aceita passageiros');
+    for (let n = 0; n < 4; n++) {
+      const key = act({ type: 'buyRoad', depot, cargo: 'bus' }).key!;
+      for (const target of [town, work]) act({ type: 'orders', key, action: { type: 'add', kind: 'station', target } });
+      act({ type: 'stop', key, on: false });
+    }
+    let sum = 0;
+    for (let n = 0; n < 7 * MONTH; n++) {
+      g.step();
+      if (n >= 4 * MONTH) sum += (ind.crew?.[1] ?? 0) / (3 * MONTH);
+    }
+    assert.ok(sum > 20, `${ind.name}: ${sum.toFixed(0)} trabalhadores, ${path.length} quadros`);
+    if (++done === 2) break;
+  }
+  assert.equal(done, 2);
+});
+
 test('mundo gravado antes disso abre com a produção normal', () => {
   const g = world();
   for (let n = 0; n < MONTH; n++) g.step();
   for (const i of g.world.industries) for (const o of Object.values(i.out ?? {})) delete (o as Partial<IndustryOutput>).level;
   delete (g.world.settings as Partial<WorldSettings>).industryGrowth;
   delete (g.world.settings as Partial<WorldSettings>).industryMax;
+  for (const k of ['workers', 'workerBonus', 'workerGoal'] as const) delete (g.world.settings as Partial<WorldSettings>)[k];
   const old = loadGame(saveGame(g));
   assert.equal(old.world.settings.industryMax, 3);
   assert.equal(old.world.settings.industryGrowth, 1);
+  assert.deepEqual([old.world.settings.workers, old.world.settings.workerBonus, old.world.settings.workerGoal], [1, 50, 100]);
   const outs = old.world.industries.flatMap((i) => Object.values(i.out ?? {}));
   assert.ok(outs.length > 10 && outs.every((o) => o.level === 1));
   for (let n = 0; n < MONTH * 2; n++) old.step();
   assert.ok(Number.isFinite(old.hash()) && outs.every((o) => o.level >= 1 && Number.isFinite(o.made)));
 });
 
-test('os limites das duas configurações', () => {
+test('os limites das configurações', () => {
   assert.deepEqual(readSettings({ industryGrowth: 2.5, industryMax: 5 }, false), { industryGrowth: 2.5, industryMax: 5 });
   assert.deepEqual(readSettings({ industryGrowth: 0.05 }, false), { industryGrowth: 0.05 });
   assert.match(readSettings({ industryGrowth: -1 }, true) as string, /Crescimento das indústrias/);
   assert.match(readSettings({ industryMax: 0 }, true) as string, /Produção máxima/);
   assert.match(readSettings({ industryMax: 2.5 }, true) as string, /inteiro/);
+  assert.deepEqual(readSettings({ workers: 1.5, workerBonus: 0, workerGoal: 2000 }, false), { workers: 1.5, workerBonus: 0, workerGoal: 2000 });
+  assert.match(readSettings({ workerGoal: 0 }, false) as string, /Trabalhadores para o bônus/);
+  assert.match(readSettings({ workerBonus: -5 }, false) as string, /Bônus máximo/);
 });

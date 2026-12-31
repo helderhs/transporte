@@ -2,6 +2,7 @@ import { Minus, Plus, Scan } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { CARGO, CARGO_IDS, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
+import type { WorldSettings } from '@engine/game/settings';
 import { MAP_COLORS, type MapLayer } from '../scene/minimap';
 import { LEVEL_COLORS } from '../scene/relief';
 import { hexColor } from '../format';
@@ -23,11 +24,11 @@ const LAYERS: { id: MapLayer; label: string; mark: ReactNode }[] = [
 let remembered: MapFilter = ALL_LAYERS;
 
 /** O mapa inteiro numa janela grande, com legenda e o caminho de cada carga. O jogo continua andando atrás. */
-export function WorldMap({ getScene, scale, relief, onClose }: { getScene: () => Scene3D | null; scale: number; relief: boolean; onClose: () => void }) {
+export function WorldMap({ getScene, scale, rules, relief, onClose }: { getScene: () => Scene3D | null; scale: number; rules: WorldSettings; relief: boolean; onClose: () => void }) {
   const [filter, setFilter] = useState(remembered);
   const change = (f: Partial<MapFilter>) => setFilter((remembered = { ...filter, ...f }));
   const { cargo, layers } = filter;
-  const route = cargo && cargoRoute(cargo);
+  const route = cargo && cargoRoute(cargo, rules);
   // a indústria escondida não teria o que destacar
   const pick = (c: CargoId) => change(cargo === c ? { cargo: null } : { cargo: c, layers: { ...layers, industries: true } });
 

@@ -271,6 +271,20 @@ export class CompanyVehicle extends RoadVehicle {
     if (this.serviceDepot < 0) this.depotTarget = -1;
     this.noRoute = false;
     this.legStart = -1;
+    if (this.state === 'load') this.readLoadMode();
+  }
+
+  /** Está parado no ponto da ordem atual? Falso quando o jogador escolheu outra ordem com ele já no ponto. */
+  private get serving() {
+    const o = this.order;
+    return !!o && o.kind === 'station' && o.target === this.lastStop;
+  }
+
+  /** Como carregar aqui. Mudar a ordem durante a parada já vale nela, como no OpenTTD. */
+  private readLoadMode() {
+    const order = this.serving && !this.order!.via ? this.order! : null;
+    this.loadMode = order?.load ?? 'normal';
+    this.orderFull = order?.load === 'full';
   }
 
   get order(): Order | undefined {
@@ -483,30 +497,12 @@ export class CompanyVehicle extends RoadVehicle {
       return null;
     }
     if (this.state === 'load') {
-      this.timer -= dt;
-      if (eco && this.lastStop >= 0 && this.loadMode !== 'none') {
-        this.loadTick -= dt;
-        if (this.loadTick <= 0) {
-          this.loadTick = 0.25;
-          this.loadedLast = eco.load([this.hold], this.lastStop, 6);
-        }
-      }
-      const full = this.hold.amount >= this.hold.capacity;
-      if (this.timer > 0) return null;
-      if (this.loadMode !== 'none' && !full) {
-        if (this.loadedLast > 0) return null;
-        // carga completa: espera (ordem explícita espera sempre)
-        const st = w.stations[this.lastStop];
-        if (this.loadMode === 'full' && (this.orderFull || (eco && st && eco.supplies(st, this.hold.cargo)))) return null;
-      }
-      if (this.stopped) return null;
-      if (this.orders.length && this.lastStop >= 0 && !ttCanDepart(this, day)) return null;
+      if (!this.loadStep(w, dt, day, eco) || this.stopped) return null;
       this.state = 'run';
-      if (this.orders.length && this.lastStop >= 0) {
-        const o = this.order;
-        if (o && o.kind === 'station' && o.target === this.lastStop) ttDepart(this, day);
+      if (this.serving) {
+        ttDepart(this, day);
         nextOrder(this, this.condCtx());
-      }
+      } else this.legStart = -1;
       this.chooseTarget(w);
       return null;
     }
@@ -518,6 +514,28 @@ export class CompanyVehicle extends RoadVehicle {
     const atStop = this.target >= 0 && this.t < 0.5 && this.onBridge < 0 && w.obj[i] === Obj.RoadStop && w.station[i] === this.target;
     if (this.drive(w, dt * w.settings.roadSpeed, rng, traffic, atStop ? 0.5 : Infinity)) return this.arrive(w, eco);
     return null;
+  }
+
+  /** Carrega aos poucos; retorna true quando já pode partir. */
+  private loadStep(w: World, dt: number, day: number, eco?: Economy) {
+    // o jogador mandou seguir para outra ordem: vai com o que tem
+    if (this.orders.length && !this.serving) return true;
+    this.timer -= dt;
+    if (eco && this.loadMode !== 'none') {
+      this.loadTick -= dt;
+      if (this.loadTick <= 0) {
+        this.loadTick = 0.25;
+        this.loadedLast = eco.load([this.hold], this.lastStop, 6);
+      }
+    }
+    if (this.timer > 0) return false;
+    if (this.loadMode !== 'none' && this.hold.amount < this.hold.capacity) {
+      if (this.loadedLast > 0) return false;
+      // carga completa: espera (ordem explícita espera sempre)
+      const st = w.stations[this.lastStop];
+      if (this.loadMode === 'full' && (this.orderFull || (eco && st && eco.supplies(st, this.hold.cargo)))) return false;
+    }
+    return !this.orders.length || ttCanDepart(this, day);
   }
 
   private arrive(w: World, eco?: Economy): RoadArrival | null {
@@ -540,10 +558,9 @@ export class CompanyVehicle extends RoadVehicle {
       if (order?.unload !== 'none') income = Math.round(eco.unload([this.hold], sid, order?.unload === 'unload').income * w.settings.roadIncome);
       eco.visit(st, [this.hold.cargo], this.speed * 40);
     }
-    this.loadMode = order?.load ?? 'normal';
-    this.orderFull = order?.load === 'full';
     this.profit += income;
     this.lastStop = sid;
+    this.readLoadMode();
     this.state = 'load';
     this.vel = 0;
     this.timer = 1.2;

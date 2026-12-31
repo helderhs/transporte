@@ -1,5 +1,6 @@
 import { HOUSES } from '../world/houses';
-import { INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_KINDS, INDUSTRY_PRODUCES, nextLevel, type Industry, type IndustryKind } from '../world/industry';
+import type { WorldSettings } from '../game/settings';
+import { CREW_STAYS, crewBonus, hiresWorkers, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_KINDS, INDUSTRY_PRODUCES, nextLevel, takesOf, type Industry, type IndustryKind } from '../world/industry';
 import { GROWTH_CARGO } from '../world/towns';
 import { Obj, type Catchment, type Station, type StationCargo } from '../world/types';
 import type { World } from '../world/World';
@@ -17,10 +18,12 @@ const MAX_WAITING = 4000;
 /** Pontos (de 255) do serviço conforme há quantos dias um veículo carregou ali, os do OpenTTD para quem está sempre carregando (51%). */
 const PICKUP: [days: number, points: number][] = [[3, 130], [6, 65], [12, 45], [21, 25]];
 
-/** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. */
-export function cargoRoute(c: CargoId): { from: string[]; to: string[] } {
+/** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. Com as regras do mundo, conta também onde os passageiros trabalham. */
+export function cargoRoute(c: CargoId, rules?: WorldSettings): { from: string[]; to: string[] } {
   const who = (table: Record<IndustryKind, CargoId[]>, town: boolean) => [...INDUSTRY_KINDS.filter((k) => table[k].includes(c)).map((k) => INDUSTRY[k].name), ...(town ? ['Cidade'] : [])];
-  return { from: who(INDUSTRY_PRODUCES, CARGO[c].group === 'people'), to: who(INDUSTRY_ACCEPTS, ACCEPT_POP[c] !== undefined) };
+  // são oito as que recebem trabalhadores: um nome só para todas
+  const work = c === 'pax' && rules && INDUSTRY_KINDS.some((k) => hiresWorkers(k, rules)) ? ['minas, poços e lavouras'] : [];
+  return { from: who(INDUSTRY_PRODUCES, CARGO[c].group === 'people'), to: [...who(INDUSTRY_ACCEPTS, ACCEPT_POP[c] !== undefined), ...work] };
 }
 
 export interface DeliveryResult {
@@ -35,6 +38,7 @@ export interface DeliveryResult {
  *  - Indústrias produzem a cada 3 dias e distribuem para as estações próximas que já
  *    foram visitadas por um veículo daquela carga, na proporção da avaliação (rating).
  *    A cada mês, a que tira da terra produz mais se foi bem atendida e volta ao normal se foi abandonada (`nextLevel`).
+ *  - Passageiros levados até ela viram trabalhadores, e sai mais carga para a companhia que os trouxe (`crewBonus`).
  *  - Casas na área da estação geram passageiros e correio.
  *  - A avaliação sobe com visitas frequentes, veículos rápidos e pouca carga parada.
  *  - Entrega paga por quantidade × distância entre estações × fator de tempo.
@@ -95,7 +99,7 @@ export class Economy {
     }
     for (const id of inds) {
       const { kind } = w.industries[id];
-      INDUSTRY_ACCEPTS[kind].forEach((c) => accepts.add(c));
+      takesOf(kind, w.settings).forEach((c) => accepts.add(c));
       INDUSTRY_PRODUCES[kind].forEach((c) => supplies.add(c));
     }
     return { radius: Rmax || R0, pop, industries: [...inds], accepts: [...accepts], supplies: [...supplies], tiles: [...set] };
@@ -172,6 +176,11 @@ export class Economy {
         for (const [c, n] of needs) stock[c] = Math.max(0, stock[c]! - use * n);
         this.output(ind, r.makes, use * r.gives);
       }
+      // os trabalhadores vão indo embora aos poucos
+      for (const [owner, n] of Object.entries(ind.crew ?? {})) {
+        if (n * CREW_STAYS < 0.5) delete ind.crew![+owner];
+        else ind.crew![+owner] = n * CREW_STAYS;
+      }
     }
     for (const st of this.stations()) {
       const c = this.catchment(st);
@@ -184,8 +193,9 @@ export class Economy {
   /** Anota o que a indústria fez e entrega às estações que a atendem. */
   private output(ind: Industry, c: CargoId, amount: number) {
     const o = ((ind.out ??= {})[c] ??= { made: 0, moved: 0, lastMade: 0, lastMoved: 0, level: 1 });
-    o.made += amount;
-    o.moved += this.distribute(ind.id, c, amount);
+    const { made, moved } = this.distribute(ind, c, amount);
+    o.made += made;
+    o.moved += moved;
   }
 
   private addTo(st: Station, cargo: CargoId, amount: number) {
@@ -202,14 +212,15 @@ export class Economy {
    * Divide a produção de uma indústria entre as estações que a atendem, como no OpenTTD: sai dela o que o melhor serviço
    * consegue levar (o resto se perde), e isso se reparte entre as companhias pelo melhor serviço de cada uma. Só depois
    * cada companhia reparte a sua parte entre as próprias estações: ter mais estações no mesmo lugar não rende mais.
+   * Os trabalhadores aumentam só a parte da companhia que os trouxe.
    */
-  private distribute(indId: number, cargo: CargoId, amount: number) {
-    const targets = this.stations().filter((st) => this.catchment(st).industries.includes(indId) && this.goods(st, cargo).enabled);
-    const firms = new Map<number, { best: number; sum: number }>();
+  private distribute(ind: Industry, cargo: CargoId, amount: number): { made: number; moved: number } {
+    const targets = this.stations().filter((st) => this.catchment(st).industries.includes(ind.id) && this.goods(st, cargo).enabled);
+    const firms = new Map<number, { best: number; sum: number; part: number }>();
     for (const st of targets) {
       const r = this.goods(st, cargo).rating;
-      const f = firms.get(st.owner) ?? { best: 0, sum: 0 };
-      firms.set(st.owner, { best: Math.max(f.best, r), sum: f.sum + r });
+      const f = firms.get(st.owner) ?? { best: 0, sum: 0, part: 0 };
+      firms.set(st.owner, { best: Math.max(f.best, r), sum: f.sum + r, part: 0 });
     }
     let best = 0;
     let rivals = 0;
@@ -218,19 +229,23 @@ export class Economy {
       rivals += f.best;
     }
     // estações largadas, todas em zero: ninguém leva nada (e a conta abaixo dividiria por zero)
-    if (best <= 0) return 0;
-    const moved = (amount * best) / 255;
-    let total = 0;
+    if (best <= 0) return { made: amount, moved: 0 };
+    let made = 0;
+    for (const [owner, f] of firms) {
+      f.part = ((amount * f.best) / rivals) * (hiresWorkers(ind.kind, this.w.settings) ? 1 + crewBonus(this.w.settings, ind.crew?.[owner]) : 1);
+      made += f.part;
+    }
+    let moved = 0;
     for (const st of targets) {
       const g = this.goods(st, cargo);
       const f = firms.get(st.owner)!;
-      const add = f.sum > 0 ? (((moved * f.best) / rivals) * g.rating) / f.sum + g.frac : g.frac;
+      const add = f.sum > 0 ? (((f.part * best) / 255) * g.rating) / f.sum + g.frac : g.frac;
       const whole = Math.floor(add);
       g.frac = add - whole;
       g.waiting = Math.min(MAX_WAITING, g.waiting + whole);
-      total += whole;
+      moved += whole;
     }
-    return total;
+    return { made, moved };
   }
 
   /** O serviço de cada carga em cada estação. Com um veículo sempre carregando chega a 80%, e a uns 84% se ele é rápido. */
@@ -296,7 +311,11 @@ export class Economy {
       out.paid[h.cargo] = (out.paid[h.cargo] ?? 0) + pay;
       out.delivered[h.cargo] = (out.delivered[h.cargo] ?? 0) + h.amount;
       const ind = this.buyer(st, h.cargo);
-      if (ind) {
+      const work = h.cargo === 'pax' && this.workplace(st);
+      if (work) {
+        const crew = (work.crew ??= {});
+        crew[st.owner] = (crew[st.owner] ?? 0) + h.amount * w.settings.workers;
+      } else if (ind) {
         (ind.got ??= {})[h.cargo] = (ind.got[h.cargo] ?? 0) + h.amount;
         if (INDUSTRY[ind.kind].recipes) (ind.stock ??= {})[h.cargo] = (ind.stock[h.cargo] ?? 0) + h.amount;
       } else if (GROWTH_CARGO[h.cargo] && w.towns[st.townId]) {
@@ -316,6 +335,15 @@ export class Economy {
       .industries.map((id) => this.w.industries[id])
       .filter((i) => INDUSTRY_ACCEPTS[i.kind].includes(c))
       .sort((a, b) => (left(a) === left(b) ? 0 : left(a) - left(b)))[0];
+  }
+
+  /** Onde trabalha quem desembarca aqui: das indústrias por perto, a que tem menos gente desta companhia. */
+  private workplace(st: Station): Industry | undefined {
+    const people = (i: Industry) => i.crew?.[st.owner] ?? 0;
+    return this.catchment(st)
+      .industries.map((id) => this.w.industries[id])
+      .filter((i) => hiresWorkers(i.kind, this.w.settings))
+      .sort((a, b) => people(a) - people(b))[0];
   }
 
   /** Carrega até `max` unidades no total. Retorna quanto embarcou. */

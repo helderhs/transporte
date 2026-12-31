@@ -42,6 +42,22 @@ function Block({ title, note, children }: { title: string; note?: string; childr
   );
 }
 
+/** Os campos de número inteiro de um quadro. */
+function Limits({ specs, id, values, wrong, onChange }: { specs: SettingSpec[]; id?: string; values: Record<string, string>; wrong: SettingSpec[]; onChange: (k: SettingKey, v: string) => void }) {
+  return (
+    <div className="limits">
+      {specs.map((s) => {
+        const locked = !!id && !!s.fixed;
+        return (
+          <Field key={s.key} label={s.key === 'money' ? 'Dinheiro inicial (R$)' : s.label} hint={locked ? 'Não muda depois de criado' : s.hint}>
+            <input inputMode="numeric" value={values[s.key]} disabled={locked} aria-invalid={wrong.includes(s)} onChange={(e) => onChange(s.key, e.target.value.replace(/\D/g, ''))} />
+          </Field>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Página de quem administra: cria um mundo (`id` ausente) ou muda as regras de um que já existe. */
 export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; onLeave: () => void }) {
   const [form, setForm] = useState({ name: '', maxPlayers: '8', always: true, open: '08:00', close: '22:00', runsEmpty: false, seed: '', mapSize: WORLD_DEFAULTS.mapSize });
@@ -52,6 +68,7 @@ export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; on
   const [doom, setDoom] = useState('');
   const [name, setName] = useState('');
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
+  const put = (k: SettingKey, v: string) => setValues((o) => ({ ...o, [k]: v }));
 
   useEffect(() => {
     if (!id) return;
@@ -170,13 +187,11 @@ export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; on
             </Block>
 
             <Block title="Limites" note="Dinheiro, veículos e trem são por jogador.">
-              <div className="limits">
-                {VALUES.map((s) => (
-                  <Field key={s.key} label={s.key === 'money' ? 'Dinheiro inicial (R$)' : s.label} hint={live(s) ? s.hint : 'Não muda depois de criado'}>
-                    <input inputMode="numeric" value={values[s.key]} disabled={!live(s)} aria-invalid={wrong.includes(s)} onChange={(e) => setValues((v) => ({ ...v, [s.key]: e.target.value.replace(/\D/g, '') }))} />
-                  </Field>
-                ))}
-              </div>
+              <Limits specs={VALUES.filter((s) => !s.industry)} {...{ id, values, wrong }} onChange={put} />
+            </Block>
+
+            <Block title="Indústrias" note="Passageiros levados até minas, poços, fazendas e florestas viram trabalhadores. Com eles, sai mais carga para quem os levou.">
+              <Limits specs={VALUES.filter((s) => s.industry)} {...{ id, values, wrong }} onChange={put} />
             </Block>
 
             <Block title="Multiplicadores" note="1 é o normal; 1,05 é 5% a mais; 0,5 é a metade.">
@@ -184,7 +199,7 @@ export function WorldEditor({ id, user, onLeave }: { id?: string; user: User; on
                 {MULTIPLIERS.map((g) => (
                   <div key={g.title}>
                     <h3>{g.title}</h3>
-                    {g.items.map((s) => <Multiplier key={s.key} spec={s} value={values[s.key]} disabled={!live(s)} onChange={(v) => setValues((o) => ({ ...o, [s.key]: v }))} />)}
+                    {g.items.map((s) => <Multiplier key={s.key} spec={s} value={values[s.key]} disabled={!live(s)} onChange={(v) => put(s.key, v)} />)}
                   </div>
                 ))}
               </div>

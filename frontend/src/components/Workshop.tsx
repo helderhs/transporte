@@ -18,7 +18,7 @@ interface Part {
   cargo: CargoId | null;
   title: string;
   line: string;
-  hint: string;
+  hint: (rules: WorldSettings) => string;
 }
 
 const kmh = (speed: number) => `${Math.round(speed * KMH_PER_TILE)} km/h`;
@@ -31,13 +31,12 @@ const ENGINES = ENGINE_IDS.map((id): Part => {
     cargo,
     title: s.name,
     line: `${fmtInt(s.power)} hp, até ${kmh(s.speed)}`,
-    hint: `${s.blurb}\n${s.weight} t, confiabilidade de ${s.reliability}%${cargo ? `, leva ${s.capacity[cargo]} ${CARGO[cargo].unit}` : ''}`,
+    hint: () => `${s.blurb}\n${s.weight} t, confiabilidade de ${s.reliability}%${cargo ? `, leva ${s.capacity[cargo]} ${CARGO[cargo].unit}` : ''}`,
   };
 });
 
 /** um vagão por carga (dois, quando a carga vai em dois tipos de vagão) */
 const wagonsFor = (cargo: CargoId): Part[] => {
-  const { from, to } = cargoRoute(cargo);
   const fits = WAGON_IDS.filter((id) => CAR_SPECS[id].capacity[cargo]);
   return fits.map((id) => {
     const s = CAR_SPECS[id];
@@ -48,7 +47,10 @@ const wagonsFor = (cargo: CargoId): Part[] => {
       title: CARGO[cargo].name,
       // a mesma carga em dois vagões: diz o que muda de um para o outro
       line: fits.length < 2 ? room : `${room}, ${fits.some((o) => CAR_SPECS[o].speed !== s.speed) ? `até ${kmh(s.speed)}` : id === 'boxcar' ? 'fechado' : 'aberto'}`,
-      hint: `${s.name}, até ${kmh(s.speed)}\nDe: ${from.join(', ')}\nPara: ${to.join(', ')}`,
+      hint: (rules) => {
+        const { from, to } = cargoRoute(cargo, rules);
+        return `${s.name}, até ${kmh(s.speed)}\nDe: ${from.join(', ')}\nPara: ${to.join(', ')}`;
+      },
     };
   });
 };
@@ -420,7 +422,7 @@ export function Workshop({ shop, rules, money, fleet, onDone, onSell, onClose }:
               <h4>{s.label}</h4>
               <div>
                 {s.parts.map((p) => (
-                  <button key={p.spec + p.cargo} className="ws-part" title={p.hint} onPointerDown={(e) => grab(e, { part: p })} onClick={() => insert(p, step)}>
+                  <button key={p.spec + p.cargo} className="ws-part" title={p.hint(rules)} onPointerDown={(e) => grab(e, { part: p })} onClick={() => insert(p, step)}>
                     <CarDrawing car={view({ ...p, flip: false })} />
                     <b>{p.title}</b>
                     <span>{p.line}</span>

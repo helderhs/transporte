@@ -243,6 +243,17 @@ export interface GrowthData {
   tip: string | null;
 }
 
+/** Os trabalhadores que o jogador levou a uma indústria e o que ganha com isso. */
+export interface CrewData {
+  people: number;
+  /** quantos dão o bônus inteiro, e quantos passageiros por mês são precisos para isso */
+  goal: number;
+  passengers: number;
+  /** quanto a mais (%) sai para ele: agora e no máximo */
+  bonus: number;
+  maxBonus: number;
+}
+
 export interface IndustryPanelData {
   id: number;
   name: string;
@@ -257,6 +268,8 @@ export interface IndustryPanelData {
   recipes: string[];
   /** ingrediente que falta para usar o que já chegou */
   missing: string | null;
+  /** `null` = esta indústria não recebe trabalhadores */
+  crew: CrewData | null;
   stations: PlaceRef[];
 }
 

@@ -52,6 +52,15 @@ export function nextLevel({ industryGrowth, industryMax }: Pick<WorldSettings, '
   return pct < SHRINK_BELOW ? Math.max(1, o.level - LEVEL_STEP) : o.level;
 }
 
+/** Parte dos trabalhadores que continua de uma rodada de produção (3 dias) para a outra: chegando N por mês, ficam N. */
+export const CREW_STAYS = 0.9;
+
+/** Esta indústria recebe trabalhadores? Só as que tiram algo da terra, e se o mundo dá bônus por eles. */
+export const hiresWorkers = (kind: IndustryKind, s: Pick<WorldSettings, 'workerBonus' | 'workers'>) => !!INDUSTRY[kind].digs && s.workerBonus > 0 && s.workers > 0;
+
+/** Quanto a mais sai para a companhia que tem `people` trabalhadores ali (0,5 = mais 50%). */
+export const crewBonus = (s: Pick<WorldSettings, 'workerBonus' | 'workerGoal'>, people = 0) => (Math.min(1, people / s.workerGoal) * s.workerBonus) / 100;
+
 export interface Industry {
   id: number;
   kind: IndustryKind;
@@ -65,6 +74,8 @@ export interface Industry {
   stock?: CargoCount;
   /** tudo o que já recebeu */
   got?: CargoCount;
+  /** os trabalhadores que cada companhia trouxe e ainda estão ali (ver `crewBonus`) */
+  crew?: Record<number, number>;
 }
 
 /** Junta `needs` e entrega `gives` de `makes`. */
@@ -352,3 +363,6 @@ const both = (f: (s: IndustrySpec) => CargoId[]) => Object.fromEntries(INDUSTRY_
 /** Cargas que cada indústria entrega e recebe. */
 export const INDUSTRY_PRODUCES = both((s) => [...(Object.keys(s.digs ?? {}) as CargoId[]), ...(s.recipes ?? []).map((r) => r.makes)]);
 export const INDUSTRY_ACCEPTS = both((s) => [...(s.burns ?? []), ...(s.recipes ?? []).flatMap((r) => Object.keys(r.needs) as CargoId[])]);
+
+/** Tudo o que se pode deixar numa indústria deste mundo: os ingredientes e, nas que tiram da terra, os trabalhadores. */
+export const takesOf = (kind: IndustryKind, s: WorldSettings): CargoId[] => [...INDUSTRY_ACCEPTS[kind], ...(hiresWorkers(kind, s) ? (['pax'] as const) : [])];

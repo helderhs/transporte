@@ -350,12 +350,14 @@ export function drawMap(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, 
       const makes = !!o.cargo && i.makes.includes(o.cargo);
       const takes = !!o.cargo && i.takes.includes(o.cargo);
       const on = makes || takes;
+      // onde os passageiros trabalham: são muitas, então ficam menores e sem nome de longe, para as cidades se verem
+      const crew = takes && o.cargo === 'pax';
       dim(on);
-      if (takes) ring(ctx, px, py, 6, o.cargoColor);
+      if (takes) ring(ctx, px, py, crew ? 3.2 : 6, o.cargoColor, crew ? 0.55 : 1);
       else diamond(ctx, px, py, makes ? 6.5 : r, makes ? o.cargoColor : i.color, makes ? '#fff' : far ? null : INK);
       // de longe são só pontinhos: apontar para um deles seria sorte
       if (on || (!o.cargo && !far)) hit('industry', i.id, px, py, Math.max(r, on ? 6 : 0) + 3);
-      if (on || (!o.cargo && c.scale > 3)) labels.push({ text: i.name, x: px, y: py - 9, color: on ? '#fff' : '#f3dcc8', size: 12, ox: px, oy: py, spot: { kind: 'industry', id: i.id }, rank: on ? 3 : 0 });
+      if (crew ? c.scale > 3 : on || (!o.cargo && c.scale > 3)) labels.push({ text: i.name, x: px, y: py - 9, color: on ? '#fff' : '#f3dcc8', size: 12, ox: px, oy: py, spot: { kind: 'industry', id: i.id }, rank: on && !crew ? 3 : 0 });
     }
   }
   ctx.globalAlpha = 1;
@@ -488,15 +490,15 @@ function dot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fil
   ctx.stroke();
 }
 
-function ring(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+function ring(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, thick = 1) {
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(9,15,22,0.55)';
   ctx.fill();
-  ctx.lineWidth = 6;
+  ctx.lineWidth = 6 * thick;
   ctx.strokeStyle = '#fff';
   ctx.stroke();
-  ctx.lineWidth = 3.4;
+  ctx.lineWidth = 3.4 * thick;
   ctx.strokeStyle = color;
   ctx.stroke();
 }

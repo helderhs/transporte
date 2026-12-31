@@ -58,12 +58,13 @@ import { COMPANY_COLORS, monthlyProfit, profitOf, YEAR, type Company } from '@en
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
 import { planTerra, type TerraPlan } from '@engine/world/terraform';
 import { GROWTH_CARGO, growthInterval, initTown, ratingLabel, ratingOf, supplyBoost, supplyLevel, type TownX } from '@engine/world/towns';
-import { GROW_AT, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, movedPct, nextLevel, type Industry, type IndustryOutput } from '@engine/world/industry';
+import { crewBonus, GROW_AT, hiresWorkers, INDUSTRY, INDUSTRY_ACCEPTS, INDUSTRY_PRODUCES, movedPct, nextLevel, takesOf, type Industry, type IndustryOutput } from '@engine/world/industry';
 import { CROP_NAMES, EDGE_DX, EDGE_DY, Obj, opposite, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import type {
   CarView,
   CursorTagData,
+  CrewData,
   DepotPanelData,
   CompanyRowData,
   DialogId,
@@ -1553,7 +1554,7 @@ export class Scene3D {
       kind: 'info',
       lines: [
         { label: 'Produz', items: items(INDUSTRY_PRODUCES[ind.kind]) },
-        { label: 'Recebe', items: items(INDUSTRY_ACCEPTS[ind.kind]) },
+        { label: 'Recebe', items: items(takesOf(ind.kind, w.settings)) },
       ].filter((l) => l.items.length),
     };
   }
@@ -2716,7 +2717,7 @@ export class Scene3D {
         y: i.y + i.h / 2,
         color: industryColor(i),
         makes: INDUSTRY_PRODUCES[i.kind],
-        takes: INDUSTRY_ACCEPTS[i.kind],
+        takes: takesOf(i.kind, w.settings),
       })),
       stations: w.stations
         .filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me)
@@ -3010,6 +3011,14 @@ export class Scene3D {
     };
   }
 
+  /** Os trabalhadores que o jogador tem nesta indústria (`null` = ela não recebe). */
+  private crewOf(ind: Industry): CrewData | null {
+    const rules = this.world.settings;
+    if (!hiresWorkers(ind.kind, rules)) return null;
+    const people = ind.crew?.[this.session.me] ?? 0;
+    return { people: Math.floor(people), goal: rules.workerGoal, passengers: Math.ceil(rules.workerGoal / rules.workers), bonus: crewBonus(rules, people) * 100, maxBonus: rules.workerBonus };
+  }
+
   private buildIndustryData(): IndustryPanelData | null {
     if (this.openIndustryId === null) return null;
     const ind = this.world.industries[this.openIndustryId];
@@ -3041,6 +3050,7 @@ export class Scene3D {
         const part = (c: CargoId, n: number) => (needs.length > 1 ? `${n} ${CARGO[c].unit} de ${CARGO[c].name.toLowerCase()}` : CARGO[c].name);
         return `${needs.map(([c, n]) => part(c, n)).join(' + ')} → ${needs.length > 1 ? part(r.makes, r.gives) : CARGO[r.makes].name.toLowerCase()}`;
       }),
+      crew: this.crewOf(ind),
       missing: short.length ? [...new Set(short)].map((c) => CARGO[c].name.toLowerCase()).join(' e ') : null,
       stations: this.world.stations
         .filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me && this.eco.catchment(s).industries.includes(ind.id))

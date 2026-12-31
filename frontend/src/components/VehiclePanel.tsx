@@ -134,7 +134,7 @@ function OrderItem({ o, i, v, timetable, edit }: { o: OrderRowData; i: number; v
   return (
     <li className={`ord ${current ? 'current' : ''} ${o.missing ? 'missing' : ''}`}>
       <div className="ord-top">
-        <button className="ord-num" onClick={() => edit({ type: 'skipTo', i })} title={current ? 'Destino atual' : 'Ir para esta ordem agora'}>
+        <button className="ord-num" onClick={() => edit({ type: 'skipTo', i })} title={current ? 'Destino atual' : 'Ir já para esta ordem, com a carga que tiver'}>
           <span>{i + 1}</span>
           <SkipForward size={11} />
         </button>
@@ -215,6 +215,15 @@ function OrderItem({ o, i, v, timetable, edit }: { o: OrderRowData; i: number; v
   );
 }
 
+/** Para onde o botão Pular manda: o próximo destino da lista, sem contar as condicionais (-1 = não há outro). */
+function nextStop({ orders, cur }: VehiclePanelData) {
+  for (let k = 1; k < orders.length; k++) {
+    const i = (cur + k) % orders.length;
+    if (orders[i].kind !== 'jump' && !orders[i].missing) return i;
+  }
+  return -1;
+}
+
 /** Janela do veículo: estado, comandos e ordens (rota, condicionais, compartilhamento e horário). */
 export function VehiclePanel(p: VehiclePanelProps) {
   const { v } = p;
@@ -229,6 +238,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
   const source = v.others.some((o) => o.key === from) ? from : '';
   // ônibus e caminhão não saem da garagem sem saber para onde ir
   const waiting = !isTrain && v.shop === 'here' && !v.orders.length;
+  const next = nextStop(v);
 
   return (
     <Window
@@ -323,11 +333,18 @@ export function VehiclePanel(p: VehiclePanelProps) {
       {!v.owner && <Section
         title="Ordens"
         aside={
-          v.shared > 0 && (
-            <button className="link-btn" onClick={() => edit({ type: 'unshare' })} title="Ficar com uma cópia própria da lista">
-              <Unlink size={13} /> Separar de {v.shared} {v.shared === 1 ? 'veículo' : 'veículos'}
-            </button>
-          )
+          <>
+            {v.shared > 0 && (
+              <button className="link-btn" onClick={() => edit({ type: 'unshare' })} title="Ficar com uma cópia própria da lista">
+                <Unlink size={13} /> Separar de {v.shared} {v.shared === 1 ? 'veículo' : 'veículos'}
+              </button>
+            )}
+            {next >= 0 && (
+              <button className="ord-skip" onClick={() => edit({ type: 'skipTo', i: next })} title={`Ir já para ${v.orders[next].name}, com a carga que tiver`}>
+                <SkipForward size={14} /> <span>{v.shared > 0 ? 'Pular' : `Pular para ${v.orders[next].name}`}</span>
+              </button>
+            )}
+          </>
         }
       >
       {v.orders.length === 0 && (

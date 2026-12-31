@@ -384,6 +384,20 @@ export class Train {
     this.deadEnd = false;
     this.lost = false;
     this.pbsWait = false;
+    if (this.state === 'load') this.readLoadMode();
+  }
+
+  /** Está parado na estação da ordem atual? Falso quando o jogador escolheu outra ordem com ele já na plataforma. */
+  private get serving() {
+    const o = this.order;
+    return !!o && o.kind === 'station' && o.target === this.lastStation;
+  }
+
+  /** Como carregar aqui. Mudar a ordem durante a parada já vale nela, como no OpenTTD. */
+  private readLoadMode() {
+    const order = this.serving && !this.order!.via ? this.order! : null;
+    this.loadMode = order?.load ?? (this.fullLoad ? 'full' : 'normal');
+    this.orderFull = order?.load === 'full';
   }
 
   /** Começa a parada numa estação: descarrega (pagamento) e prepara o carregamento. */
@@ -394,9 +408,8 @@ export class Train {
     const unload = order?.unload ?? 'normal';
     const res = unload === 'none' ? { income: 0, delivered: {}, paid: {} } : eco.unload(this.holds, sid, unload === 'unload');
     if (st) eco.visit(st, this.cargos, this.maxSpeed * KMH_PER_TILE);
-    this.loadMode = order?.load ?? (this.fullLoad ? 'full' : 'normal');
-    this.orderFull = !!order && order.load === 'full';
     this.lastStation = sid;
+    this.readLoadMode();
     this.leftStation = false;
     this.jams = 0;
     this.avoid = -1;
@@ -414,6 +427,8 @@ export class Train {
 
   /** Carrega aos poucos; retorna true quando o trem pode partir. */
   loadStep(eco: Economy, dt: number) {
+    // o jogador mandou seguir para outra ordem: vai com o que tem
+    if (this.orders.length && !this.serving) return true;
     this.timer -= dt;
     if (this.loadMode !== 'none') {
       this.loadTick -= dt;
@@ -436,13 +451,14 @@ export class Train {
     return true;
   }
 
-  /** Terminou a parada: passa para a próxima ordem. */
+  /** Terminou a parada: passa para a próxima ordem (se o jogador já não escolheu outra). */
   departed(day: number) {
-    if (this.orders.length) {
-      const o = this.order;
-      if (o && o.kind === 'station' && o.target === this.lastStation) ttDepart(this, day);
-      else this.legStart = -1;
+    if (this.serving) {
+      ttDepart(this, day);
       nextOrder(this, this.condCtx(day));
+    } else {
+      this.legStart = -1;
+      resolveJumps(this, this.condCtx(day));
     }
     this.route = [];
   }

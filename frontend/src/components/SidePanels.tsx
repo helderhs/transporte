@@ -1,4 +1,4 @@
-import { ArrowRight, Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
+import { ArrowRight, Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
@@ -9,7 +9,7 @@ import type { WorldSettings } from '@engine/game/settings';
 import { GROW_AT } from '@engine/world/industry';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
 import { fmtInt, fmtMoney, ratingColor } from '../format';
-import type { CarView, DepotPanelData, GameUIState, GrowthData, OwnerTag, PlaceKind, PlaceRef } from '../types';
+import type { CarView, CrewData, DepotPanelData, GameUIState, GrowthData, OwnerTag, PlaceKind, PlaceRef } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
 import { useArmed } from './useArmed';
@@ -61,7 +61,7 @@ export interface SidePanelsProps {
 const sentence = (s: string) => s[0] + s.slice(1).toLowerCase();
 
 /** Compra: os veículos separados pelo tipo de carga, cada um com de onde sai e para onde vai o que ele leva. */
-function Shop<Id extends string>({ title, offers, money, onBuy }: { title: string; offers: Offer<Id>[]; money: number; onBuy: (id: Id) => void }) {
+function Shop<Id extends string>({ title, offers, money, rules, onBuy }: { title: string; offers: Offer<Id>[]; money: number; rules: WorldSettings; onBuy: (id: Id) => void }) {
   const [group, setGroup] = useState(lastGroup);
   return (
     <Section title={title}>
@@ -72,7 +72,7 @@ function Shop<Id extends string>({ title, offers, money, onBuy }: { title: strin
       </div>
       {offers.filter((o) => CARGO[o.cargo].group === group).map((o) => {
         const short = o.cost - money;
-        const { from, to } = cargoRoute(o.cargo);
+        const { from, to } = cargoRoute(o.cargo, rules);
         return (
           <button key={o.id} className="buy" disabled={short > 0} onClick={() => onBuy(o.id)} title={short > 0 ? `Faltam ${fmtMoney(short)}` : undefined}>
             <ConsistStrip cars={o.view} />
@@ -160,7 +160,7 @@ function Garage({ depot, money, p }: { depot: DepotPanelData; money: number; p: 
         <>
           {depot.busStops < 2 && depot.truckStops < 2 && <p className="muted garage-note">Para ter uma rota, ligue a esta garagem pelo menos dois pontos do mesmo tipo.</p>}
           {depot.models.length > 0 && <CopyShop models={depot.models} money={money} onBuy={(m) => p.onBuyRoad(depot.id, m.type, m.key)} />}
-          <Shop title="Veículo novo" offers={roadVehicles(p.ui.rules)} money={money} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
+          <Shop title="Veículo novo" offers={roadVehicles(p.ui.rules)} money={money} rules={p.ui.rules} onBuy={(cargo) => p.onBuyRoad(depot.id, cargo)} />
         </>
       )}
     </Window>
@@ -212,6 +212,29 @@ function Growth({ g, unit }: { g: GrowthData; unit: string }) {
         {g.tip}
       </p>
     </div>
+  );
+}
+
+/** Quantos trabalhadores o jogador tem aqui e quanta carga a mais isso rende. */
+function Crew({ c }: { c: CrewData }) {
+  const full = c.people >= c.goal;
+  const plus = (n: number) => `+${n.toLocaleString('pt-BR', { maximumFractionDigits: n < 10 ? 1 : 0 })}%`;
+  const need = `${fmtInt(c.passengers)} ${c.passengers === 1 ? 'passageiro' : 'passageiros'} por mês`;
+  return (
+    <Section title="Seus trabalhadores">
+      <Meter pct={Math.min(100, (c.people / c.goal) * 100)} color={CARGO.pax.css} label={full ? `${fmtInt(c.people)}, equipe completa` : `${fmtInt(c.people)} de ${fmtInt(c.goal)}`} />
+      <div className={`growth ${c.bonus ? 'up' : ''}`}>
+        <Users size={17} />
+        <p>
+          <b>{c.bonus ? `${plus(c.bonus)} de carga para você` : 'Ainda sem bônus'}</b>
+          {full
+            ? 'É o máximo. Eles vão embora aos poucos: continue trazendo gente.'
+            : c.bonus
+              ? `Vai até ${plus(c.maxBonus)}, com ${need}.`
+              : `Traga gente da cidade, de trem ou de ônibus. Com ${need}, sai ${c.maxBonus}% mais carga para você.`}
+        </p>
+      </div>
+    </Section>
   );
 }
 
@@ -304,7 +327,7 @@ export function SidePanels(p: SidePanelsProps) {
         tone="industry"
         icon={<Factory size={20} />}
         title={industry.name}
-        sub={[industry.takes.length && `Recebe ${names(industry.takes)}`, industry.makes.length && `Produz ${names(industry.makes)}`].filter(Boolean).join(' · ')}
+        sub={[industry.takes.length ? `Recebe ${names(industry.takes)}` : industry.crew && 'Recebe trabalhadores', industry.makes.length && `Produz ${names(industry.makes)}`].filter(Boolean).join(' · ')}
         onLocate={() => p.onVisit('industry', industry.id)}
         onClose={p.onClose}
       >
@@ -330,6 +353,7 @@ export function SidePanels(p: SidePanelsProps) {
             ))}
           </Section>
         )}
+        {industry.crew && <Crew c={industry.crew} />}
         {industry.takes.length > 0 && (
           <Section title={industry.recipes.length ? 'Ingredientes' : 'Recebido'}>
             <table className="cargo-table">
