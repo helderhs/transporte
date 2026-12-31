@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { paintFacades, type FacadeKind } from './facades';
+import { paintFacades } from './facades';
 import { paintFinish } from './roofs';
+import { paintSigns } from './signs';
 
 function makeRng(seed: number) {
   let s = seed >>> 0;
@@ -40,9 +41,11 @@ export interface ProceduralTextures {
   asphaltBump: THREE.CanvasTexture;
   roadAtlas: THREE.CanvasTexture;
   skirtMap: THREE.CanvasTexture;
-  facades: Record<FacadeKind, THREE.Texture>;
+  facades: THREE.Texture;
   /** telha, chapa e manchas (`roofs.ts`) */
   finish: THREE.Texture;
+  /** hotel, cinema, relógio e propaganda (`signs.ts`) */
+  signs: THREE.Texture;
   fieldMap: THREE.CanvasTexture;
   fieldBump: THREE.CanvasTexture;
   ballastMap: THREE.CanvasTexture;
@@ -382,6 +385,7 @@ export function createProceduralTextures(): ProceduralTextures {
   const skirtMap = buildSkirtTexture();
   const facades = paintFacades();
   const finish = paintFinish();
+  const signs = paintSigns();
   const field = buildFieldTextures();
   const ballastMap = buildBallastTexture();
   const lampGlow = buildLampGlowTexture();
@@ -392,8 +396,9 @@ export function createProceduralTextures(): ProceduralTextures {
     asphalt.map, asphalt.bump,
     roadAtlas,
     skirtMap,
-    ...Object.values(facades),
+    facades,
     finish,
+    signs,
     field.map, field.bump,
     ballastMap,
     lampGlow,
@@ -410,6 +415,7 @@ export function createProceduralTextures(): ProceduralTextures {
     skirtMap,
     facades,
     finish,
+    signs,
     fieldMap: field.map,
     fieldBump: field.bump,
     ballastMap,

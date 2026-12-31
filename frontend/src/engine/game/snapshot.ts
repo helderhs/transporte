@@ -230,6 +230,8 @@ export function loadGame(bytes: Uint8Array): Game {
     v.costs = until(v.profit);
     v.before = v.profit;
   }
+  // gravado antes de o trem preferir o depósito que está no trajeto
+  for (const t of s.trains) t.dueStops ??= 0;
   for (const k of LISTS) (w as unknown as Saved['lists'])[k] = s.lists[k] ?? [];
   for (const i of s.signalTiles) w.signalTiles.add(i);
   for (const [k, v] of s.reservations) w.reservations.set(k, v);

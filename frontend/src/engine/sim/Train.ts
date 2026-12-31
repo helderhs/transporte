@@ -4,7 +4,7 @@ import type { Economy } from '../economy/Economy';
 import { curveAt, segCurve, type TrackCurve } from '../rail/curve';
 import { depotChain, goalTest, isHiddenLayer, isInwardDepotSeg, nextSegs, segPoint, trackZ, type Goal } from '../rail/graph';
 import type { Line } from '../rail/layout';
-import { findRoute, routeLength, sameSeg } from '../rail/route';
+import { depotsAhead, findRoute, routeLength, sameSeg } from '../rail/route';
 import { bit, LAYER_DEPOT, LAYER_GROUND, reverseSeg, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
@@ -61,8 +61,12 @@ const RELIABILITY_DECAY = 0.2; // % por dia
 const CLIMB_WEAR = 2.5;
 const BREAKDOWN_TIME = 4.5; // s
 const SERVICE_TIME = 2.5; // s
-/** distância máxima (tiles de trilho) para procurar depósito na manutenção automática */
+/** um depósito está no trajeto se passar por ele alonga a viagem em até tantos tiles (o OpenTTD também usa 20) */
+const SERVICE_DETOUR = 20;
+/** até onde (tiles de trilho) o trem vai atrás de um depósito quando não há nenhum no trajeto */
 const SERVICE_SEARCH = 140;
+/** confiabilidade em que o trem já anda mais devagar, e não espera mais por um depósito no trajeto */
+const WORN = 40;
 // travados um na frente do outro: segundos parados até um deles voltar, se der, e até avisar o jogador
 const TURN_AFTER = 25;
 /** Parado num sinal que não abre: de quantos em quantos segundos ele vê se é o caso de dar meia-volta (ver `wayAround`). */
@@ -218,6 +222,8 @@ export class Train {
   private loadedLast = 0;
   private loadMode: LoadMode = 'normal';
   private orderFull = false;
+  /** em quantas estações já parou com a revisão vencida, sem ter achado depósito no trajeto */
+  dueStops = 0;
 
   constructor(
     readonly id: number,
@@ -395,6 +401,7 @@ export class Train {
     this.avoid = -1;
     this.shun = 0;
     if (order) ttArrive(this, eco.day);
+    if (eco.day - this.lastService >= this.serviceInterval) this.dueStops++;
     this.state = 'load';
     this.timer = MIN_DWELL;
     this.loadTick = 0.35;
@@ -520,20 +527,59 @@ export class Train {
     }
     if (this.serviceDepot >= 0) return;
     if (this.toShop) this.goToShop(w);
-    // hora da revisão: procura o depósito mais próximo à frente (menos quando está só voltando para dar passagem)
-    else if (this.depotTarget < 0 && this.yielding !== 'turn' && this.yielding !== 'back' && day - this.lastService >= this.serviceInterval) {
-      const best = this.nearestDepot(w, this.segs[this.segs.length - 1], SERVICE_SEARCH);
-      if (best >= 0) {
-        this.serviceDepot = best;
-        this.replan(w);
-      }
+    else this.seekService(w, day);
+  }
+
+  /**
+   * Revisão vencida: vai a um depósito, se for a hora. Quem tem depósito nas ordens não desvia por conta própria (como no
+   * OpenTTD). Os outros param no que menos alonga a viagem até a próxima parada; se não há nenhum no trajeto, continuam a viagem
+   * e só saem dele depois de dar a volta inteira nas ordens, ou já gastos demais. Pedido do jogador: o mais perto, já.
+   */
+  seekService(w: World, day: number) {
+    if (day - this.lastService < this.serviceInterval) {
+      this.dueStops = 0;
+      return;
     }
+    // na plataforma, ou ainda por inverter, a frente não diz para onde ele vai
+    if (this.state !== 'run' || this.serviceDepot >= 0 || this.depotTarget >= 0 || this.yielding === 'turn' || this.yielding === 'back') return;
+    const asked = this.lastService < 0;
+    if (!asked && this.orders.some((o) => o.kind === 'depot' && w.railDepots[o.target] && !w.railDepots[o.target].removed)) return;
+    // o que ele já reservou ou combinou vai percorrer de qualquer jeito
+    const kept = [...this.ahead.filter((s) => this.resv.has(segKey(w, s))), ...this.pass];
+    const from = kept[kept.length - 1] ?? this.segs[this.segs.length - 1];
+    let depot = -1;
+    if (asked) depot = depotsAhead(w, from, SERVICE_SEARCH)[0]?.id ?? -1;
+    else {
+      const next = this.goals(w).find(({ goal, pass }) => !pass || !kept.some(goalTest(w, goal)));
+      const test = next && goalTest(w, next.goal);
+      // já vai parar: decide na saída
+      if (test && kept.some(test)) return;
+      const direct = test && findRoute(w, from, test);
+      const stops = this.orders.filter((o) => o.kind === 'station' && !o.via).length;
+      const anywhere = !direct || this.dueStops >= stops || this.reliability < WORN;
+      const trip = direct ? routeLength(direct) : 0;
+      const near = depotsAhead(w, from, Math.max(direct ? trip + SERVICE_DETOUR : 0, anywhere ? SERVICE_SEARCH : 0));
+      let least = anywhere ? Infinity : SERVICE_DETOUR;
+      for (const { id, gate, dist } of near) {
+        // daqui em diante, só a ida já alonga mais
+        if (!test || dist - trip >= least) break;
+        const back = findRoute(w, reverseSeg(gate), test);
+        const extra = back ? dist + routeLength(back) - trip : Infinity;
+        if (extra >= least) continue;
+        least = extra;
+        depot = id;
+      }
+      if (depot < 0 && anywhere) depot = near[0]?.id ?? -1;
+    }
+    if (depot < 0) return;
+    this.serviceDepot = depot;
+    this.replan(w);
   }
 
   /** Depósito mais perto de quem anda para a frente a partir deste trecho (-1 = nenhum). */
-  private nearestDepot(w: World, from: Seg, limit = Infinity) {
+  private nearestDepot(w: World, from: Seg) {
     const route = findRoute(w, from, (s) => s.layer === LAYER_GROUND && s.from === w.railDepotAt(s.x, s.y)?.dir);
-    if (!route || routeLength(route) >= limit) return -1;
+    if (!route) return -1;
     const gate = route[route.length - 1];
     return w.railDepotAt(gate.x, gate.y)!.id;
   }
@@ -1005,6 +1051,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   // ordem condicional na vez (ex.: o jogador pulou para ela): resolve
   if (t.order?.kind === 'jump') resolveJumps(t, t.condCtx(eco.day));
 
+  const before = t.state;
   if (t.state === 'load') {
     if (!t.loadStep(eco, dt)) return null;
     t.departed(eco.day);
@@ -1054,6 +1101,8 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   const head = t.segs[t.segs.length - 1];
   if (!t.leftStation && (head.layer !== LAYER_GROUND || w.station[w.idx(head.x, head.y)] !== t.lastStation)) t.leftStation = true;
 
+  // de saída, antes de reservar caminho: dali em diante ele pode já estar comprometido até a próxima estação
+  if (before !== 'run') t.seekService(w, eco.day);
   plan(w, t, rng, trains);
   // num mundo de trens mais rápidos eles andam como se o tempo passasse mais depressa: arrancada, curvas e freada continuam iguais
   const dtMove = dt * w.settings.trainSpeed;
@@ -1061,7 +1110,7 @@ export function updateTrain(w: World, t: Train, dt: number, rng: Rng, trains: re
   let target = t.stopped || !t.hasEngine ? 0 : t.maxSpeed;
   target = Math.min(target, curveTarget(t));
   // pouco confiável anda mais devagar até a revisão (como um motor gasto)
-  if (t.reliability < 40) target = Math.min(target, t.maxSpeed * 0.8);
+  if (t.reliability < WORN) target = Math.min(target, t.maxSpeed * 0.8);
   if (Number.isFinite(stop.d)) target = Math.min(target, Math.max(0.3, Math.sqrt(2 * DECEL * Math.max(0, stop.d - 0.02))));
   if (t.stopped || !t.hasEngine) target = 0;
   t.climb = 0;

@@ -4,7 +4,7 @@ import { fbm, makeNoise2D, type Noise2D } from '../core/noise';
 import { hash2, Rng } from '../core/rng';
 import { axisPiece, makeSeg, type Seg } from '../rail/track';
 import { applyTrack, buildRailDepot, buildStation, piecesForPath } from './construction';
-import { CHURCH_ID, HOUSES, housesForDensity, PARK_ID } from './houses';
+import { CHURCH_ID, HOUSES, PARK_ID, ZONES, zoneAt } from './houses';
 import { townNames } from './names';
 import { findPath } from './pathfind';
 import { applyFixedHeights, cornerDistance, lipschitzDown } from './terrain';
@@ -393,7 +393,7 @@ function layoutTown(w: World, t: Town, rng: Rng) {
       const d = Math.hypot(x - cx, y - cy);
       if (d > R + 1.5) continue;
       const r = d / R;
-      const dens = r < 0.38 ? 2 : r < 0.72 ? 1 : 0;
+      const zone = zoneAt(r, 0, x, y);
       let adj4 = false;
       let adj8 = false;
       for (let dy = -1; dy <= 1; dy++) {
@@ -405,14 +405,14 @@ function layoutTown(w: World, t: Town, rng: Rng) {
           }
         }
       }
-      if (!(adj4 || (dens >= 1 && adj8))) continue;
+      if (!(adj4 || (r < 0.72 && adj8))) continue;
       if (!rng.chance(0.97 - r * 0.3)) continue;
-      let def = rng.pick(housesForDensity(dens));
-      if (dens === 1 && rng.chance(0.06)) def = HOUSES[PARK_ID];
+      let def = rng.pick(ZONES[zone]);
+      if (r >= 0.38 && r < 0.72 && rng.chance(0.06)) def = HOUSES[PARK_ID];
       w.obj[i] = Obj.House;
       w.objData[i] = def.id;
       w.townAt[i] = t.id;
-      w.terrain[i] = dens === 2 ? Terrain.Paved : Terrain.Grass;
+      w.terrain[i] = zone >= 2 ? Terrain.Paved : Terrain.Grass;
       houseTiles.push({ i, d });
     }
   }

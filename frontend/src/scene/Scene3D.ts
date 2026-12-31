@@ -114,7 +114,7 @@ import { GAUGE } from './rails';
 import { RideCamera, TunnelInside, type RidePose } from './ride';
 import { ROAD_TOP } from './roads';
 import { RouteOverlay, type RoutePoint } from './routeOverlay';
-import { buildScenery, windowMaterials, type DetailLevel, type SceneryResult } from './scenery';
+import { buildScenery, sampleSign, windowMaterials, type DetailLevel, type SceneryResult } from './scenery';
 import { Sky } from './sky';
 import { FleetRenderer } from './fleet';
 import { Birds } from './birds';
@@ -604,7 +604,7 @@ export class Scene3D {
     this.syncVehicles(0);
     // a pedra do portal só aparece com o primeiro túnel: entra aqui para não compilar no meio da obra
     const box = new THREE.BoxGeometry();
-    const early = new THREE.Group().add(new THREE.Mesh(box, networkMaterials(this.tex).stone), new THREE.Mesh(box, this.buildOverlay.mark));
+    const early = new THREE.Group().add(new THREE.Mesh(box, networkMaterials(this.tex).stone), new THREE.Mesh(box, this.buildOverlay.mark), sampleSign(this.tex));
     // e o mesmo vale para toda obra num mundo em que ninguém construiu ainda
     const sample = sampleNetwork(this.tex);
     early.add(sample.group);

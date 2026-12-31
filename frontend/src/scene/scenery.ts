@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2 } from '@engine/core/rng';
-import { HOUSES } from '@engine/world/houses';
+import { HOUSES, type HouseDef } from '@engine/world/houses';
 import { INDUSTRY, INDUSTRY_TILE_KEYS } from '@engine/world/industry';
 import { EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { industryDrawer, TREE_CONIFERS, type Chimney, type Item } from './industries';
 import { instanceSphere } from './instances';
-import { doorOffset, facadeMaterial, type FacadeKind } from './facades';
+import { cityBuilding, homeWall, isBrick, rise, roofTone, type CityKit } from './buildings';
+import { doorOffset, FACADES, facadeMaterial, skinColor, type FacadeKind } from './facades';
+import { signColor, signMaterial } from './signs';
 import { FOOT_SHADE, footprint } from './contact';
 import { flatRoof, gableEnds, gableRoof, gableWall, sawRoof, tiledRoof, traySlab, yardPad } from './roofs';
 import { ELEV } from './terrain';
@@ -237,6 +239,7 @@ const CROPS = [
 
 // geometrias compartilhadas entre todos os chunks de cenário (evita duplicação em GPU)
 const SHARED_BOX_GEO = markShared(new THREE.BoxGeometry(1, 1, 1));
+const SIGN_LOD: LodGeos = [SHARED_BOX_GEO, SHARED_BOX_GEO, null];
 // a vegetação é quase toda a geometria do mapa (~170 mil copas): longe da câmera usa versões leves
 const FOLIAGE_LOW_GEO = markShared(makeSculptedFoliageGeo(0.24, 0));
 const FOLIAGE_MID_GEO = markShared(makeSculptedFoliageGeo(0.24, 1));
@@ -287,11 +290,17 @@ function sceneryMaterials(tex: ProceduralTextures): SceneryMaterials {
 /** Fachadas e telhados com janelas que acendem. */
 export function windowMaterials(tex: ProceduralTextures) {
   const m = sceneryMaterials(tex);
-  return [m.house, m.houseBrick, m.apt, m.aptBrick, m.office, m.factory, m.roofSaw];
+  return [m.facade, m.roofSaw, m.sign];
+}
+
+/** Um letreiro solto, para compilar o material: um mapa pode começar sem nenhum hotel. */
+export function sampleSign(tex: ProceduralTextures) {
+  const mesh = new THREE.InstancedMesh(SHARED_BOX_GEO, sceneryMaterials(tex).sign, 1);
+  mesh.setColorAt(0, signColor('hotel'));
+  return mesh;
 }
 
 function makeMaterials(tex: ProceduralTextures) {
-  const facade = (kind: FacadeKind) => facadeMaterial(kind, tex.facades[kind]);
   const low = (m: THREE.MeshStandardMaterial) => {
     patchShader(m, 'hug', hugsGround);
     return m;
@@ -303,12 +312,8 @@ function makeMaterials(tex: ProceduralTextures) {
     crop: swayInWind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), { shift: 0, lean: 0.4, sheen: 0.22, sinks: true }),
     trunk: low(new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.96 })),
     rock: low(new THREE.MeshStandardMaterial({ roughness: 0.94, flatShading: true })),
-    house: facade('house'),
-    houseBrick: facade('houseBrick'),
-    apt: facade('apt'),
-    aptBrick: facade('aptBrick'),
-    office: facade('office'),
-    factory: facade('factory'),
+    facade: facadeMaterial(tex.facades),
+    sign: signMaterial(tex.signs),
     wall: new THREE.MeshStandardMaterial({ roughness: 0.86 }),
     roofFlat: flatRoof(tex.finish),
     roofTile: tiledRoof(tex.finish),
@@ -351,13 +356,10 @@ export function buildScenery(
   const lumps: Item[] = [];
   const fences: Item[] = [];
 
-  const housesBodyA: Item[] = [];
-  const housesBodyB: Item[] = [];
-  const aptsBodyA: Item[] = [];
-  const aptsBodyB: Item[] = [];
-  const officesBody: Item[] = [];
-  const factoryBody: Item[] = [];
-  const bodies = [housesBodyA, housesBodyB, aptsBodyA, aptsBodyB, officesBody];
+  /** as paredes com janela, separadas pela fachada que usam (no fim vira um desenho só) */
+  const skins = Object.fromEntries(FACADES.map((k) => [k, []])) as unknown as Record<FacadeKind, Item[]>;
+  const bodies = new Set(Object.values(skins));
+  const signs: Item[] = [];
   const plainWalls: Item[] = [];
   const roofsFlat: Item[] = [];
   const roofsGable: Item[] = [];
@@ -377,7 +379,7 @@ export function buildScenery(
   const stand = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, turn: number) => {
     const heap = list === heaps;
     const round = heap || list === cyls;
-    if (!round && list !== plainWalls && list !== factoryBody && !bodies.includes(list)) return;
+    if (!round && list !== plainWalls && !bodies.has(list)) return;
     const [low, high] = heap ? [y, y + sy] : [y - sy / 2, y + sy / 2];
     const wide = heap ? 1.26 : round ? 1.04 : 1;
     if (low > floor! + 0.035 || high < floor! + 0.055 || Math.min(sx, sz) < 0.03) return;
@@ -460,13 +462,36 @@ export function buildScenery(
   };
 
   const drawIndustry = industryDrawer({
-    lists: { wall: plainWalls, brick: factoryBody, home: housesBodyA, gable: roofsGable, ends, saw: roofsSaw, flat: roofsFlat, cyl: cyls, dome: domes, cooling: coolingTowers, heaps, cone: coneCrowns, glow, row: ridges, stalk: lumps, hedge: hedges, rock: rocks, fence: fences },
+    lists: { wall: plainWalls, brick: skins.factory, home: skins.house, gable: roofsGable, ends, saw: roofsSaw, flat: roofsFlat, cyl: cyls, dome: domes, cooling: coolingTowers, heaps, cone: coneCrowns, glow, row: ridges, stalk: lumps, hedge: hedges, rock: rocks, fence: fences },
     put,
     addTree,
     chimneys,
     spinners,
     keyAt: (x, y) => (w.inside(x, y) && w.obj[w.idx(x, y)] === Obj.Industry ? (INDUSTRY_TILE_KEYS[w.objData[w.idx(x, y)]] ?? '') : ''),
   });
+
+  const cityKit: CityKit = {
+    put,
+    stand: (at) => (floor = at),
+    sign: (kind, x, y, z, sx, sy, ry) => put(signs, x, y, z, sx, sy, 0.014, signColor(kind), 0, ry),
+    skins,
+    wall: plainWalls,
+    flat: roofsFlat,
+    gable: roofsGable,
+    ends,
+    cyl: cyls,
+    dome: domes,
+    cone: spires,
+    bush: hedges,
+  };
+  // coerência histórica 1950: em cidade pequena não há arranha-céu; na metrópole, os do miolo passam dos outros
+  const floorsAt = (i: number, def: HouseDef) => {
+    if (def.kind !== 'office') return def.floors;
+    const town = w.towns[w.townAt[i]];
+    if (!town || town.population < 1800) return Math.min(def.floors, 5);
+    const away = Math.hypot((i % N) - town.x, Math.floor(i / N) - town.y) / town.radius;
+    return def.floors + Math.round(5 * Math.min(1, town.population / 12_000) * Math.max(0, 1 - away / 0.32));
+  };
 
   for (let y = by0; y <= by1; y++) {
     for (let x = bx0; x <= bx1; x++) {
@@ -578,7 +603,7 @@ export function buildScenery(
           const plH = ELEV * 1.45;
           put(plainWalls, cx, by + 0.03 - plH * 0.5, cz, 0.94, plH, 0.94, 0xc9c3b6);
           floor = by + 0.03;
-          put(housesBodyA, cx + 0.06, by + 0.28, cz, 0.68, 0.56, 0.5, def.wall);
+          put(skins.house, cx + 0.06, by + 0.28, cz, 0.68, 0.56, 0.5, def.wall);
           put(roofsGable, cx + 0.06, by + 0.56, cz, 0.74, 0.28, 0.58, def.roof);
           put(ends, cx + 0.06, by + 0.56, cz, 0.68, 0.227, 0.5, def.wall);
           put(plainWalls, cx - 0.25, by + 0.62, cz + 0.14, 0.24, 1.24, 0.24, def.wall);
@@ -609,21 +634,26 @@ export function buildScenery(
         const street = streets.length ? streets[Math.floor(hash2(x, y, 211) * streets.length)] : -1;
         const front = street < 0 ? rotY : Math.atan2(EDGE_DX[street], EDGE_DY[street]);
         const size = 1 - def.inset * 2;
-        const fh = def.kind === 'apartment' ? 0.22 : 0.23;
-        // coerência histórica 1950: limita altura de prédios comerciais em cidades pequenas
-        const town = w.towns[w.townAt[i]];
-        const capFloors = def.kind === 'office' && (!town || town.population < 1800) ? Math.min(def.floors, 5) : def.floors;
-        const h = Math.max(0.25, capFloors * fh + 0.09);
-        // suaviza tom de prédios comerciais escuros para harmonizar com a cidade de 1950
-        const officeWarm = [0xd6cfc2, 0xc4ccd4, 0xd8c8b4, 0xbec9d2];
+        if (def.kind === 'apartment' || def.kind === 'office') {
+          // o alto do vizinho, para a propaganda só ir na parede que aparece
+          const beside = (dx: number, dy: number) => {
+            if (!w.inside(x + dx, y + dy)) return 0;
+            const j = w.idx(x + dx, y + dy);
+            const next = w.obj[j] === Obj.House ? HOUSES[w.objData[j]] : undefined;
+            return next ? rise(floorsAt(j, next) + 1) + w.tileBase(x + dx, y + dy) * ELEV - by : 0;
+          };
+          cityBuilding(cityKit, { def, x, y, base: by, front, floors: floorsAt(i, def), beside });
+          continue;
+        }
+
+        const h = Math.max(0.25, def.floors * 0.23 + 0.09);
         // cor de barro é tijolo aparente; as claras, reboco
-        const brick = (def.wall >> 16) > (def.wall & 255) * 1.35;
-        const body = def.kind === 'office' ? officesBody : def.kind === 'apartment' ? (brick ? aptsBodyB : aptsBodyA) : brick ? housesBodyB : housesBodyA;
+        const wall = homeWall(def, x, y);
         floor = by + (isHome && drop <= 0.01 && !w.foundation[i] ? 0.004 : 0.022);
         // a cumeeira corre pelo lado mais comprido: a diferença é só para o shader saber qual é a empena
         const turn = rotY + (def.roofType === 'gable-v' ? Math.PI / 2 : 0);
         const ridge = def.roofType === 'flat' ? 0 : Math.abs(Math.cos(turn - front)) > 0.5 ? 1 : -1;
-        put(body, cx, by + h * 0.5, cz, size * (ridge > 0 ? 1.004 : 1), h, size * (ridge < 0 ? 1.004 : 1), def.kind === 'office' ? officeWarm[d % officeWarm.length] : def.wall, 0, front);
+        put(skins[isBrick(wall) ? 'houseBrick' : 'house'], cx, by + h * 0.5, cz, size * (ridge > 0 ? 1.004 : 1), h, size * (ridge < 0 ? 1.004 : 1), wall, 0, front);
         floor = null;
 
         if (isHome) {
@@ -655,20 +685,11 @@ export function buildScenery(
 
         const roofColor = new THREE.Color(def.roof);
         if (def.roofType === 'flat') {
-          put(roofsFlat, cx, by + h + 0.02, cz, size + 0.05, 0.04, size + 0.05, roofColor, 0, rotY);
-          // em cima da laje: casa de máquinas, antena, caixa-d'água de madeira e chaminés de ventilação
+          put(roofsFlat, cx, by + h + 0.02, cz, size + 0.05, 0.04, size + 0.05, roofTone(x, y), 0, rotY);
+          // em cima da laje: caixa-d'água de madeira e chaminés de ventilação
           const top = by + h + 0.04;
           floor = top;
-          if (def.kind === 'office' && h > 1.0) {
-            put(plainWalls, cx + 0.1, top + 0.08, cz - 0.08, 0.24, 0.16, 0.22, 0xb4b0a8);
-            put(plainWalls, cx + 0.1, top + 0.165, cz - 0.08, 0.27, 0.014, 0.25, 0x7d8288);
-            put(cyls, cx - 0.16, top + 0.17, cz + 0.14, 0.024, 0.34, 0.024, 0x525c68);
-            put(plainWalls, cx - 0.17, top + 0.035, cz - 0.16, 0.13, 0.07, 0.1, 0x9ca4ad);
-          } else if (def.kind === 'apartment') {
-            put(plainWalls, cx - 0.12, top + 0.05, cz - 0.1, 0.18, 0.1, 0.15, 0xb4aa9a);
-            put(plainWalls, cx - 0.12, top + 0.105, cz - 0.1, 0.205, 0.012, 0.175, 0x7d7a74);
-          }
-          if (def.kind !== 'office' && hash2(x, y, 233) < 0.45) {
+          if (hash2(x, y, 233) < 0.45) {
             const [ox, oz] = [cx + 0.15, cz + 0.12];
             for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) put(plainWalls, ox + px * 0.042, top + 0.035, oz + pz * 0.042, 0.012, 0.07, 0.012, 0x4b4038);
             put(cyls, ox, top + 0.13, oz, 0.14, 0.13, 0.14, 0x8a6244);
@@ -680,7 +701,7 @@ export function buildScenery(
         } else {
           const rh = isHome ? 0.24 : 0.27;
           put(roofsGable, cx, by + h, cz, size + 0.1, rh, size + 0.1, roofColor, 0, turn);
-          put(ends, cx, by + h, cz, size, rh * (size / (size + 0.1) - 0.05), size, def.wall, 0, turn);
+          put(ends, cx, by + h, cz, size, rh * (size / (size + 0.1) - 0.05), size, wall, 0, turn);
           if (isHome && hash2(x, y, 229) < 0.72) put(plainWalls, cx - size * 0.2, by + h + rh * 0.72, cz - size * 0.15, 0.07, 0.18, 0.07, 0x8c5244);
         }
         continue;
@@ -729,6 +750,7 @@ export function buildScenery(
   addLod(RIDGE_LOD, mats.crop, ridges, 'none');
   addLod(LUMPS_LOD, mats.crop, lumps, 'none');
   addLod(FENCE_LOD, mats.wall, fences, 'near');
+  addLod(SIGN_LOD, mats.sign, signs, 'near');
   addLod(FOOT_LOD, FOOT_SHADE, feet, 'none');
 
   let level: DetailLevel = 0;
@@ -750,12 +772,7 @@ export function buildScenery(
     const mesh = makeInstanced(group, geo, mat, items);
     if (mesh) solids.push(mesh);
   };
-  add(SHARED_BOX_GEO, mats.house, housesBodyA);
-  add(SHARED_BOX_GEO, mats.houseBrick, housesBodyB);
-  add(SHARED_BOX_GEO, mats.apt, aptsBodyA);
-  add(SHARED_BOX_GEO, mats.aptBrick, aptsBodyB);
-  add(SHARED_BOX_GEO, mats.office, officesBody);
-  add(SHARED_BOX_GEO, mats.factory, factoryBody);
+  add(SHARED_BOX_GEO, mats.facade, FACADES.flatMap((k) => skins[k].map(({ matrix, color }) => ({ matrix, color: skinColor(k, color!) }))));
   add(SHARED_BOX_GEO, mats.wall, plainWalls);
   add(SHARED_BOX_GEO, mats.pad, pads);
   add(SHARED_TRAY_GEO, mats.roofFlat, roofsFlat);

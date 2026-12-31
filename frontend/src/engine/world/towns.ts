@@ -1,6 +1,6 @@
 import type { Rng } from '../core/rng';
 import type { CargoCount, CargoId } from '../economy/cargo';
-import { CHURCH_ID, HOUSES, housesForDensity, PARK_ID } from './houses';
+import { CHURCH_ID, HOUSES, PARK_ID, rankOf, ZONES, zoneAt } from './houses';
 import { EDGE_DX, EDGE_DY, Obj, opposite, Terrain, type Town } from './types';
 import type { World } from './World';
 
@@ -9,7 +9,7 @@ import type { World } from './World';
  *
  * Crescimento: de tempos em tempos a cidade tenta construir — uma casa nova num terreno livre ao lado
  * de uma rua, um trecho novo de rua (prolongando uma ponta ou abrindo uma travessa) ou a troca de uma
- * casa pequena por um prédio maior perto do centro. O intervalo encurta com estações atendidas na
+ * construção por outra maior. O lugar decide o tamanho (`zoneAt`): arranha-céus no miolo, prédios em volta, sobrados e, na borda, casas. O intervalo encurta com estações atendidas na
  * cidade (veículo passou nos últimos 20 dias), com os produtos que chegam nela e com "financiar construções".
  *
  * Avaliação (−1000..1000, começa em 500), uma por companhia: cai ao demolir casas e derrubar árvores na área da cidade;
@@ -120,20 +120,18 @@ function buildable(w: World, x: number, y: number) {
   return (tr === Terrain.Grass || tr === Terrain.Rough) && (w.obj[i] === Obj.None || w.obj[i] === Obj.Trees) && !w.road[i] && !w.track[i] && w.bridgeAt[i] < 0;
 }
 
+const townZoneAt = (t: TownX, x: number, y: number) => zoneAt(far(x - t.x, y - t.y) / Math.max(4, t.radius), t.population, x, y);
+
 function placeHouse(w: World, t: TownX, x: number, y: number, rng: Rng): number {
   const i = w.idx(x, y);
-  const d = far(x - t.x, y - t.y);
-  const r = d / Math.max(4, t.radius);
-  // cidades grandes ficam mais densas no centro
-  const big = t.population > 1500 ? 0.15 : 0;
-  const dens = r < 0.3 + big ? 2 : r < 0.65 + big ? 1 : 0;
-  let def = rng.pick(housesForDensity(dens));
-  if (dens >= 1 && rng.chance(0.04)) def = HOUSES[PARK_ID];
+  const zone = townZoneAt(t, x, y);
+  let def = rng.pick(ZONES[zone]);
+  if (zone >= 1 && rng.chance(0.04)) def = HOUSES[PARK_ID];
   if (!w.isFlat(x, y)) w.foundation[i] = 1;
   w.obj[i] = Obj.House;
   w.objData[i] = def.id;
   w.townAt[i] = t.id;
-  w.terrain[i] = dens === 2 ? Terrain.Paved : Terrain.Grass;
+  w.terrain[i] = zone >= 2 ? Terrain.Paved : Terrain.Grass;
   w.touch(x, y);
   // praça não tem moradores, mas a cidade cresceu: 0 é "não achou lugar"
   return def.pop || 0.001;
@@ -160,20 +158,23 @@ function extendRoad(w: World, t: TownX, x: number, y: number, e: number): boolea
   return true;
 }
 
-/** Troca uma casa pequena perto do centro por uma mais densa. */
+/** Troca uma construção por outra maior, um passo de cada vez, até o que cabe no anel onde ela está. */
 function upgradeHouse(w: World, t: TownX, rng: Rng): number {
-  for (let k = 0; k < 12; k++) {
-    const x = t.x + rng.int(-Math.ceil(t.radius * 0.6), Math.ceil(t.radius * 0.6));
-    const y = t.y + rng.int(-Math.ceil(t.radius * 0.6), Math.ceil(t.radius * 0.6));
+  const reach = Math.ceil(t.radius * 0.9);
+  for (let k = 0; k < 24; k++) {
+    const x = t.x + rng.int(-reach, reach);
+    const y = t.y + rng.int(-reach, reach);
     if (!w.inside(x, y)) continue;
     const i = w.idx(x, y);
     if (w.obj[i] !== Obj.House || w.townAt[i] !== t.id) continue;
     const old = HOUSES[w.objData[i]];
-    if (!old || old.id === CHURCH_ID || old.id === PARK_ID || old.density >= 2) continue;
-    const def = rng.pick(housesForDensity(old.density + 1));
+    if (!old || old.id === CHURCH_ID || old.id === PARK_ID) continue;
+    const zone = Math.min(townZoneAt(t, x, y), rankOf(old) + 1);
+    if (zone <= rankOf(old)) continue;
+    const def = rng.pick(ZONES[zone]);
     if (def.pop <= old.pop) continue;
     w.objData[i] = def.id;
-    if (def.density === 2) w.terrain[i] = Terrain.Paved;
+    if (zone >= 2) w.terrain[i] = Terrain.Paved;
     w.touch(x, y);
     return def.pop - old.pop;
   }
@@ -193,6 +194,11 @@ export function growTown(w: World, t: TownX, rng: Rng): number {
     }
   }
   if (!roads.length) return 0;
+  // o centro sobe enquanto a cidade se espalha, e não só quando acaba o lugar
+  if (rng.chance(0.3)) {
+    const more = upgradeHouse(w, t, rng);
+    if (more) return more;
+  }
   for (let attempt = 0; attempt < 10; attempt++) {
     const i = rng.pick(roads);
     const x = i % w.size;
@@ -226,7 +232,7 @@ export function growTown(w: World, t: TownX, rng: Rng): number {
       }
     }
   }
-  // 3) sem espaço: adensa o centro
+  // 3) sem espaço: cresce para cima
   return upgradeHouse(w, t, rng);
 }
 

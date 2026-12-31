@@ -1,4 +1,4 @@
-import { Rng } from '../core/rng';
+import { hash2, Rng } from '../core/rng';
 
 export type HouseKind = 'house' | 'townhouse' | 'apartment' | 'office' | 'church' | 'park';
 export type RoofType = 'gable-u' | 'gable-v' | 'hip' | 'flat';
@@ -101,7 +101,27 @@ export const HOUSES: HouseDef[] = build();
 export const CHURCH_ID = HOUSES.find((h) => h.kind === 'church')!.id;
 export const PARK_ID = HOUSES.find((h) => h.kind === 'park')!.id;
 
-export function housesForDensity(d: number): HouseDef[] {
-  if (d >= 2) return HOUSES.filter((h) => h.density === 2 || (h.density === 1 && h.floors === 3));
-  return HOUSES.filter((h) => h.density === d);
+/** O quanto cada construção é de centro: 0 casa, 1 sobrado, 2 prédio de apartamentos, 3 comercial, 4 arranha-céu. */
+export const rankOf = (h: HouseDef) => (h.kind === 'office' ? (h.floors >= 9 ? 4 : 3) : Math.min(2, h.density));
+
+/** O que se constrói em cada anel da cidade, da borda (0) ao miolo do centro (4). */
+export const ZONES: readonly (readonly HouseDef[])[] = [
+  HOUSES.filter((h) => h.kind === 'house'),
+  HOUSES.filter((h) => h.kind === 'townhouse'),
+  HOUSES.filter((h) => h.kind === 'apartment' || (h.kind === 'townhouse' && h.floors === 3)),
+  HOUSES.filter((h) => (h.kind === 'office' && h.floors <= 9) || (h.kind === 'apartment' && h.floors >= 6)),
+  HOUSES.filter((h) => rankOf(h) === 4),
+];
+
+/** população com que o centro chega ao tamanho máximo */
+const METROPOLIS = 12_000;
+
+/**
+ * O anel de um lugar: `r` vai de 0, no meio da cidade, a 1, na borda. O centro alarga com a população, e o limite entre um anel e
+ * outro é irregular (`x`, `y`), para não se ver um círculo.
+ */
+export function zoneAt(r: number, population: number, x: number, y: number) {
+  const k = Math.min(1, population / METROPOLIS);
+  const at = r + (hash2(x, y, 733) - 0.5) * 0.16;
+  return at < 0.04 + 0.24 * k ? 4 : at < 0.24 + 0.18 * k ? 3 : at < 0.47 + 0.3 * k ? 2 : at < 0.72 + 0.2 * k ? 1 : 0;
 }

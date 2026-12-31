@@ -2,7 +2,7 @@ import { dirKey, SIG_BOTH, signalAgainst, signalOn } from '../sim/signals';
 import type { World } from '../world/World';
 import { nextSegs } from './graph';
 import { across, onLeftHalf } from './layout';
-import type { Seg } from './track';
+import { LAYER_GROUND, type Seg } from './track';
 
 /** A cada sinal de mão dupla, andar nas vias da esquerda: pode, mas elas ficam melhor para quem vem de frente. */
 export const LEFT_COST = 15;
@@ -130,6 +130,28 @@ export function search(
  */
 export function findRoute(w: World, start: Seg, isGoal: (s: Seg) => boolean, maxNodes = 40000, extra?: (s: Seg) => number): Seg[] | null {
   return search(w, start, 2, isGoal, extra ? (n) => ({ phase: 2, cost: extra(n) }) : null, maxNodes)?.path ?? null;
+}
+
+/** Portões de depósito a que se chega andando para a frente a partir de `start`, do mais perto ao mais longe, até `limit` tiles. */
+export function depotsAhead(w: World, start: Seg, limit: number): { id: number; gate: Seg; dist: number }[] {
+  const out: { id: number; gate: Seg; dist: number }[] = [];
+  const best = new Map<number, number>([[dirKey(w, start), 0]]);
+  const heap = new Heap<Seg>();
+  heap.push(0, start);
+  while (heap.size) {
+    const { d, item: at } = heap.pop();
+    if (d > best.get(dirKey(w, at))!) continue;
+    const depot = at !== start && at.layer === LAYER_GROUND ? w.railDepotAt(at.x, at.y) : undefined;
+    if (depot && at.from === depot.dir) out.push({ id: depot.id, gate: at, dist: d });
+    for (const n of nextSegs(w, at)) {
+      const nd = d + n.len;
+      const key = dirKey(w, n);
+      if (nd > limit || nd >= (best.get(key) ?? Infinity) || signalAgainst(w, n)) continue;
+      best.set(key, nd);
+      heap.push(nd, n);
+    }
+  }
+  return out;
 }
 
 /** Comprimento (em tiles) de um caminho. */
