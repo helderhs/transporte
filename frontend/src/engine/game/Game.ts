@@ -35,7 +35,8 @@ import {
   demolish,
   planBridge,
   planTunnel,
-  STATION_SPREAD,
+  railLinks,
+  STATION_DRAG,
   structureSpan,
   structureTiles,
   type Check,
@@ -406,11 +407,16 @@ export class Game {
       case 'station':
         return this.buildStation(cmd.tiles, cmd.axis);
 
-      case 'railDepot':
-        return this.build(checkRailDepot(w, cmd.x, cmd.y, cmd.dir), cmd, () => {
+      case 'railDepot': {
+        const links = railLinks(w, cmd.x, cmd.y, cmd.dir);
+        const out = this.build(checkRailDepot(w, cmd.x, cmd.y, cmd.dir), cmd, () => {
           this.cutTree(cmd.x, cmd.y);
           return { id: buildRailDepot(w, cmd.x, cmd.y, cmd.dir) };
         });
+        // liga o portão aos trilhos da frente; se faltar dinheiro, o depósito fica pronto sem a ligação
+        if (out.ok) out.spent += this.buildEach(links, (p) => checkTrack(w, p.x, p.y, p.piece), (p) => applyTrack(w, p.x, p.y, p.piece)).spent;
+        return out;
+      }
 
       case 'garage':
         return this.build(checkDepot(w, cmd.x, cmd.y, cmd.dir), cmd, () => {
@@ -550,7 +556,7 @@ export class Game {
       ok.push(t);
     }
     if (!ok.length) return error ? refused(error) : done({ ok: false });
-    if (ok.some((t) => Math.max(Math.abs(t.x - ok[0].x), Math.abs(t.y - ok[0].y)) >= STATION_SPREAD)) return refused('Estação grande demais');
+    if (ok.some((t) => Math.max(Math.abs(t.x - ok[0].x), Math.abs(t.y - ok[0].y)) >= STATION_DRAG)) return refused('Estação grande demais');
     for (const t of ok) this.cutTree(t.x, t.y);
     const id = buildStation(w, ok, axis);
     this.pay(total, 'works');

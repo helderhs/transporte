@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Command } from '@engine/game/commands';
+import { type Command, readCommand } from '@engine/game/commands';
 import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS, type WorldSettings } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
 import type { Piece } from '@engine/sim/catalog';
 import type { Train } from '@engine/sim/Train';
 import { MONTHS_KEPT, profitOf } from '@engine/world/company';
+import { STATION_DRAG } from '@engine/world/construction';
 import { Terrain } from '@engine/world/types';
 import { flatRow } from './helpers';
 
@@ -244,4 +245,27 @@ test('o ranking: lucro de cada mês e valor da companhia', () => {
   assert.ok(g.worth(1) > c.money, 'a frota conta no valor');
   assert.equal(g.worth(2), g.company(2)!.money, 'quem não tem frota vale o que tem em caixa');
   assert.ok(g.company(2)!.books.length <= MONTHS_KEPT && g.company(2)!.books.every((b) => profitOf(b) === 0));
+});
+
+test('a estação: um arrasto faz até 16 × 16, e outro encostado a continua', () => {
+  const g = world();
+  const w = g.world;
+  g.company(1)!.money = 1e8;
+  for (let y = 6; y <= 60; y++) {
+    for (let x = 6; x <= 60; x++) {
+      const i = w.idx(x, y);
+      w.obj[i] = w.objData[i] = w.road[i] = w.foundation[i] = 0;
+      w.heights[y * (w.size + 1) + x] = 3;
+    }
+  }
+  const box = (x0: number, y0: number, nx: number, ny: number) => Array.from({ length: nx * ny }, (_, k) => ({ x: x0 + (k % nx), y: y0 + Math.floor(k / nx) }));
+  // pela mesma leitura que confere o que vem da rede
+  const build = (tiles: { x: number; y: number }[]) => readCommand(JSON.parse(JSON.stringify({ type: 'station', tiles, axis: 1 })));
+  const full = build(box(10, 10, STATION_DRAG, STATION_DRAG));
+  assert.ok(full, 'o maior arrasto passa pela rede');
+  const { id } = ok(g, 1, full);
+  assert.equal(w.stations[id!].tiles.length, STATION_DRAG ** 2);
+  assert.equal(ok(g, 1, build(box(10, 10 + STATION_DRAG, 2, 8))!).id, id, 'a encostada vira parte dela');
+  no(g, 1, build(box(40, 10, 1, STATION_DRAG + 1))!);
+  assert.equal(build(box(10, 10, STATION_DRAG, STATION_DRAG + 1)), null, 'maior que o permitido nem é lido');
 });

@@ -143,8 +143,9 @@ function extendRoad(w: World, t: TownX, x: number, y: number, e: number): boolea
   const ny = y + EDGE_DY[e];
   if (!buildable(w, nx, ny)) return false;
   if (far(nx - t.x, ny - t.y) > t.radius + 5) return false;
-  // rampas só em linha reta: as duas bordas do novo trecho precisam estar niveladas
-  if (w.edgeLevel(x, y, e) < 0 || w.edgeLevel(nx, ny, opposite(e)) < 0 || w.edgeLevel(nx, ny, e) < 0) return false;
+  // rampas só em linha reta: as duas bordas do novo trecho precisam estar niveladas, e a rua que já existe, na mesma altura
+  const from = w.edgeLevel(nx, ny, opposite(e));
+  if (from < 0 || w.edgeLevel(x, y, e) !== from || w.edgeLevel(nx, ny, e) < 0) return false;
   const i = w.idx(x, y);
   const ni = w.idx(nx, ny);
   if (w.obj[ni] === Obj.Trees) w.obj[ni] = Obj.None;

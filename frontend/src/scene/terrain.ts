@@ -348,6 +348,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         const tx = vx >> 1;
         // escava a boca do túnel (piso e portal de pedra fecham o vão sem a grama engolir o trilho!)
         if (w.inside(tx, ty) && w.obj[w.idx(tx, ty)] === Obj.Tunnel) continue;
+        // sobre a fundação de uma via, quem desenha o chão é `buildFoundations`
+        if (w.inside(tx, ty) && lawnOn(w, w.idx(tx, ty))) continue;
         const a = lz * lw + lx;
         const b = a + 1;
         const c = a + lw;
@@ -396,7 +398,15 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   // a mesma pedra a partida toda: criada na hora em que a primeira casa pede fundação, travava o jogo compilando o shader
   const foundGeo = markShared(new THREE.BoxGeometry(0.995, 1, 0.995));
   const foundMat = markShared(new THREE.MeshStandardMaterial({ map: tex.stoneMap, bumpMap: tex.stoneBump, bumpScale: 0.05, roughness: 0.9 }));
-  let foundGroup = buildFoundations(w, foundGeo, foundMat);
+  const colorAt = (fx: number, fy: number, out: THREE.Color) => {
+    const cx = Math.min(chunksPerSide - 1, Math.floor(fx / CHUNK_SIZE));
+    const cy = Math.min(chunksPerSide - 1, Math.floor(fy / CHUNK_SIZE));
+    const color = chunkMeshes.get(`${cx}_${cy}`)?.geometry.attributes.color;
+    if (!color) return;
+    const cols = (Math.min(N, (cx + 1) * CHUNK_SIZE) - cx * CHUNK_SIZE) * sub + 1;
+    out.fromBufferAttribute(color as THREE.BufferAttribute, Math.round((fy - cy * CHUNK_SIZE) * sub) * cols + Math.round((fx - cx * CHUNK_SIZE) * sub));
+  };
+  let foundGroup = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
 
   const group = new THREE.Group();
   group.add(chunksGroup, skirtGroup, foundGroup, water.mesh);
@@ -486,7 +496,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
     group.remove(foundGroup);
     disposeObject3D(foundGroup);
-    foundGroup = buildFoundations(w, foundGeo, foundMat);
+    foundGroup = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
     group.add(foundGroup);
   };
 
@@ -494,14 +504,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     group,
     water,
     sampleVisualY: (fx, fy) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV,
-    colorAt: (fx, fy, out) => {
-      const cx = Math.floor(fx / CHUNK_SIZE);
-      const cy = Math.floor(fy / CHUNK_SIZE);
-      const color = chunkMeshes.get(`${cx}_${cy}`)?.geometry.attributes.color;
-      if (!color) return;
-      const cols = (Math.min(N, (cx + 1) * CHUNK_SIZE) - cx * CHUNK_SIZE) * sub + 1;
-      out.fromBufferAttribute(color as THREE.BufferAttribute, Math.round((fy - cy * CHUNK_SIZE) * sub) * cols + Math.round((fx - cx * CHUNK_SIZE) * sub));
-    },
+    colorAt,
     pickRay,
     updateArea,
     dispose: () => {
@@ -582,33 +585,59 @@ function buildDioramaSkirt(w: World, smoothH: Float32Array, stride: number, N: n
   return g;
 }
 
-function buildFoundations(w: World, geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Group {
+/** Fundação de trilho ou rua: em cima dela há chão, como em volta. Nas de casa, estação e depósito, a pedra é coberta pela construção. */
+const lawnOn = (w: World, i: number) => w.foundation[i] !== 0 && (w.track[i] !== 0 || w.road[i] !== 0) && (w.obj[i] === Obj.None || w.obj[i] === Obj.Waypoint);
+
+/** Os muros das fundações: um bloco de pedra por tile, inclinado onde a via sobe, com o chão por cima se ali passa uma via. */
+function buildFoundations(w: World, geo: THREE.BufferGeometry, mat: THREE.Material, ground: THREE.Material, colorAt: TerrainResult['colorAt']): THREE.Group {
   const N = w.size;
-  const tiles: { x: number; y: number; top: number; low: number }[] = [];
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const i = w.idx(x, y);
-      if (!w.foundation[i]) continue;
-      const c = w.terrainCorners(x, y);
-      const top = Math.max(c[0], c[1], c[2], c[3]);
-      const low = Math.min(c[0], c[1], c[2], c[3]);
-      tiles.push({ x, y, top, low });
+  const tiles: THREE.Matrix4[] = [];
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+  const index: number[] = [];
+  const color = new THREE.Color();
+  for (let i = 0; i < w.foundation.length; i++) {
+    if (!w.foundation[i]) continue;
+    const x = i % N;
+    const y = (i / N) | 0;
+    const [hN, hE, hS, hW] = w.tileCorners(x, y);
+    const mid = (hN + hE + hS + hW) / 4;
+    const alongX = (hE + hS - hN - hW) / 2;
+    const alongY = (hS + hW - hN - hE) / 2;
+    const h = Math.max(ELEV, (mid - Math.min(...w.terrainCorners(x, y)) + 0.25) * ELEV);
+    // com chão por cima, a pedra fica um nada mais baixa e fecha a emenda com o tile do lado
+    const lawn = lawnOn(w, i);
+    const wide = lawn ? 1.006 : 1;
+    tiles.push(new THREE.Matrix4().set(wide, 0, 0, x + 0.5, alongX * ELEV, h, alongY * ELEV, mid * ELEV - h * 0.5 - (lawn ? 0.006 : 0), 0, 0, wide, y + 0.5, 0, 0, 0, 1));
+    if (!lawn) continue;
+    const at = pos.length / 3;
+    for (const [u, v, z] of [[0.5, 0.5, mid], [0, 0, hN], [0, 1, hW], [1, 1, hS], [1, 0, hE]]) {
+      pos.push(x + u, z * ELEV, y + v);
+      uv.push((x + u) / N, (y + v) / N);
+      colorAt(x + u, y + v, color);
+      col.push(color.r, color.g, color.b);
     }
+    for (let k = 0; k < 4; k++) index.push(at, at + 1 + k, at + 1 + ((k + 1) & 3));
   }
   const group = new THREE.Group();
+  if (index.length) {
+    const top = new THREE.BufferGeometry();
+    top.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    top.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    top.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    top.setIndex(index);
+    top.computeVertexNormals();
+    const lawn = new THREE.Mesh(top, ground);
+    lawn.receiveShadow = true;
+    group.add(lawn);
+  }
   // existe mesmo vazia, para o material já entrar na tela de carregamento (`warmUp`)
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, tiles.length));
   mesh.count = tiles.length;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  const dummy = new THREE.Object3D();
-  tiles.forEach((t, k) => {
-    const h = Math.max(ELEV, (t.top - t.low + 0.25) * ELEV);
-    dummy.position.set(t.x + 0.5, t.top * ELEV - h * 0.5, t.y + 0.5);
-    dummy.scale.set(1, h, 1);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(k, dummy.matrix);
-  });
+  tiles.forEach((m, k) => mesh.setMatrixAt(k, m));
   mesh.instanceMatrix.needsUpdate = true;
   group.add(mesh);
   return group;

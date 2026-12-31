@@ -48,11 +48,13 @@ import {
   planTunnel,
   tunnelsNear,
   railDepotDirFor,
+  railLinks,
   railReaches,
   ROAD_ALONG_X,
   roadDragPlan,
   stationAxisFor,
   structureTiles,
+  STATION_DRAG,
 } from '@engine/world/construction';
 import { COMPANY_COLORS, monthlyProfit, profitOf, YEAR, type Company } from '@engine/world/company';
 import { HOUSE_LABEL, HOUSES } from '@engine/world/houses';
@@ -1118,18 +1120,19 @@ export class Scene3D {
   private stationPlan() {
     const m = this.hoverTile;
     const tiles: { x: number; y: number }[] = [];
-    if (!m) return { tiles, axis: this.stationAxis };
-    // até 8 × 8, contados de onde o arrasto começou
+    if (!m) return { tiles, axis: this.stationAxis, more: false };
+    // o tamanho máximo conta de onde o arrasto começou
     const from = this.dragStart ?? m;
-    const tx = THREE.MathUtils.clamp(m.x, from.x - 7, from.x + 7);
-    const ty = THREE.MathUtils.clamp(m.y, from.y - 7, from.y + 7);
+    const far = STATION_DRAG - 1;
+    const tx = THREE.MathUtils.clamp(m.x, from.x - far, from.x + far);
+    const ty = THREE.MathUtils.clamp(m.y, from.y - far, from.y + far);
     for (let y = Math.min(from.y, ty); y <= Math.max(from.y, ty); y++) {
       for (let x = Math.min(from.x, tx); x <= Math.max(from.x, tx); x++) {
         if (this.world.inside(x, y)) tiles.push({ x, y });
       }
     }
     if (!this.stationTurned) this.stationAxis = stationAxisFor(this.world, tiles, this.stationAxis);
-    return { tiles, axis: this.stationAxis };
+    return { tiles, axis: this.stationAxis, more: tx !== m.x || ty !== m.y };
   }
 
   /** O retângulo do arrasto, para o demolidor. */
@@ -1240,7 +1243,7 @@ export class Scene3D {
         let err: string | undefined;
         for (const p of this.railPlan()) {
           const c = checkTrack(w, p.x, p.y, p.piece);
-          pieces.push({ x: p.x, y: p.y, piece: p.piece, ok: c.ok });
+          pieces.push({ ...p, ok: c.ok, foundation: c.foundation });
           if (c.ok && !c.noop) cost += c.cost;
           else if (!c.ok) err ??= c.reason;
         }
@@ -1324,7 +1327,7 @@ export class Scene3D {
           tiles.push({ x: m.x, y: m.y, color: c.ok ? 0x6dffaa : 0xff5a52, alpha: 0.35 });
           tag = costTag(c.cost, c.reason, 'Ponto de passagem');
         } else {
-          const { tiles: list, axis } = this.stationPlan();
+          const { tiles: list, axis, more } = this.stationPlan();
           // encostada numa estação, vira parte dela e fica com a mesma cara
           const join = adjacentStation(w, list);
           const cargo = servesIndustry(w, join >= 0 ? [...platformsOf(w, w.stations[join]), ...list] : list);
@@ -1354,7 +1357,8 @@ export class Scene3D {
           }
           const wide = new Set(list.map((t) => (axis === 0 ? t.y : t.x))).size;
           const long = list.length / Math.max(1, wide);
-          tag = costTag(cost, err, list.length > 1 ? `${wide} plataforma${wide > 1 ? 's' : ''} de ${long} quadro${long > 1 ? 's' : ''}` : 'Estação');
+          const size = `${wide} plataforma${wide > 1 ? 's' : ''} de ${long} quadro${long > 1 ? 's' : ''}`;
+          tag = costTag(cost, err, more ? `${size}, o máximo por vez. Para continuar, encoste outra` : list.length > 1 ? size : 'Estação');
           area = this.eco.catchmentFor(list, 'rail');
           if (tag && !err) tag.lines = this.cargoLines(area, 'rail');
         }
@@ -1365,11 +1369,19 @@ export class Scene3D {
         const dir = railDepotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y);
         const c = checkRailDepot(w, m.x, m.y, dir);
         tiles.push({ x: m.x, y: m.y, color: c.ok ? 0x5aa6ff : 0xff5a52, alpha: 0.38 });
+        let cost = c.cost;
         if (!c.noop) {
           models.push({ kind: 'raildepot', x: m.x, y: m.y, dir, ok: c.ok });
-          arrows.push({ x: m.x, y: m.y, dir, linked: railReaches(w, m.x, m.y, dir), ok: c.ok });
+          // os trilhos que o depósito já faz sozinho; com eles desenhados, a seta só taparia a curva
+          const links = c.ok ? railLinks(w, m.x, m.y, dir) : [];
+          for (const p of links) {
+            const curve = checkTrack(w, p.x, p.y, p.piece);
+            pieces.push({ ...p, ok: true, foundation: curve.foundation, link: true });
+            cost += curve.cost;
+          }
+          if (!links.length) arrows.push({ x: m.x, y: m.y, dir, linked: railReaches(w, m.x, m.y, dir), ok: c.ok });
         }
-        tag = costTag(c.cost, c.reason, 'Depósito ferroviário');
+        tag = costTag(cost, c.reason, 'Depósito ferroviário');
         break;
       }
 
@@ -1379,7 +1391,7 @@ export class Scene3D {
         const plan = this.roadPlan();
         for (const p of plan) {
           const c = checkRoad(w, p.x, p.y, p.add);
-          tiles.push({ x: p.x, y: p.y, color: c.ok ? 0xf5c04e : 0xff5a52, alpha: 0.35 });
+          tiles.push({ x: p.x, y: p.y, color: c.ok ? 0xf5c04e : 0xff5a52, alpha: 0.35, foundation: c.foundation });
           if (c.ok && !c.noop) cost += c.cost;
           else if (!c.ok) err ??= c.reason;
         }
@@ -1454,7 +1466,7 @@ export class Scene3D {
     this.buildOverlay.render(w, tiles, pieces, lines, corners, models, arrows, spots, signs, lanes, this.signalKind === 'erase');
     // de túnel e ponte conta só a ponta que está no mouse: a outra pode ficar longe
     const near = this.tool === 'tunnel' ? models.slice(0, 1) : this.tool === 'bridge' ? models.slice(-1) : models;
-    this.ghostEdge = this.ghostExtent(near, arrows);
+    this.ghostEdge = this.ghostExtent(near, arrows, pieces);
     this.placeCursorTag();
     this.toolArea = area?.tiles ?? null;
     this.showArea();
@@ -1462,7 +1474,7 @@ export class Scene3D {
   }
 
   /** Borda direita e de baixo, em pixels, do que a prévia ocupa na tela. */
-  private ghostExtent(models: readonly PreviewModel[], arrows: readonly PreviewArrow[]) {
+  private ghostExtent(models: readonly PreviewModel[], arrows: readonly PreviewArrow[], pieces: readonly PreviewPiece[]) {
     if (!models.length) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     const v = new THREE.Vector3();
@@ -1476,6 +1488,7 @@ export class Scene3D {
       }
     };
     for (const m of models) reach(m.x + 0.5, m.y + 0.5, 0.5);
+    for (const p of pieces) if (p.link) reach(p.x + 0.5, p.y + 0.5, 0.5);
     for (const a of arrows) reach(a.x + 0.5 + EDGE_DX[a.dir] * 0.9, a.y + 0.5 + EDGE_DY[a.dir] * 0.9, 0.27);
     return edge;
   }
@@ -1693,14 +1706,19 @@ export class Scene3D {
       case 'station': {
         if (this.stationMode === 'waypoint') return this.send({ type: 'waypoint', x: m.x, y: m.y }, (o) => this.toast('success', w.waypoints[o.id!].name, 'Ponto de passagem criado.'));
         const { tiles, axis } = this.stationPlan();
-        return this.send({ type: 'station', tiles, axis }, (o) => this.toast('success', `Estação ${o.name}`, 'Pronta. Agora ligue os trilhos e dê ordens a um trem.'));
+        return this.send({ type: 'station', tiles, axis }, (o) => {
+          const ends = axis === 0 ? [1, 3] : [0, 2];
+          const linked = w.stations[o.id!].tiles.some((t) => ends.some((e) => railReaches(w, t.x, t.y, e) && w.obj[w.idx(t.x + EDGE_DX[e], t.y + EDGE_DY[e])] !== Obj.Station));
+          this.toast('success', `Estação ${o.name}`, linked ? 'Pronta e ligada aos trilhos. Agora dê ordens a um trem.' : 'Pronta. Agora ligue os trilhos e dê ordens a um trem.');
+        });
       }
 
       case 'raildepot':
         if (w.obj[i] === Obj.RailDepot && w.ownsRail(i)) return this.openPanel('railDepot', w.objData[i]);
         return this.send({ type: 'railDepot', x: m.x, y: m.y, dir: railDepotDirFor(w, m.x, m.y, m.fx - m.x, m.fy - m.y) }, (o) => {
           this.openPanel('railDepot', o.id!);
-          this.toast('success', this.world.railDepots[o.id!].name, 'Ligue um trilho ao portão e monte um trem.');
+          const d = w.railDepots[o.id!];
+          this.toast('success', d.name, railReaches(w, d.x, d.y, d.dir) ? 'Pronto e ligado aos trilhos. Agora monte um trem.' : 'Ligue um trilho ao portão e monte um trem.');
         });
 
       case 'roadstop':

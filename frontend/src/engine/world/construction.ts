@@ -1,4 +1,4 @@
-import { axisPiece, bit, PIECE_EDGES, pieceIsolated, TRACK_X, TRACK_Y } from '../rail/track';
+import { axisPiece, bit, PIECE_EDGES, pieceIsolated, type Placement, TRACK_X, TRACK_Y } from '../rail/track';
 import { HOUSES } from './houses';
 import { STATION_SUFFIX } from './names';
 import { RATING_BUILD_MIN, RATING_DEMOLISH_MIN, ratingOf, townZone } from './towns';
@@ -41,8 +41,8 @@ export const COST = {
   foundation: 450,
 };
 
-/** Tamanho máximo de uma estação (lado do retângulo que envolve todas as partes), como o "station spread" do OpenTTD. */
-export const STATION_SPREAD = 12;
+/** Até quantos quadros de lado tem a estação feita num arrasto só. Outro arrasto encostado nela a aumenta, sem limite. */
+export const STATION_DRAG = 16;
 
 export const MAX_TUNNEL = 40;
 
@@ -52,6 +52,8 @@ export interface Check {
   reason?: string;
   /** já existe — nada a fazer */
   noop?: boolean;
+  /** a fundação que o trilho ou a rua ganha ali (`World.foundationFor`) */
+  foundation?: number;
 }
 
 export const ROAD_ALONG_Y = (1 << NE) | (1 << SW);
@@ -122,15 +124,22 @@ function blockedByObject(o: number): string | null {
   return null;
 }
 
-/** Uma peça (trilho ou braço de estrada) só pode sair por bordas niveladas. */
-function edgesLevel(w: World, x: number, y: number, edges: readonly number[]) {
-  for (const e of edges) if (w.edgeLevel(x, y, e) < 0) return false;
-  return true;
+/** Bordas por onde saem os trilhos e a rua que já estão no tile, mais as da obra nova. */
+function usedEdges(w: World, i: number, more: readonly number[]) {
+  const out = new Set(more);
+  for (let p = 0; p < 6; p++) if (w.track[i] & bit(p)) PIECE_EDGES[p].forEach((e) => out.add(e));
+  for (let e = 0; e < 4; e++) if (w.road[i] & (1 << e)) out.add(e);
+  return [...out];
 }
 
-const SLOPE_RAIL = 'Nesta encosta não dá: só trilho reto, subindo a rampa de frente';
+/** Preço da fundação `f` neste tile, se ele ainda não a tem. */
+const foundationCost = (w: World, i: number, f: number) => (f && f !== w.foundation[i] ? COST.foundation : 0);
+
+const SLOPE_RAIL = 'Nesta encosta só passa trilho reto, sem curva nem cruzamento';
+const SLOPE_ROAD = 'Nesta encosta só passa estrada reta, sem esquina nem cruzamento';
+const SLOPE_STATION = 'Encosta de frente para os trilhos: gire a estação (R) ou nivele o terreno (T)';
+const SLOPE_GATE = 'O portão ficaria enterrado na encosta: escolha outro lado ou nivele o terreno (T)';
 const NEED_FLAT = 'Precisa de terreno plano';
-const NEED_FOUNDATION = 'Encosta: a fundação nivela no alto, mas as bordas usadas precisam já estar no nível mais alto';
 
 /** Precisa de fundação (tile inclinado ainda sem fundação)? */
 const needsFoundation = (w: World, x: number, y: number) => !w.isFlat(x, y);
@@ -146,13 +155,6 @@ const BRIDGE_LOW = 'A ponte passa baixo demais aqui';
 function bridgeRests(w: World, x: number, y: number) {
   const b = w.bridges[w.bridgeAt[w.idx(x, y)]];
   return !!b && Math.max(...w.tileCorners(x, y)) > b.base;
-}
-
-/** Bordas usadas por todas as peças de trilho do tile + a nova. */
-function trackEdges(bits: number, piece: number) {
-  const out = new Set<number>(PIECE_EDGES[piece]);
-  for (let p = 0; p < 6; p++) if (bits & bit(p)) PIECE_EDGES[p].forEach((e) => out.add(e));
-  return [...out];
 }
 
 function stationName(w: World, x: number, y: number, kind: StationKind) {
@@ -178,27 +180,24 @@ export function checkTrack(w: World, x: number, y: number, piece: number): Check
   if (blocked) return fail(blocked);
   if (w.track[i] & bit(piece)) return { ok: true, cost: 0, noop: true };
   if (bridgeRests(w, x, y)) return fail(BRIDGE_LOW);
-  let fcost = 0;
-  if (!edgesLevel(w, x, y, PIECE_EDGES[piece])) {
-    // fundação: nivela o tile no alto, se todas as bordas usadas já estiverem lá
-    if (w.foundation[i] || w.road[i] || w.bridgeAt[i] >= 0 || !w.edgesAtTop(x, y, trackEdges(w.track[i], piece))) return fail(SLOPE_RAIL);
-    fcost = COST.foundation;
-  }
+  const foundation = w.foundationFor(x, y, usedEdges(w, i, PIECE_EDGES[piece]));
+  if (foundation < 0) return fail(SLOPE_RAIL);
+  const fcost = foundationCost(w, i, foundation);
   const road = w.road[i];
   if (road) {
     const crossingOk =
       w.track[i] === 0 &&
       ((road === ROAD_ALONG_Y && piece === TRACK_X) || (road === ROAD_ALONG_X && piece === TRACK_Y));
     if (!crossingOk) return fail('A estrada precisa ser reta e perpendicular');
-    return { ok: true, cost: COST.crossing };
+    return { ok: true, cost: COST.crossing + fcost, foundation };
   }
-  return { ok: true, cost: COST.track + clearCost(w, i) + fcost };
+  return { ok: true, cost: COST.track + clearCost(w, i) + fcost, foundation };
 }
 
 export function applyTrack(w: World, x: number, y: number, piece: number) {
   const i = w.idx(x, y);
   clearTile(w, x, y);
-  if (!edgesLevel(w, x, y, PIECE_EDGES[piece])) w.foundation[i] = 1;
+  w.foundation[i] = Math.max(0, w.foundationFor(x, y, usedEdges(w, i, PIECE_EDGES[piece])));
   w.track[i] |= bit(piece);
   w.railOwner[i] = w.player;
   // um sinal só pode existir em peça isolada; ao criar junção, remove sinais do tile
@@ -247,7 +246,7 @@ export function checkStationTile(w: World, x: number, y: number, axis: number): 
     return fail('O trilho precisa estar reto na direção da plataforma');
   }
   const fnd = needsFoundation(w, x, y);
-  if (fnd && !w.edgesAtTop(x, y, axis === 0 ? [SE, NW] : [NE, SW])) return fail(NEED_FOUNDATION);
+  if (fnd && !w.edgesAtTop(x, y, axis === 0 ? [SE, NW] : [NE, SW])) return fail(SLOPE_STATION);
   return { ok: true, cost: COST.station + clearCost(w, i) + (fnd ? COST.foundation : 0) };
 }
 
@@ -261,6 +260,27 @@ export function railReaches(w: World, x: number, y: number, e: number): boolean 
   if (!w.ownsRail(n)) return false;
   if (w.obj[n] === Obj.RailDepot && w.railDepots[w.objData[n]]?.dir !== back) return false;
   return PIECE_EDGES.some((edges, p) => (w.track[n] & bit(p)) !== 0 && (edges[0] === back || edges[1] === back));
+}
+
+/**
+ * As curvas que ligam o portão de um depósito em (x, y), na borda `e`, ao trilho que já passa no tile da frente, uma para cada
+ * lado em que ele vai, como no OpenTTD. Nenhuma se já há trilho chegando ali, ou se a frente tem sinal, rua ou construção.
+ * Só o depósito faz isso: a estação nunca mexe nos trilhos (pedido do dono do projeto).
+ */
+export function railLinks(w: World, x: number, y: number, e: number): Placement[] {
+  const nx = x + EDGE_DX[e];
+  const ny = y + EDGE_DY[e];
+  if (!w.inside(nx, ny)) return [];
+  const n = w.idx(nx, ny);
+  if (!w.track[n] || !w.ownsRail(n) || w.obj[n] !== Obj.None || w.road[n] || w.signal[n] || railReaches(w, x, y, e)) return [];
+  const back = opposite(e);
+  const sides = usedEdges(w, n, []);
+  const out: Placement[] = [];
+  PIECE_EDGES.forEach((edges, piece) => {
+    if (!edges.includes(back) || !sides.some((s) => edges.includes(s))) return;
+    if (checkTrack(w, nx, ny, piece).ok) out.push({ x: nx, y: ny, piece });
+  });
+  return out;
 }
 
 /**
@@ -326,16 +346,6 @@ export function nearbyStation(w: World, tiles: { x: number; y: number }[], max =
   return best;
 }
 
-/** A estação continua dentro do tamanho máximo se receber estes tiles? */
-export function spreadOk(w: World, id: number, tiles: { x: number; y: number }[]) {
-  const st = w.stations[id];
-  if (!st) return true;
-  const all = [...st.tiles, ...tiles];
-  const xs = all.map((t) => t.x);
-  const ys = all.map((t) => t.y);
-  return Math.max(...xs) - Math.min(...xs) < STATION_SPREAD && Math.max(...ys) - Math.min(...ys) < STATION_SPREAD;
-}
-
 /**
  * Constrói tiles de plataforma. Junta com `joinId` (Ctrl+clique) ou com uma estação encostada;
  * senão cria uma nova. Plataformas lado a lado formam uma estação só.
@@ -371,6 +381,8 @@ export function buildStation(w: World, tiles: { x: number; y: number }[], axis: 
 
 // ------------------------------------------------------------------ estradas
 
+const armEdges = (mask: number) => [0, 1, 2, 3].filter((e) => mask & (1 << e));
+
 export function checkRoad(w: World, x: number, y: number, add: number): Check {
   if (!w.inside(x, y)) return fail('Fora do mapa');
   const i = w.idx(x, y);
@@ -381,31 +393,24 @@ export function checkRoad(w: World, x: number, y: number, add: number): Check {
   const blocked = blockedByObject(w.obj[i]);
   if (blocked) return fail(blocked);
   if (bridgeRests(w, x, y)) return fail(BRIDGE_LOW);
-  let fcost = 0;
-  for (let e = 0; e < 4; e++) {
-    if (add & (1 << e) && w.edgeLevel(x, y, e) < 0) {
-      // fundação: só se todos os braços (antigos e novos) já estiverem no alto
-      const arms = [0, 1, 2, 3].filter((k) => res & (1 << k));
-      if (w.foundation[i] || w.track[i] || !w.edgesAtTop(x, y, arms)) return fail('A estrada só sobe rampas em linha reta');
-      fcost = COST.foundation;
-      break;
-    }
-  }
+  const foundation = w.foundationFor(x, y, usedEdges(w, i, armEdges(add)));
+  if (foundation < 0) return fail(SLOPE_ROAD);
+  const fcost = foundationCost(w, i, foundation);
   if (w.track[i]) {
     if (!w.ownsRail(i)) return fail(THEIR_RAIL);
     const tr = w.track[i];
     const ok = (tr === bit(TRACK_X) && res === ROAD_ALONG_Y) || (tr === bit(TRACK_Y) && res === ROAD_ALONG_X);
     if (!ok) return fail('A estrada precisa cruzar o trilho reto, em ângulo reto');
     if (w.signal[i]) return fail('Remova o sinal deste trilho primeiro');
-    return { ok: true, cost: COST.crossing };
+    return { ok: true, cost: COST.crossing + fcost, foundation };
   }
-  return { ok: true, cost: (cur ? COST.road * 0.5 : COST.road) + clearCost(w, i) + fcost };
+  return { ok: true, cost: (cur ? COST.road * 0.5 : COST.road) + clearCost(w, i) + fcost, foundation };
 }
 
 export function applyRoad(w: World, x: number, y: number, add: number) {
   const i = w.idx(x, y);
   clearTile(w, x, y);
-  for (let e = 0; e < 4; e++) if (add & (1 << e) && w.edgeLevel(x, y, e) < 0) w.foundation[i] = 1;
+  w.foundation[i] = Math.max(0, w.foundationFor(x, y, usedEdges(w, i, armEdges(add))));
   if (!w.road[i]) {
     w.roadOwner[i] = w.player;
     w.roadTown[i] = 0;
@@ -541,10 +546,14 @@ export function checkDepot(w: World, x: number, y: number, dir: number): Check {
   if (w.road[i] || w.track[i]) return fail('O terreno precisa estar livre');
   if (w.bridgeAt[i] >= 0) return fail('Ponte no caminho');
   if (dir < 0 || !depotNeighborOk(w, x + EDGE_DX[dir], y + EDGE_DY[dir])) return fail('A garagem precisa ficar ao lado de uma estrada');
-  if (w.edgeLevel(x + EDGE_DX[dir], y + EDGE_DY[dir], opposite(dir)) < 0) return fail('A rua ao lado está inclinada demais');
+  // a rua da frente ganha uma esquina, que também pode pedir fundação
+  const [nx, ny] = [x + EDGE_DX[dir], y + EDGE_DY[dir]];
+  const n = w.idx(nx, ny);
+  const front = w.foundationFor(nx, ny, usedEdges(w, n, [opposite(dir)]));
+  if (front < 0) return fail('A rua ao lado está inclinada demais');
   const fnd = needsFoundation(w, x, y);
-  if (fnd && !w.edgesAtTop(x, y, [dir])) return fail(NEED_FOUNDATION);
-  return { ok: true, cost: COST.depot + clearCost(w, i) + (fnd ? COST.foundation : 0) };
+  if (fnd && !w.edgesAtTop(x, y, [dir])) return fail(SLOPE_GATE);
+  return { ok: true, cost: COST.depot + clearCost(w, i) + (fnd ? COST.foundation : 0) + foundationCost(w, n, front) };
 }
 
 export function buildDepot(w: World, x: number, y: number, dir: number): number {
@@ -563,7 +572,9 @@ export function buildDepot(w: World, x: number, y: number, dir: number): number 
   w.roadTown[i] = 0;
   const nx = x + EDGE_DX[dir];
   const ny = y + EDGE_DY[dir];
-  w.road[w.idx(nx, ny)] |= 1 << opposite(dir);
+  const n = w.idx(nx, ny);
+  w.foundation[n] = Math.max(0, w.foundationFor(nx, ny, usedEdges(w, n, [opposite(dir)])));
+  w.road[n] |= 1 << opposite(dir);
   w.touch(x, y);
   w.touch(nx, ny);
   return id;
@@ -861,7 +872,7 @@ function removeStructure(w: World, kind: 'tunnel' | 'bridge', id: number) {
 
 // ------------------------------------------------------------------ depósito ferroviário
 
-/** Portão do depósito: de preferência virado para um trilho seu, vizinho, que chega nesta borda; senão, para o mouse. */
+/** Portão do depósito: virado para um trilho seu que chega nesta borda ou que dá para ligar a ela (`railLinks`); senão, para o mouse. */
 export function railDepotDirFor(w: World, x: number, y: number, fu: number, fv: number) {
   const mids = [
     [0.5, 0],
@@ -881,6 +892,7 @@ export function railDepotDirFor(w: World, x: number, y: number, fu: number, fv: 
       for (let p = 0; p < 6; p++) {
         if (bits & bit(p) && (PIECE_EDGES[p][0] === oe || PIECE_EDGES[p][1] === oe)) score -= 10;
       }
+      if (railLinks(w, x, y, e).length) score -= 5;
     }
     if (score < bd) {
       bd = score;
@@ -901,7 +913,7 @@ export function checkRailDepot(w: World, x: number, y: number, dir: number): Che
   if (w.bridgeAt[i] >= 0) return fail('Ponte no caminho');
   if (dir < 0) return fail('Escolha o lado do portão');
   const fnd = needsFoundation(w, x, y);
-  if (fnd && !w.edgesAtTop(x, y, [dir])) return fail(NEED_FOUNDATION);
+  if (fnd && !w.edgesAtTop(x, y, [dir])) return fail(SLOPE_GATE);
   return { ok: true, cost: COST.railDepot + clearCost(w, i) + (fnd ? COST.foundation : 0) };
 }
 

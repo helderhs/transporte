@@ -35,7 +35,7 @@ const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; tools: Too
       { id: 'bridge', label: 'Ponte', key: '3', icon: <BridgeIcon />, hint: 'Arraste de uma margem à outra. Uma pode ser 1 nível mais alta.', price: `${fmtMoney(COST.bridgeHead)} por cabeceira + ${fmtMoney(COST.bridgeSpan)} por vão` },
       { id: 'tunnel', label: 'Túnel', key: '4', icon: <TunnelIcon />, hint: 'Clique perto de uma seta: ali cabe a entrada.', price: `${fmtMoney(COST.tunnelPortal)} por boca + ${fmtMoney(COST.tunnelTile)} por quadro` },
       { id: 'station', label: 'Estação', key: '5', icon: <StationIcon />, hint: 'Arraste para aumentar. Os trens entram pelas setas.', price: each(COST.station, 'quadro') },
-      { id: 'raildepot', label: 'Depósito', key: '6', icon: <TrainShedIcon />, hint: 'Clique num terreno plano. É nele que se montam os trens.', price: fmtMoney(COST.railDepot) },
+      { id: 'raildepot', label: 'Depósito', key: '6', icon: <TrainShedIcon />, hint: 'Clique ao lado do trilho: ele se liga sozinho. É nele que se montam os trens.', price: fmtMoney(COST.railDepot) },
     ],
   },
   {

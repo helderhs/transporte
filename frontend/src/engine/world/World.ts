@@ -64,7 +64,7 @@ export class World {
   readonly tunnelAt: Int16Array;
   /** ponte que passa por cima do tile (-1 nenhuma) */
   readonly bridgeAt: Int16Array;
-  /** fundação: 1 = tile nivelado no alto da encosta (para construir em terreno inclinado) */
+  /** fundação, para construir na encosta: 1 = tile nivelado no canto mais alto; 2 e 3 = rampa ao longo de x e de y (`foundationFor`) */
   readonly foundation: Uint8Array;
   maxHeight = 0;
 
@@ -155,25 +155,51 @@ export class World {
     return [this.corner(x, y), this.corner(x + 1, y), this.corner(x + 1, y + 1), this.corner(x, y + 1)];
   }
 
-  /**
-   * Alturas da superfície onde se constrói e se anda [N, E, S, W]. Com fundação, o tile fica plano
-   * no nível do canto mais alto (como no OpenTTD).
-   */
+  /** Alturas da superfície onde se constrói e se anda [N, E, S, W], com a fundação que houver no tile. */
   tileCorners(x: number, y: number): [number, number, number, number] {
-    const c = this.terrainCorners(x, y);
-    if (this.inside(x, y) && this.foundation[this.idx(x, y)]) {
-      const m = Math.max(c[0], c[1], c[2], c[3]);
-      return [m, m, m, m];
-    }
-    return c;
+    return this.cornersOn(x, y, this.inside(x, y) ? this.foundation[this.idx(x, y)] : 0);
   }
 
-  /** As bordas dadas já estão no nível mais alto do terreno do tile? (dá para pôr fundação sem quebrar a ligação) */
+  /** As mesmas alturas, se o tile tivesse esta fundação. */
+  cornersOn(x: number, y: number, foundation: number): [number, number, number, number] {
+    const c = this.terrainCorners(x, y);
+    if (!foundation) return c;
+    if (foundation === 2) {
+      const [nw, se] = [Math.max(c[3], c[0]), Math.max(c[1], c[2])];
+      return [nw, se, se, nw];
+    }
+    if (foundation === 3) {
+      const [ne, sw] = [Math.max(c[0], c[1]), Math.max(c[2], c[3])];
+      return [ne, ne, sw, sw];
+    }
+    const m = Math.max(c[0], c[1], c[2], c[3]);
+    return [m, m, m, m];
+  }
+
+  /**
+   * Fundação de que precisa uma via que sai por estas bordas, como no OpenTTD: 0 = nenhuma, 1 = nivelada no alto, 2 e 3 = rampa
+   * reta ao longo de x e de y, -1 = não dá. Toda borda usada fica na altura do canto mais alto dela, com ou sem fundação: é isso
+   * que faz dois tiles vizinhos sempre se encontrarem, então nada pode sair por uma borda em outra altura.
+   */
+  foundationFor(x: number, y: number, edges: readonly number[]): number {
+    const c = this.terrainCorners(x, y);
+    const top = Math.max(c[0], c[1], c[2], c[3]);
+    let uneven = false;
+    let low = false;
+    for (const e of edges) {
+      if (c[e] !== c[(e + 1) & 3]) uneven = true;
+      else if (c[e] < top) low = true;
+    }
+    if (!uneven) return 0;
+    if (!low) return 1;
+    return edges.every((e) => e & 1) ? 2 : edges.every((e) => !(e & 1)) ? 3 : -1;
+  }
+
+  /** Nivelado no alto, o tile é alcançado por estas bordas (cada uma tem um canto lá em cima)? */
   edgesAtTop(x: number, y: number, edges: readonly number[]) {
     const c = this.terrainCorners(x, y);
     const top = Math.max(c[0], c[1], c[2], c[3]);
-    for (const e of edges) if (c[e] !== top || c[(e + 1) & 3] !== top) return false;
-    return true;
+    return edges.every((e) => c[e] === top || c[(e + 1) & 3] === top);
   }
 
   tileBase(x: number, y: number) {

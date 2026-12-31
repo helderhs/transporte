@@ -4,7 +4,7 @@ import type { Placement } from '../rail/track';
 import { CAR_SPECS, type CarSpecId, type Piece } from '../sim/catalog';
 import { ROAD_VEHICLE_SPEC, type RoadCargo } from '../sim/CompanyVehicle';
 import type { OrderAction, OrderPatch } from '../sim/orderEdit';
-import type { RoadPlacement } from '../world/construction';
+import { type RoadPlacement, STATION_DRAG } from '../world/construction';
 import type { TerraMode } from '../world/terraform';
 import type { WorldSettings } from './settings';
 
@@ -141,7 +141,7 @@ function read(r: Raw): Command {
     case 'waypoint':
       return { type: r.type, ...spot(r) };
     case 'station':
-      return { type: 'station', tiles: list(r.tiles, 64, spot), axis: r.axis === 0 ? 0 : r.axis === 1 ? 1 : bad() };
+      return { type: 'station', tiles: list(r.tiles, STATION_DRAG ** 2, spot), axis: r.axis === 0 ? 0 : r.axis === 1 ? 1 : bad() };
     case 'railDepot':
     case 'garage':
       return { type: r.type, ...spot(r), dir: dir() };
