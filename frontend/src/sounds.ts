@@ -501,6 +501,38 @@ function crickets(): Wave {
   return sides;
 }
 
+/**
+ * Vento em campo aberto, medido em gravações: vem em rajadas de uns 4 segundos e, quanto mais forte, mais claro ele fica. Entre uma
+ * e outra ele baixa bastante. Acima de 2 kHz não sobra quase nada: ruído agudo e contínuo soa como chiado de rádio, e não como ar.
+ */
+function wind(): Wave {
+  const [gusts, flutter] = [sway(2), sway(26)];
+  // a mesma rajada passa por um ouvido e logo depois pelo outro
+  return [0, 0.03].map((late) =>
+    cycle(12, () => {
+      const deep = new Filter('lowpass', 250, 0.6);
+      const air = new Filter('bandpass', 400, 1.2);
+      const moan = new Filter('bandpass', 480, 7);
+      const lid = new Filter('lowpass', 600, 0.6);
+      let [soft, aim, g, k] = [0, 0, 0, 0];
+      return (x, u) => {
+        if (k++ % 64 === 0) {
+          const t = (u + late) % 1;
+          const s = Math.min(1, Math.max(0, (gusts(t) - 0.2) / 0.6));
+          aim = s * s * (3 - 2 * s) * (0.88 + 0.24 * flutter(t));
+          deep.tune(190 + 230 * g);
+          air.tune(300 + 260 * g);
+          moan.tune(430 + 170 * g);
+          lid.tune(520 + 420 * g);
+        }
+        g += (aim - g) * 0.0012;
+        soft += (x - soft) * 0.09;
+        return lid.run(deep.run(soft) * 0.8 + air.run(soft) * (0.65 + 0.55 * g) + moan.run(soft) * 0.45 * g) * (0.34 + 0.66 * g);
+      };
+    }),
+  );
+}
+
 /** Corujinha-do-mato: um trinado grave que cresce e acaba em duas notas soltas. */
 function owl(): Wave {
   const d = room(2);
@@ -511,8 +543,6 @@ function owl(): Wave {
 }
 
 // ------------------------------------------------------------ o acervo
-
-const stereo = (make: () => Float32Array): Wave => [make(), make()];
 
 /** Cada som e as suas versões: o que se repete muito tem várias, para o ouvido não reconhecer a cópia. */
 export const SOUNDS = {
@@ -756,31 +786,7 @@ export const SOUNDS = {
 
   // ---- contínuos (emendam no próprio começo)
   crickets: () => [crickets()],
-  wind: () => [
-    stereo(() =>
-      cycle(5, () => {
-        const low = new Filter('lowpass', 430, 0.5);
-        const body = new Filter('bandpass', 230, 0.8);
-        const howl = new Filter('bandpass', 820, 4);
-        const [a, b] = [sway(4), sway(3)];
-        return (x, u) => (low.run(x) + body.run(x) * 0.9) * (0.45 + a(u) * 0.8) + howl.run(x) * 0.5 * b(u) * b(u);
-      }),
-    ),
-  ],
-  leaves: () => [
-    stereo(() =>
-      cycle(4, () => {
-        const band = new Filter('bandpass', 3700, 0.6);
-        const low = new Filter('highpass', 1300);
-        const slow = sway(3);
-        let rustle = 0;
-        return (x, u) => {
-          rustle += 0.004 * (Math.random() * 2 - 1 - rustle);
-          return low.run(band.run(x)) * (0.25 + Math.abs(rustle) * 26) * (0.3 + slow(u));
-        };
-      }),
-    ),
-  ],
+  wind: () => [wind()],
   /** marcha lenta e força total: o jogo passa de um para o outro */
   idle: () => [motor(IDLE)],
   load: () => [motor(LOAD)],

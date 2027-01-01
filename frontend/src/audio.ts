@@ -29,7 +29,7 @@ export interface Scenery {
 
 /** Quanto cada coisa soa em relação ao resto (todas as receitas saem com o pico em 1). */
 const MIX = {
-  wind: 0.07, leaves: 0.03, crickets: 0.035, owl: 0.05, chirp: 0.038, bemtevi: 0.055, sabia: 0.042,
+  wind: 0.085, crickets: 0.035, owl: 0.05, chirp: 0.038, bemtevi: 0.055, sabia: 0.042,
   chuff: 0.62, hiss: 0.028, pump: 0.09, cocks: 0.15, motor: 0.26, turbo: 0.012, roll: 0.16, air: 0.13, couplers: 0.17,
   horn: 0.42, whistle: 0.4, bell: 0.16,
 };
@@ -174,7 +174,7 @@ class Mixer {
   /** o som batendo nas paredes do túnel */
   private readonly walls: GainNode;
   private inside = false;
-  readonly loops: Record<'wind' | 'leaves' | 'crickets' | 'idle' | 'load' | 'turbo' | 'roll' | 'hiss', Loop>;
+  readonly loops: Record<'wind' | 'crickets' | 'idle' | 'load' | 'turbo' | 'roll' | 'hiss', Loop>;
 
   constructor(readonly ctx: BaseAudioContext) {
     // só segura os picos: um compressor de verdade abaixaria o vento a cada batida do trem
@@ -218,8 +218,7 @@ class Mixer {
       stone.connect(pan).connect(this.out);
     }
     this.loops = {
-      wind: new Loop(ctx, 'wind', this.out, 500),
-      leaves: new Loop(ctx, 'leaves', this.out),
+      wind: new Loop(ctx, 'wind', this.out),
       crickets: new Loop(ctx, 'crickets', this.out),
       idle: new Loop(ctx, 'idle', t.in),
       load: new Loop(ctx, 'load', t.in, 2000),
@@ -375,14 +374,13 @@ export class GameAudio {
     }
   }
 
-  /** Vento, folhas e bichos. */
+  /** Vento e bichos. As rajadas já vêm na receita; aqui só se variam os minutos, para o ouvido não reconhecer a volta. */
   private nature(m: Mixer, v: Scenery, now: number) {
-    const { wind, leaves, crickets } = m.loops;
+    const { wind, crickets } = m.loops;
     const n = this.next;
     const low = clamp(1 - v.dist / 90);
-    const gust = 0.6 + 0.4 * Math.sin(now * 0.23) * Math.sin(now * 0.71 + 2);
-    wind.set(MIX.wind * gust * (0.5 + Math.min(1, v.dist / 160)), 0.5, 1, 420 + gust * 420);
-    leaves.set(MIX.leaves * low * gust * gust, 0.6);
+    const spell = 0.75 + 0.25 * Math.sin(now * 0.11) * Math.sin(now * 0.29 + 2);
+    wind.set(MIX.wind * spell * (0.5 + Math.min(1, v.dist / 160)), 0.5);
     crickets.set(MIX.crickets * clamp((v.night - 0.4) / 0.5) * (0.25 + low * 0.75), 1.2);
 
     /** toca um bicho se já passou da hora dele e marca a próxima vez; de cada vez, noutro canto e a outra distância */
