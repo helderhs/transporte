@@ -45,7 +45,7 @@ test('com o trem sempre carregando a mina cresce; sem ele, volta', () => {
       if (n % 40 === 0) {
         const c = g.eco.goods(st, 'coal');
         if (served) {
-          g.eco.visit(st, ['coal'], 100);
+          g.eco.visit(st, ['coal'], 100, 85);
           c.waiting = 0;
         } else c.lastVisit = -999;
       }
@@ -91,7 +91,7 @@ function rivals(owners: number[], settings: Partial<WorldSettings> = {}) {
     for (let n = 0; n < months * MONTH; n++) {
       stations.forEach((s, i) => {
         if (!every[i] || n % (every[i] * 40)) return;
-        g.eco.visit(s, ['coal'], 112);
+        g.eco.visit(s, ['coal'], 112, 85);
         const c = g.eco.goods(s, 'coal');
         got[i] += c.waiting;
         c.waiting = 0;
@@ -103,12 +103,12 @@ function rivals(owners: number[], settings: Partial<WorldSettings> = {}) {
   return { g, mine, stations, run };
 }
 
-test('com um veículo sempre carregando sai uns 82% do que se produz; de vez em quando, bem menos', () => {
+test('com um veículo sempre carregando sai tudo o que se produz; de vez em quando, bem menos', () => {
   const { mine, run } = rivals([1]);
   run(3, [1]);
   const best = movedPct([mine.out!.coal!])!;
-  assert.ok(best >= 80 && best <= 84, `${best}%`);
-  run(3, [10]);
+  assert.ok(best >= 99, `${best}%`);
+  run(6, [40]);
   const poor = movedPct([mine.out!.coal!])!;
   assert.ok(poor < 60, `${poor}%`);
 });
@@ -121,10 +121,10 @@ test('a carga se divide entre as companhias, e não entre as estações', () => 
   assert.ok(Math.abs(mineOf1 / all2 - 1) < 0.05, `${mineOf1} contra ${all2}`);
   assert.ok(Math.max(...of2) / Math.min(...of2) < 1.1, `dentro da companhia: ${of2}`);
   const pct = movedPct([mine.out!.coal!])!;
-  assert.ok(pct >= 80 && pct <= 84, `com quatro estações sai o mesmo: ${pct}%`);
+  assert.ok(pct >= 99, `com quatro estações sai o mesmo: ${pct}%`);
   // quem atende melhor leva mais
-  run(2, [1, 10, 10, 10]);
-  const [good, ...bad] = run(3, [1, 10, 10, 10]);
+  run(4, [1, 40, 40, 40]);
+  const [good, ...bad] = run(4, [1, 40, 40, 40]);
   assert.ok(good > bad.reduce((a, b) => a + b) * 1.3, `${good} contra ${bad}`);
 });
 
@@ -186,7 +186,7 @@ test('gente levada à mina trabalha ali, rende mais carga e vai embora aos pouco
   assert.ok(Math.abs(mine.crew![1] - 95) <= 5, `${mine.crew![1]} trabalhadores`);
   assert.ok(got / plain > 1.42 && got / plain < 1.52, `${got} contra ${plain}`);
   // o serviço é outra conta: a parte levada continua a mesma
-  assert.ok(movedPct([mine.out!.coal!])! >= 80 && movedPct([mine.out!.coal!])! <= 84);
+  assert.ok(movedPct([mine.out!.coal!])! >= 99);
   assert.equal(loadGame(saveGame(g)).world.industries[mine.id].crew![1], mine.crew![1], 'vão na gravação');
 
   run(1, [1]);
@@ -257,7 +257,7 @@ test('na refinaria o mesmo petróleo rende mais combustível, só para quem levo
       }
       if (n % 40 === 0) {
         [a, b].forEach((st, i) => {
-          g.eco.visit(st, ['fuel'], 112);
+          g.eco.visit(st, ['fuel'], 112, 85);
           const c = g.eco.goods(st, 'fuel');
           got[i] += c.waiting;
           c.waiting = 0;

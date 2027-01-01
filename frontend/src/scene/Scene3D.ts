@@ -25,6 +25,7 @@ import { GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from 
 import { curveAt, segCurve } from '@engine/rail/curve';
 import { CAR_SPECS, carValue, isEngine, type Car, type Piece } from '@engine/sim/catalog';
 import { routeIssue, type RouteIssue } from '@engine/economy/routeCheck';
+import { FREE_STOCK, FULL_CARE, FULL_SPEED, SERVICE, serviceParts, spoiled, type ServicePart } from '@engine/economy/service';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
 import { sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
@@ -77,6 +78,7 @@ import type {
   GameUIState,
   HoverTileData,
   GrowthData,
+  ServiceData,
   IndustryPanelData,
   LightingMode,
   ListTab,
@@ -3320,6 +3322,43 @@ export class Scene3D {
     };
   }
 
+  /** Os pontos do serviço de uma carga nesta estação e o que fazer para ganhar os que faltam. Só é calculado para a janela aberta. */
+  private serviceOf(st: Station, c: CargoId): ServiceData | null {
+    const g = st.cargo?.[c];
+    if (!g?.enabled) return null;
+    const rail = this.stopKinds(st).has('rail');
+    const { trainSpeed, roadSpeed } = this.world.settings;
+    const kmh = (n: number) => Math.round(n * (rail ? trainSpeed : roadSpeed));
+    const one = rail ? 'trem' : 'veículo';
+    const came = g.lastVisit >= 0;
+    const days = Math.max(1, this.shownDays(this.eco.day - g.lastVisit));
+    const old = came ? 'Faz tempo que o último passou, e estes pontos vão sumindo.' : null;
+    const why: Record<ServicePart, [name: string, tip: string | null]> = {
+      often: ['Frequência', came ? `O último passou há ${days} ${days === 1 ? 'dia' : 'dias'}. Ponha mais um ${one} ou deixe um sempre carregando.` : 'Ninguém veio buscar ainda.'],
+      speed: [
+        'Velocidade',
+        g.lastSpeed >= FULL_SPEED || !came
+          ? old
+          : `Quem passa aqui anda a uns ${kmh(g.lastSpeed)} km/h. ${rail ? `Com ${kmh(FULL_SPEED)} km/h ou mais, a nota é cheia.` : `A nota cheia é com ${kmh(FULL_SPEED)}, e só trem chega lá.`}`,
+      ],
+      stock: ['Carga parada', `Há ${fmtInt(Math.floor(g.waiting))} ${CARGO[c].unit} esperando${spoiled(g) ? '. Com o serviço abaixo de 50%, uns 30% disso se perdem por mês' : `, e até ${FREE_STOCK} não atrapalha`}. Ponha mais ${rail ? 'vagões ou mais um trem' : 'um veículo'}.`],
+      care: ['Revisão em dia', g.lastCare >= FULL_CARE || !came ? old : `O último estava com ${Math.round(g.lastCare)}% de confiabilidade. Faça ${rail ? 'um depósito' : 'uma garagem'} no caminho dele.`],
+    };
+    const points = serviceParts(g, this.eco.day);
+    const parts = (Object.keys(SERVICE) as ServicePart[]).map((k) => {
+      const [name, tip] = why[k];
+      const got = Math.round(points[k]);
+      return { name, got, max: SERVICE[k], tip: got < SERVICE[k] ? tip : null };
+    });
+    return { station: st.name, now: Math.round((g.rating / 255) * 100), goal: Math.max(0, parts.reduce((n, p) => n + p.got, 0)), parts };
+  }
+
+  /** O melhor serviço desta carga entre estas estações (`null` = ninguém a busca). */
+  private bestService(stations: Station[], c: CargoId): ServiceData | null {
+    const best = stations.filter((s) => s.cargo?.[c]?.enabled).sort((a, b) => b.cargo![c]!.rating - a.cargo![c]!.rating)[0];
+    return best ? this.serviceOf(best, c) : null;
+  }
+
   /** A produção desta carga: para onde vai e o que falta para crescer (`null` = não sai da terra, ou neste mundo ela não muda). */
   private growthOf(ind: Industry, c: CargoId): GrowthData | null {
     const rules = this.world.settings;
@@ -3329,17 +3368,14 @@ export class Scene3D {
     if (!normal || (level === 1 && (!rules.industryGrowth || rules.industryMax <= 1))) return null;
     const change = o ? nextLevel(rules, o) - level : 0;
     const stations = this.world.stations.filter((s) => !s.removed && s.tiles.length && this.eco.catchment(s).industries.includes(ind.id));
-    const best = stations.flatMap((s) => (s.cargo?.[c]?.enabled ? [s.cargo[c]!] : [])).sort((a, b) => b.rating - a.rating)[0];
-    const name = CARGO[c].name.toLowerCase();
-    const days = best ? Math.floor(this.eco.day - best.lastVisit) : 0;
     const tip = () => {
       if (!stations.length) return `Leve ${GROW_AT}% ou mais no mês e ela cresce.`;
-      if (!best) return `Nenhum trem ou caminhão buscou ${name} ainda.`;
-      if (days > 3) return `O último veículo passou há ${this.shownDays(days)} dias. Deixe sempre um carregando.`;
-      const rating = Math.round((best.rating / 255) * 100);
-      if (rating >= GROW_AT) return 'O atendimento está bom. Se continuar assim, ela cresce no mês que vem.';
-      if (best.waiting > 300) return `Há ${fmtInt(best.waiting)} ${CARGO[c].unit} esperando. Ponha mais vagões ou mais trens.`;
-      return `A estação só leva ${rating}% do que sai daqui. Deixe sempre um veículo carregando.`;
+      const best = this.bestService(stations, c);
+      if (!best) return `Nenhum trem ou caminhão buscou ${CARGO[c].name.toLowerCase()} ainda.`;
+      if (best.now >= GROW_AT) return 'O atendimento está bom. Se continuar assim, ela cresce no mês que vem.';
+      if (best.goal >= GROW_AT) return `O atendimento melhorou, e o serviço sobe aos poucos: ${best.now}% agora.`;
+      // o que mais faz falta
+      return best.parts.reduce((a, b) => (b.tip && b.max - b.got > a.max - a.got ? b : a)).tip;
     };
     return {
       change: change * normal,
@@ -3373,6 +3409,7 @@ export class Scene3D {
       const needs = Object.keys(r.needs) as CargoId[];
       return needs.some((c) => stock(c) >= 1) ? needs.filter((c) => stock(c) < 1) : [];
     });
+    const mine = this.world.stations.filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me && this.eco.catchment(s).industries.includes(ind.id));
     return {
       id: ind.id,
       name: ind.name,
@@ -3383,7 +3420,7 @@ export class Scene3D {
         const o = ind.out?.[c];
         const growth = this.growthOf(ind, c);
         const expected = digs?.[c] ? digs[c]! * this.world.settings.production * (o?.level ?? 1) : (o?.made ?? 0);
-        return { ...label(c), amount: Math.round(closed ? (o?.lastMade ?? 0) : expected), pct: closed ? movedPct(o ? [o] : []) : null, growth };
+        return { ...label(c), amount: Math.round(closed ? (o?.lastMade ?? 0) : expected), pct: closed ? movedPct(o ? [o] : []) : null, growth, service: this.bestService(mine, c) };
       }),
       takes: INDUSTRY_ACCEPTS[ind.kind].map((c) => ({ ...label(c), stock: recipes.length ? Math.round(stock(c)) : null, got: Math.round(ind.got?.[c] ?? 0) })),
       recipes: recipes.map((r) => {
@@ -3393,9 +3430,7 @@ export class Scene3D {
       }),
       crew: this.crewOf(ind),
       missing: short.length ? [...new Set(short)].map((c) => CARGO[c].name.toLowerCase()).join(' e ') : null,
-      stations: this.world.stations
-        .filter((s) => !s.removed && s.tiles.length && s.owner === this.session.me && this.eco.catchment(s).industries.includes(ind.id))
-        .map((s) => ({ id: s.id, name: s.name })),
+      stations: mine.map((s) => ({ id: s.id, name: s.name })),
     };
   }
 
@@ -3553,7 +3588,7 @@ export class Scene3D {
         waiting: Math.floor(g?.waiting ?? 0),
         unit: spec.unit,
         rating: Math.round(((g?.rating ?? 175) / 255) * 100),
-        enabled: !!g?.enabled,
+        service: this.serviceOf(st, cid),
       };
     });
     return {

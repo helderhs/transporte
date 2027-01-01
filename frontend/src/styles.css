@@ -618,6 +618,21 @@ kbd {
 .cargo-table td:first-child { text-align: left; font-weight: var(--regular); }
 .cargo-table .cargo-dot { margin-right: 0.35rem; }
 
+/* o "i" ao lado do serviço e o que ele abre: uma linha por parte da nota e, embaixo das que faltam, o que fazer */
+.rated { display: inline-flex; align-items: center; gap: 0.15rem; margin-right: -0.25rem; }
+.why { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 0.3rem; color: var(--muted); }
+.why:hover { background: var(--hover); color: var(--text); }
+.why.on { background: var(--raised); color: var(--text); }
+.service { display: grid; gap: 0.45rem; margin-top: 0.5rem; padding: 0.55rem 0.65rem 0.6rem; border-radius: 0.3rem; background: var(--raised); font-size: 0.875rem; font-weight: var(--regular); line-height: 1.35; text-align: left; }
+.service > p { display: block; }
+.service > div { display: grid; grid-template-columns: auto 6.6rem 1fr; align-items: center; column-gap: 0.45rem; }
+.service > div > svg { color: var(--accent); }
+.service > .full > svg { color: var(--good); }
+.service .meter b { width: 4.1rem; text-align: right; }
+.service small { grid-column: 2 / -1; margin-top: 0.1rem; color: var(--muted); font-size: inherit; }
+.cargo-table .why-row td { padding: 0 0 0.5rem; border-top: 0; }
+.cargo-table .why-row .service { margin-top: 0; }
+
 /* compra: o desenho da composição é a ficha */
 .buy { display: block; width: 100%; padding: 0.55rem 0.65rem 0.5rem; border-radius: 0.375rem; background: var(--raised); text-align: left; }
 .buy + .buy, .act + .act { margin-top: 0.35rem; }

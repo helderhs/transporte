@@ -562,7 +562,7 @@ export class CompanyVehicle extends RoadVehicle {
     let income = 0;
     if (eco && st) {
       if (order?.unload !== 'none') income = Math.round(eco.unload([this.hold], sid, order?.unload === 'unload').income * w.settings.roadIncome);
-      eco.visit(st, [this.hold.cargo], this.speed * 40);
+      eco.visit(st, [this.hold.cargo], this.speed * 40, this.reliability);
     }
     this.profit += income;
     this.lastStop = sid;

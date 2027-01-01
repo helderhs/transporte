@@ -1,5 +1,5 @@
-import { ArrowRight, Building2, BusFront, Copy, Factory, Hammer, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp, Users } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { ArrowRight, Building2, BusFront, Check, Copy, Factory, Hammer, Info, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp, TriangleAlert, Users } from 'lucide-react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
 import { ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
@@ -9,7 +9,7 @@ import type { WorldSettings } from '@engine/game/settings';
 import { GROW_AT } from '@engine/world/industry';
 import { AD_CAMPAIGN_COST, FUND_BUILDINGS_COST } from '@engine/world/towns';
 import { fmtInt, fmtMoney, ratingColor } from '../format';
-import type { CarView, CrewData, DepotPanelData, GameUIState, GrowthData, OwnerTag, PlaceKind, PlaceRef } from '../types';
+import type { CarView, CrewData, DepotPanelData, GameUIState, GrowthData, OwnerTag, PlaceKind, PlaceRef, ServiceData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { GarageIcon, StationIcon, TrainShedIcon } from './icons';
 import { useArmed } from './useArmed';
@@ -215,6 +215,34 @@ function Growth({ g, unit }: { g: GrowthData; unit: string }) {
   );
 }
 
+/** O "i" que abre a explicação do serviço. */
+const Why = ({ open, onToggle }: { open: boolean; onToggle: () => void }) => (
+  <button className={`why ${open ? 'on' : ''}`} aria-expanded={open} aria-label="De onde vem este número" title="De onde vem este número e como melhorar" onClick={onToggle}>
+    <Info size={17} />
+  </button>
+);
+
+/** De onde vem o serviço: os pontos de cada parte e, no que falta, o que fazer. `named` = diz de que estação se fala. */
+function Service({ s, named }: { s: ServiceData; named?: boolean }) {
+  const way = s.goal > s.now + 1 ? `, subindo para ${s.goal}%` : s.goal < s.now - 1 ? `, caindo para ${s.goal}%` : '';
+  return (
+    <div className="service">
+      <p>{named ? <>Serviço da sua estação {s.station}: </> : 'Agora em '}<b>{s.now}%</b>{way}.</p>
+      {s.parts.map((p) => {
+        const full = p.got >= p.max;
+        return (
+          <div key={p.name} className={full ? 'full' : ''}>
+            {full ? <Check size={16} /> : <TriangleAlert size={16} />}
+            <span>{p.name}</span>
+            <Meter pct={Math.max(0, (p.got / p.max) * 100)} color={`var(--${full ? 'good' : 'accent'})`} label={p.got < 0 ? `−${-p.got}` : `${p.got} de ${p.max}`} />
+            {p.tip && <small>{p.tip}</small>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Quantos trabalhadores o jogador tem aqui e quanta carga a mais isso rende. `raw` = o que ela transforma: o bônus não gasta mais disso. */
 function Crew({ c, raw }: { c: CrewData; raw: string }) {
   const full = c.people >= c.goal;
@@ -259,6 +287,9 @@ const Links = ({ items, onOpen, empty }: { items: PlaceRef[]; onOpen: (id: numbe
 /** Janela do que foi clicado no mapa: estação, indústria, cidade, depósito ou garagem. */
 export function SidePanels(p: SidePanelsProps) {
   const { station, industry, town, railDepot, depot, money } = p.ui;
+  // de que carga, e em que janela, está aberta a explicação do serviço
+  const [why, setWhy] = useState('');
+  const whyOf = (key: string) => ({ open: why === key, onToggle: () => setWhy(why === key ? '' : key) });
 
   if (station) {
     const rail = station.kind === 'rail';
@@ -276,22 +307,28 @@ export function SidePanels(p: SidePanelsProps) {
           {station.cargo.length ? (
             <table className="cargo-table">
               <thead>
-                <tr><th>Carga</th><th>Espera</th><th title="Quanto do que é produzido por perto vem para cá. Com um veículo sempre carregando, chega a 80% ou mais">Serviço</th></tr>
+                <tr><th>Carga</th><th>Espera</th><th title="Quanto do que é produzido por perto vem para cá. Bem atendida, a estação chega a 100%">Serviço</th></tr>
               </thead>
               <tbody>
-                {station.cargo.map((c) => (
-                  <tr key={c.id}>
-                    <td><i className="cargo-dot" style={{ background: c.color }} />{c.name}</td>
-                    {c.enabled ? (
-                      <>
-                        <td>{fmtInt(c.waiting)}{c.unit === 't' && ' t'}</td>
-                        <td>{c.rating}%</td>
-                      </>
-                    ) : (
-                      <td colSpan={2} className="muted">sem veículo</td>
-                    )}
-                  </tr>
-                ))}
+                {station.cargo.map((c) => {
+                  const info = whyOf(`s${station.id}:${c.id}`);
+                  return (
+                    <Fragment key={c.id}>
+                      <tr>
+                        <td><i className="cargo-dot" style={{ background: c.color }} />{c.name}</td>
+                        {c.service ? (
+                          <>
+                            <td>{fmtInt(c.waiting)}{c.unit === 't' && ' t'}</td>
+                            <td><span className="rated">{c.rating}%<Why {...info} /></span></td>
+                          </>
+                        ) : (
+                          <td colSpan={2} className="muted">sem veículo</td>
+                        )}
+                      </tr>
+                      {c.service && info.open && <tr className="why-row"><td colSpan={3}><Service s={c.service} /></td></tr>}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           ) : (
@@ -336,23 +373,27 @@ export function SidePanels(p: SidePanelsProps) {
         {industry.missing && <p className="notice">Parada: falta {industry.missing}.</p>}
         {industry.makes.length > 0 && (
           <Section title={{ last: 'Produção no mês passado', expected: 'Produção prevista por mês', now: 'Produção neste mês' }[industry.period]}>
-            {industry.makes.map((c) => (
-              <div key={c.id} className="made">
-                <p>
-                  <span><i className="cargo-dot" style={{ background: c.color }} />{c.name}</span>
-                  <b>{fmtInt(c.amount)} {c.unit}</b>
-                </p>
-                {c.pct !== null && (
-                  <Meter
-                    pct={c.pct}
-                    color={c.color}
-                    label={`${c.pct}% levado`}
-                    goal={c.growth ? { at: GROW_AT, title: `Com ${GROW_AT}% ou mais levado no mês, a produção cresce` } : undefined}
-                  />
-                )}
-                {c.growth && <Growth g={c.growth} unit={c.unit} />}
-              </div>
-            ))}
+            {industry.makes.map((c) => {
+              const info = whyOf(`i${industry.id}:${c.id}`);
+              return (
+                <div key={c.id} className="made">
+                  <p>
+                    <span><i className="cargo-dot" style={{ background: c.color }} />{c.name}</span>
+                    <b>{fmtInt(c.amount)} {c.unit}</b>
+                  </p>
+                  {c.pct !== null && (
+                    <Meter
+                      pct={c.pct}
+                      color={c.color}
+                      label={c.service ? <span className="rated">{c.pct}% levado<Why {...info} /></span> : `${c.pct}% levado`}
+                      goal={c.growth ? { at: GROW_AT, title: `Com ${GROW_AT}% ou mais levado no mês, a produção cresce` } : undefined}
+                    />
+                  )}
+                  {c.pct !== null && c.service && info.open && <Service s={c.service} named />}
+                  {c.growth && <Growth g={c.growth} unit={c.unit} />}
+                </div>
+              );
+            })}
           </Section>
         )}
         {industry.crew && <Crew c={industry.crew} raw={names(industry.takes)} />}

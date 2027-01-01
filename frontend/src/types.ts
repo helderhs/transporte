@@ -255,6 +255,15 @@ export interface GrowthData {
   tip: string | null;
 }
 
+/** De onde vem o serviço de uma carga numa estação: os pontos de cada parte e o que fazer para ganhar os que faltam. */
+export interface ServiceData {
+  station: string;
+  /** agora e para onde está indo (%) */
+  now: number;
+  goal: number;
+  parts: { name: string; got: number; max: number; tip: string | null }[];
+}
+
 /** Os trabalhadores que o jogador levou a uma indústria e o que ganha com isso. */
 export interface CrewData {
   people: number;
@@ -270,8 +279,8 @@ export interface IndustryPanelData {
   id: number;
   name: string;
   kind: IndustryKind;
-  /** o que sai daqui; `pct` = quanto foi levado embora (null enquanto nenhum mês fechou) */
-  makes: { id: CargoId; name: string; color: string; unit: string; amount: number; pct: number | null; growth: GrowthData | null }[];
+  /** o que sai daqui; `pct` = quanto foi levado embora (null enquanto nenhum mês fechou); `service` = o da melhor estação do jogador, se ele busca esta carga */
+  makes: { id: CargoId; name: string; color: string; unit: string; amount: number; pct: number | null; growth: GrowthData | null; service: ServiceData | null }[];
   /** a que se refere `makes`: mês que fechou, previsão ou o mês em curso */
   period: 'last' | 'expected' | 'now';
   /** o que entra; `stock` = esperando para ser usado (null em quem só consome) */
@@ -303,7 +312,8 @@ export interface StationPanelData {
     waiting: number;
     unit: string;
     rating: number;
-    enabled: boolean;
+    /** `null` = nenhum veículo buscou esta carga ainda */
+    service: ServiceData | null;
   }[];
 }
 

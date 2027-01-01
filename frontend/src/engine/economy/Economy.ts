@@ -5,6 +5,7 @@ import { GROWTH_CARGO } from '../world/towns';
 import { Obj, type Catchment, type Station, type StationCargo } from '../world/types';
 import type { World } from '../world/World';
 import { CARGO, payment, type CargoCount, type CargoId, type Hold } from './cargo';
+import { serviceGoal, spoiled } from './service';
 
 /** Raio da área de captação (em tiles) por tipo de estação — como no OpenTTD. */
 export const CATCHMENT_RADIUS: Record<Station['kind'], number> = { rail: 4, bus: 3, truck: 3 };
@@ -15,8 +16,6 @@ const MAIL_PER_POP = 0.025;
 /** o que a cidade compra e quantos moradores precisa haver perto da estação */
 export const ACCEPT_POP: CargoCount = { pax: 30, mail: 60, cement: 60, food: 80, roast: 80, fuel: 100, goods: 120 };
 const MAX_WAITING = 4000;
-/** Pontos (de 255) do serviço conforme há quantos dias um veículo carregou ali, os do OpenTTD para quem está sempre carregando (51%). */
-const PICKUP: [days: number, points: number][] = [[3, 130], [6, 65], [12, 45], [21, 25]];
 
 /** De onde sai e para onde vai cada carga ("Cidade" ou o nome da indústria), para as lojas e janelas. Com as regras do mundo, conta também onde os passageiros trabalham. */
 export function cargoRoute(c: CargoId, rules?: WorldSettings): { from: string[]; to: string[] } {
@@ -40,7 +39,7 @@ export interface DeliveryResult {
  *    A cada mês, a que tira da terra produz mais se foi bem atendida e volta ao normal se foi abandonada (`nextLevel`).
  *  - Passageiros levados até ela viram trabalhadores, e sai mais carga para a companhia que os trouxe (`crewBonus`).
  *  - Casas na área da estação geram passageiros e correio.
- *  - A avaliação sobe com visitas frequentes, veículos rápidos e pouca carga parada.
+ *  - A avaliação sobe com visitas frequentes, veículos rápidos e bem cuidados e pouca carga parada (`service.ts`).
  *  - Entrega paga por quantidade × distância entre estações × fator de tempo.
  */
 export class Economy {
@@ -63,7 +62,7 @@ export class Economy {
 
   goods(st: Station, c: CargoId): StationCargo {
     st.cargo ??= {};
-    return (st.cargo[c] ??= { waiting: 0, rating: 175, lastVisit: -999, enabled: false, lastSpeed: 0, frac: 0 });
+    return (st.cargo[c] ??= { waiting: 0, rating: 175, lastVisit: -999, enabled: false, lastSpeed: 0, frac: 0, lastCare: 100 });
   }
 
   /** Calcula a área de captação de um conjunto de tiles (também usado na prévia ao construir). */
@@ -248,31 +247,25 @@ export class Economy {
     return { made, moved };
   }
 
-  /** O serviço de cada carga em cada estação. Com um veículo sempre carregando chega a 80%, e a uns 84% se ele é rápido. */
+  /** O serviço de cada carga em cada estação anda até a nota dela (`serviceParts`), no máximo 6 pontos de 255 por vez. */
   private updateRatings() {
     for (const st of this.stations()) {
       for (const g of Object.values(st.cargo ?? {})) {
         if (!g.enabled) continue;
-        const days = this.day - g.lastVisit;
-        let r = 33;
-        r += PICKUP.find(([d]) => days <= d)?.[1] ?? 0;
-        r += g.waiting > 1500 ? -90 : g.waiting > 1000 ? -35 : g.waiting > 600 ? 0 : g.waiting > 300 ? 10 : g.waiting > 100 ? 30 : 40;
-        r += Math.max(0, Math.min(42, (g.lastSpeed - 85) / 4));
-        const target = Math.max(0, Math.min(255, r));
-        g.rating += Math.max(-6, Math.min(6, target - g.rating));
-        // carga parada demais numa estação mal avaliada se perde aos poucos
-        if (g.rating < 128 && g.waiting > 200) g.waiting -= Math.ceil(g.waiting * 0.03);
+        g.rating += Math.max(-6, Math.min(6, (serviceGoal(g, this.day) * 255) / 100 - g.rating));
+        g.waiting -= spoiled(g);
       }
     }
   }
 
-  /** Um veículo chegou: a estação passa a receber essas cargas e a avaliação melhora. */
-  visit(st: Station, cargos: CargoId[], speedKmh: number) {
+  /** Um veículo chegou: a estação passa a receber essas cargas e a avaliação melhora. `care` = a confiabilidade dele (%). */
+  visit(st: Station, cargos: CargoId[], speedKmh: number, care: number) {
     for (const c of cargos) {
       const g = this.goods(st, c);
       g.enabled = true;
       g.lastVisit = this.day;
       g.lastSpeed = Math.max(speedKmh, g.lastSpeed * 0.8);
+      g.lastCare = care;
     }
   }
 

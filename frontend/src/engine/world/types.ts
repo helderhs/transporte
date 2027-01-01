@@ -145,6 +145,8 @@ export interface StationCargo {
   /** maior velocidade (km/h) de um veículo que carregou aqui recentemente */
   lastSpeed: number;
   frac: number;
+  /** confiabilidade (%) do último veículo que passou aqui */
+  lastCare: number;
 }
 
 /** Área de captação de uma estação. */

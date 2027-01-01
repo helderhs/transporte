@@ -239,6 +239,8 @@ export function loadGame(bytes: Uint8Array): Game {
   for (const [k, v] of s.reservations) w.reservations.set(k, v);
   // gravado antes de as indústrias crescerem
   for (const i of w.industries) for (const o of Object.values(i.out ?? {})) o.level ??= 1;
+  // gravado antes de o cuidado com o veículo contar no serviço
+  for (const st of w.stations) for (const g of Object.values(st.cargo ?? {})) g.lastCare ??= 100;
   w.closedCrossings = s.closedCrossings;
   w.rev = s.rev;
   w.maxHeight = s.maxHeight;

@@ -446,7 +446,7 @@ export class Train {
     const order = o && o.kind === 'station' && o.target === sid ? o : null;
     const unload = order?.unload ?? 'normal';
     const res = unload === 'none' ? { income: 0, delivered: {}, paid: {} } : eco.unload(this.holds, sid, unload === 'unload');
-    if (st) eco.visit(st, this.cargos, this.maxSpeed * KMH_PER_TILE);
+    if (st) eco.visit(st, this.cargos, this.maxSpeed * KMH_PER_TILE, this.reliability);
     this.lastStation = sid;
     this.readLoadMode();
     this.leftStation = false;

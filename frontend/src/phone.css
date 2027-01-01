@@ -38,6 +38,8 @@ button, select, input, label { touch-action: manipulation; }
 
   .win-head > button { width: 2.6rem; height: 2.6rem; }
   .links button { padding: 0.5rem 0.75rem; }
+  .rated { margin-right: -0.6rem; }
+  .why { width: 2.5rem; height: 2.5rem; }
   .fleet-tabs button { height: 2.4rem; }
   .fleet-idle button { height: 2.2rem; }
   .dir-cols button { min-height: 2rem; }
