@@ -261,7 +261,8 @@ export interface ServiceData {
   /** agora e para onde está indo (%) */
   now: number;
   goal: number;
-  parts: { name: string; got: number; max: number; tip: string | null }[];
+  /** `top` = não está cheio, mas é o máximo para o veículo que para aqui: nada a fazer */
+  parts: { name: string; got: number; max: number; tip: string | null; top: boolean }[];
 }
 
 /** Os trabalhadores que o jogador levou a uma indústria e o que ganha com isso. */

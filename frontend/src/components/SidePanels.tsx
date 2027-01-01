@@ -1,4 +1,4 @@
-import { ArrowRight, Building2, BusFront, Check, Copy, Factory, Hammer, Info, ListOrdered, Megaphone, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp, TriangleAlert, Users } from 'lucide-react';
+import { ArrowRight, Building2, BusFront, Check, Copy, Factory, Hammer, Info, ListOrdered, Megaphone, Minus, Package, Pause, Play, Plus, Trash2, TrendingDown, TrendingUp, TriangleAlert, Users } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 import { CARGO, type CargoGroup, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
@@ -231,10 +231,10 @@ function Service({ s, named }: { s: ServiceData; named?: boolean }) {
       {s.parts.map((p) => {
         const full = p.got >= p.max;
         return (
-          <div key={p.name} className={full ? 'full' : ''}>
-            {full ? <Check size={16} /> : <TriangleAlert size={16} />}
+          <div key={p.name} className={full ? 'full' : p.top ? 'top' : ''}>
+            {full ? <Check size={16} /> : p.top ? <Minus size={16} /> : <TriangleAlert size={16} />}
             <span>{p.name}</span>
-            <Meter pct={Math.max(0, (p.got / p.max) * 100)} color={`var(--${full ? 'good' : 'accent'})`} label={p.got < 0 ? `−${-p.got}` : `${p.got} de ${p.max}`} />
+            <Meter pct={Math.max(0, (p.got / p.max) * 100)} color={`var(--${full ? 'good' : p.top ? 'muted' : 'accent'})`} label={p.got < 0 ? `−${-p.got}` : `${p.got} de ${p.max}`} />
             {p.tip && <small>{p.tip}</small>}
           </div>
         );

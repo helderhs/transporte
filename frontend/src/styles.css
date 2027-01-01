@@ -628,6 +628,7 @@ kbd {
 .service > div { display: grid; grid-template-columns: auto 6.6rem 1fr; align-items: center; column-gap: 0.45rem; }
 .service > div > svg { color: var(--accent); }
 .service > .full > svg { color: var(--good); }
+.service > .top > svg { color: var(--muted); }
 .service .meter b { width: 4.1rem; text-align: right; }
 .service small { grid-column: 2 / -1; margin-top: 0.1rem; color: var(--muted); font-size: inherit; }
 .cargo-table .why-row td { padding: 0 0 0.5rem; border-top: 0; }

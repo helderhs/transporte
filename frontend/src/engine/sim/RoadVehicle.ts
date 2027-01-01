@@ -11,12 +11,21 @@ const LANE = ROAD_HALF / 2;
 export const TURN_INSET = 0.1;
 /** retorno: até onde vai reto antes de girar (com folga para um ônibus caber no fim da rua) */
 const UTURN_AT = 0.45;
-/** distância mínima (tiles) até o veículo da frente */
-const MIN_GAP = 0.3;
+/** do meio à ponta do veículo (tiles): ônibus e caminhão, e carro. São as medidas dos modelos (scene/vehicles.ts) */
+const HALF_LONG = 0.19;
+const HALF_CAR = 0.12;
+/** espaço livre que se deixa até o da frente, parado na fila */
+const CLEARANCE = 0.14;
+/** folga a mais para voltar à faixa depois de passar por alguém */
+const REJOIN = 0.1;
 const ACCEL = 1.6;
 const BRAKE = 4;
-/** depois de tanto tempo travado, passa "por cima" (evita impasses em cruzamentos) */
-const GHOST_AFTER = 9;
+/** travado há tanto tempo (s) atrás de quem não vai sair dali, dá a volta pela outra faixa (evita impasses) */
+const DODGE_AFTER = 9;
+/** e, se não para de vir gente na contramão, a partir daqui vai assim mesmo */
+const DODGE_ANYWAY = 20;
+/** até onde se segue uma fila para saber o que a segura */
+const QUEUE_MAX = 40;
 
 type V2 = [number, number];
 
@@ -63,6 +72,8 @@ export class RoadVehicle {
   laneShift = 0;
   /** veículo sendo ultrapassado */
   passing: RoadVehicle | null = null;
+  /** dando a volta em quem está parado, sem data para sair */
+  dodging = false;
   /** segundos travado atrás de alguém */
   blocked = 0;
   hidden = false;
@@ -203,10 +214,33 @@ export class RoadVehicle {
     }
   }
 
-  /** Mesmo tile, mesma entrada (faixa) e mesma camada: distância até ele, se estiver à frente. */
+  /** Distância entre os meios dos dois quando este para atrás de `o`. */
+  private room(o: RoadVehicle) {
+    const half = (v: RoadVehicle) => (v.kind.startsWith('car_') ? HALF_CAR : HALF_LONG);
+    return half(this) + half(o) + CLEARANCE;
+  }
+
+  /** Neste tile: quanto `o` está à frente pelo caminho (negativo = atrás; infinito = os dois não se encontram). */
+  private lead(o: RoadVehicle): number {
+    if (o.x !== this.x || o.y !== this.y || o.onBridge !== this.onBridge) return Infinity;
+    if (o.from === this.from) return (o.t - this.t) * this.len;
+    // vêm de ruas diferentes e saem pela mesma: quem está mais perto da saída vai na frente
+    return o.to === this.to ? (1 - this.t) * this.len - (1 - o.t) * o.len : Infinity;
+  }
+
+  /** Distância até ele, se estiver à frente neste tile. */
   private gapTo(o: RoadVehicle): number {
-    if (o.x === this.x && o.y === this.y && o.from === this.from && o.onBridge === this.onBridge && o.t > this.t) return (o.t - this.t) * this.len;
-    return Infinity;
+    const d = this.lead(o);
+    return d > 0 || (d === 0 && o.id < this.id) ? d : Infinity;
+  }
+
+  /** Quem está no tile vizinho pela borda e, no chão ou na mesma ponte. */
+  private beyond(w: World, traffic: RoadTraffic, e: number): RoadVehicle[] {
+    const x = this.x + EDGE_DX[e];
+    const y = this.y + EDGE_DY[e];
+    if (!w.inside(x, y)) return [];
+    const bridge = this.onBridge >= 0 ? w.bridgeAt[w.idx(x, y)] === this.onBridge : roadBridgeInward(w, this.x, this.y) === e;
+    return traffic.at(trafficKey(w, x, y, bridge)) ?? [];
   }
 
   private sameLane(o: RoadVehicle) {
@@ -220,35 +254,71 @@ export class RoadVehicle {
   protected ahead(w: World, traffic: RoadTraffic): { v: RoadVehicle | null; gap: number } {
     let best: RoadVehicle | null = null;
     let gap = Infinity;
-    if (this.isUTurn) return { v: null, gap };
-    const here = traffic.at(trafficKey(w, this.x, this.y, this.onBridge >= 0));
-    if (here) {
-      for (const o of here) {
-        if (o === this || o === this.passing || o.hidden || o.isUTurn || !this.sameLane(o)) continue;
-        const g = this.gapTo(o);
-        if (g < gap) {
-          gap = g;
-          best = o;
-        }
+    for (const o of traffic.at(trafficKey(w, this.x, this.y, this.onBridge >= 0)) ?? []) {
+      if (o === this || o === this.passing || o.hidden || !this.sameLane(o)) continue;
+      const g = this.gapTo(o);
+      if (g < gap) {
+        gap = g;
+        best = o;
       }
     }
-    const nx = this.x + EDGE_DX[this.to];
-    const ny = this.y + EDGE_DY[this.to];
-    if (w.inside(nx, ny)) {
-      const onB = this.onBridge >= 0 ? w.bridgeAt[w.idx(nx, ny)] === this.onBridge : roadBridgeInward(w, this.x, this.y) === this.to;
-      const there = traffic.at(trafficKey(w, nx, ny, onB));
-      if (there) {
-        for (const o of there) {
-          if (o === this || o === this.passing || o.hidden || o.from !== opposite(this.to) || !this.sameLane(o)) continue;
-          const g = (1 - this.t) * this.len + o.t * o.len;
-          if (g < gap) {
-            gap = g;
-            best = o;
-          }
-        }
+    for (const o of this.beyond(w, traffic, this.to)) {
+      if (o === this || o === this.passing || o.hidden || o.from !== opposite(this.to) || !this.sameLane(o)) continue;
+      const g = (1 - this.t) * this.len + o.t * o.len;
+      if (g < gap) {
+        gap = g;
+        best = o;
       }
     }
     return { v: best, gap };
+  }
+
+  /** Cabe na faixa da direita, sem encostar em quem está à frente nem em quem vem atrás? */
+  private laneFree(w: World, traffic: RoadTraffic) {
+    const near = (o: RoadVehicle, d: number) => o !== this && !o.hidden && o.laneShift <= 0.5 && Math.abs(d) < this.room(o) + REJOIN;
+    return !(
+      traffic.at(trafficKey(w, this.x, this.y, this.onBridge >= 0))?.some((o) => near(o, this.lead(o))) ||
+      this.beyond(w, traffic, this.to).some((o) => o.from === opposite(this.to) && near(o, (1 - this.t) * this.len + o.t * o.len)) ||
+      this.beyond(w, traffic, this.from).some((o) => o.to === opposite(this.from) && near(o, this.t * this.len + (1 - o.t) * o.len))
+    );
+  }
+
+  /** Vem alguém na contramão, daqui até dois tiles à frente? */
+  private oncoming(w: World, traffic: RoadTraffic) {
+    for (let k = 0; k <= 2; k++) {
+      const x = this.x + EDGE_DX[this.to] * k;
+      const y = this.y + EDGE_DY[this.to] * k;
+      if (!w.inside(x, y)) break;
+      if (traffic.at(trafficKey(w, x, y, this.onBridge >= 0))?.some((o) => o !== this && !o.hidden && o.from === this.to)) return true;
+    }
+    return false;
+  }
+
+  /** Ponto para onde vai (-1 = nenhum). */
+  protected get goal() {
+    return -1;
+  }
+
+  /** Parado por conta própria: o ponto em que está carregando, -1 se foi desligado pelo jogador, `null` se está andando ou na fila. */
+  protected get parkedAt(): number | null {
+    return null;
+  }
+
+  /**
+   * Vale esperar na fila? Ela é seguida até quem a segura. Sim se ele já vai sair (cancela, quebrado, trânsito) ou se está carregando no
+   * ponto para onde este também vai; não se está parado em outro ponto, desligado, ou se a fila deu a volta e ninguém mais anda.
+   */
+  private worthWaiting(w: World, traffic: RoadTraffic): boolean {
+    let v: RoadVehicle = this;
+    for (let n = 0; n < QUEUE_MAX; n++) {
+      const { v: next, gap } = v.ahead(w, traffic);
+      if (!next || gap > v.room(next) + 0.05) return true;
+      if (next === this) return false;
+      const at = next.parkedAt;
+      if (at !== null) return at >= 0 && at === this.goal;
+      v = next;
+    }
+    return false;
   }
 
   /** Estrada reta (sem cruzamentos) por `n` tiles à frente e sem ninguém vindo na contramão? */
@@ -278,13 +348,15 @@ export class RoadVehicle {
     let target = this.speed;
     const { v: front, gap } = this.ahead(w, traffic);
     let limit = Infinity; // distância máxima (tiles) que pode andar
-    if (front && this.blocked < GHOST_AFTER) {
-      // ultrapassa um veículo mais lento numa reta livre
-      if (!this.passing && gap < 0.8 && front.vel > 0.15 && front.vel < this.speed * 0.85 && this.clearToOvertake(w, traffic, 3)) {
+    // dando a volta, só respeita quem está na outra faixa com ele
+    if (front && (!this.dodging || (this.laneShift > 0.5 && this.blocked <= DODGE_AFTER))) {
+      const room = this.room(front);
+      // ultrapassa um veículo mais lento numa reta livre (mais lento de modelo: o da frente pode só estar arrancando, numa fila que andou)
+      if (!this.passing && !this.dodging && gap < room + 0.3 && front.vel > 0.15 && front.speed < this.speed * 0.85 && this.clearToOvertake(w, traffic, 3)) {
         this.passing = front;
       } else {
-        limit = Math.max(0, gap - MIN_GAP);
-        if (gap < 1.2) target = Math.min(target, Math.max(front.vel, limit * 3));
+        limit = Math.max(0, gap - room);
+        if (gap < room + 0.9) target = Math.min(target, Math.max(front.vel, limit * 3));
       }
     }
     // cancela fechada: espera antes da passagem de nível (quem já está nela termina de atravessar)
@@ -304,11 +376,11 @@ export class RoadVehicle {
     // fim da ultrapassagem: já passou (ou a reta acabou)
     if (this.passing) {
       const p = this.passing;
-      const sameTile = p.x === this.x && p.y === this.y;
-      const passed = sameTile ? p.t < this.t - 0.45 / this.len : p.from === this.from || p.hidden;
-      if (passed || this.to !== opposite(this.from) || this.blocked > 2) this.passing = null;
+      const passed = p.x === this.x && p.y === this.y ? p.t < this.t : p.from === this.from || p.hidden;
+      if ((passed && this.laneFree(w, traffic)) || this.to !== opposite(this.from) || this.blocked > 2) this.passing = null;
     }
-    this.laneShift += ((this.passing ? 1 : 0) - this.laneShift) * Math.min(1, dt * 4);
+    if (this.dodging && this.laneFree(w, traffic)) this.dodging = false;
+    this.laneShift += ((this.passing || (this.dodging && !this.isUTurn) ? 1 : 0) - this.laneShift) * Math.min(1, dt * 4);
     if (this.laneShift < 0.01) this.laneShift = 0;
 
     if (this.vel < target) this.vel = Math.min(target, this.vel + ACCEL * dt);
@@ -316,7 +388,14 @@ export class RoadVehicle {
     let dist = Math.min(this.vel * dt, limit);
     if (dist <= 1e-4 && limit < 0.01) this.blocked += dt;
     else this.blocked = 0;
-    if (this.blocked > GHOST_AFTER + 2) this.blocked = 0;
+    if (this.blocked > DODGE_AFTER) {
+      if (!front || this.worthWaiting(w, traffic)) this.blocked = DODGE_AFTER - 1;
+      else if (!this.dodging && (this.blocked > DODGE_ANYWAY || !this.oncoming(w, traffic))) {
+        this.dodging = true;
+        this.passing = null;
+        this.blocked = 0;
+      }
+    }
     let reached = false;
     if (stopAt < Infinity && this.t <= stopAt && this.t + dist / this.len >= stopAt - 1e-4) {
       dist = (stopAt - this.t) * this.len;

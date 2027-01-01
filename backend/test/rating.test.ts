@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { serviceGoal, serviceParts } from '@engine/economy/service';
+import { FULL_CARE, serviceGoal, serviceParts } from '@engine/economy/service';
 import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
+import { CompanyVehicle } from '@engine/sim/CompanyVehicle';
 import { nextLevel } from '@engine/world/industry';
 import type { StationCargo } from '@engine/world/types';
 
@@ -22,9 +23,21 @@ test('quem atende bem chega a 100%, e cada parte tira só os pontos dela', () =>
   assert.equal(after(0, { waiting: 100 }).stock, 15);
   assert.equal(after(0, { waiting: 350 }).stock, 7.5);
   assert.equal(after(0, { waiting: 600 }).stock, 0);
-  assert.equal(after(0, { lastCare: 65 }).care, 10, 'quem passa pela revisão não perde nada');
-  assert.equal(after(0, { lastCare: 45 }).care, 5);
+  assert.equal(after(0, { lastCare: 45 }).care, 10, 'quem passa pela revisão não perde nada');
+  assert.equal(after(0, { lastCare: 35 }).care, 5);
   assert.equal(after(0, { lastCare: 10 }).care, 0);
+});
+
+test('entre uma revisão e outra ninguém perde os pontos de revisão em dia', () => {
+  const g = Game.create(77, { ...WORLD_DEFAULTS, mapSize: 256 }, true).game;
+  const road = (['bus', 'coal'] as const).map((type, k) => new CompanyVehicle(k, type, type, 1, 0, 10, 10, 0));
+  const worn = [...g.trains, ...road].map((v) => {
+    v.state = 'load';
+    v.lastService = 0;
+    for (let day = 1; day <= v.serviceInterval; day++) v.daily(g.world, day, g.rng);
+    return v.reliability;
+  });
+  assert.ok(Math.min(...worn) >= FULL_CARE, `${worn.map(Math.round)}`);
 });
 
 test('muita carga parada tira pontos das outras partes, até um limite', () => {

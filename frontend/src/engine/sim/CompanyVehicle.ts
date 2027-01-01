@@ -259,6 +259,14 @@ export class CompanyVehicle extends RoadVehicle {
     return this.type !== 'bus' && OPEN_CARGO.has(cargo) && amount < 1 ? `truck_${this.type}_e` : this.kind;
   }
 
+  protected get goal() {
+    return this.target;
+  }
+
+  protected get parkedAt() {
+    return this.stopped ? -1 : this.state === 'load' ? this.lastStop : null;
+  }
+
   get stopKind() {
     return ROAD_VEHICLE_SPEC[this.type].stop;
   }
@@ -412,7 +420,8 @@ export class CompanyVehicle extends RoadVehicle {
   daily(w: World, day: number, rng: Rng) {
     if (this.state === 'service') return;
     this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * w.settings.roadWear);
-    if (this.state === 'run' && this.vel > 0.2 && this.reliability < 85) {
+    // na contramão não quebra: ficaria no caminho de quem vem
+    if (this.state === 'run' && this.vel > 0.2 && this.laneShift < 0.5 && this.reliability < 85) {
       const p = ((85 - this.reliability) / 85) ** 2 * 0.09;
       if (rng.chance(p)) {
         this.state = 'broken';

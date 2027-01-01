@@ -18,8 +18,11 @@ export const FULL_SPEED = 112;
 export const FREE_STOCK = 100;
 const STOCK = [FREE_STOCK, 600];
 const STOCK_WORST = -2;
-/** confiabilidade (%) da nota cheia: quem passa pela revisão fica quase sempre acima dela */
-export const FULL_CARE = 65;
+/**
+ * confiabilidade (%) da nota cheia. Entre uma revisão e outra (150 dias) um caminhão cai de 86 para uns 48, e a Mogul para 56:
+ * abaixo disto só fica quem passou da hora
+ */
+export const FULL_CARE = 45;
 const CARE = [FULL_CARE, 25];
 
 /** 1 em `full`, 0 em `none`, e uma reta entre os dois. */

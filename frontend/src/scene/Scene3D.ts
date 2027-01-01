@@ -3333,22 +3333,27 @@ export class Scene3D {
     const came = g.lastVisit >= 0;
     const days = Math.max(1, this.shownDays(this.eco.day - g.lastVisit));
     const old = came ? 'Faz tempo que o último passou, e estes pontos vão sumindo.' : null;
+    const points = serviceParts(g, this.eco.day);
+    // ônibus e caminhão não têm como andar mais: isso se explica, mas não é um problema a resolver
+    const top = !rail && g.lastSpeed < FULL_SPEED && points.speed >= (SERVICE.speed * g.lastSpeed) / FULL_SPEED - 0.01;
+    const best = 100 - SERVICE.speed + Math.round(points.speed);
     const why: Record<ServicePart, [name: string, tip: string | null]> = {
       often: ['Frequência', came ? `O último passou há ${days} ${days === 1 ? 'dia' : 'dias'}. Ponha mais um ${one} ou deixe um sempre carregando.` : 'Ninguém veio buscar ainda.'],
       speed: [
         'Velocidade',
-        g.lastSpeed >= FULL_SPEED || !came
-          ? old
-          : `Quem passa aqui anda a uns ${kmh(g.lastSpeed)} km/h. ${rail ? `Com ${kmh(FULL_SPEED)} km/h ou mais, a nota é cheia.` : `A nota cheia é com ${kmh(FULL_SPEED)}, e só trem chega lá.`}`,
+        came && top
+          ? `É o normal de ${c === 'pax' ? 'um ônibus' : 'um caminhão'}: uns ${kmh(g.lastSpeed)} km/h. Com ele o serviço chega a ${best}%, e só um trem rápido passa disso.`
+          : g.lastSpeed >= FULL_SPEED || !came || !rail
+            ? old
+            : `Quem passa aqui anda a uns ${kmh(g.lastSpeed)} km/h. Com ${kmh(FULL_SPEED)} km/h ou mais, a nota é cheia.`,
       ],
       stock: ['Carga parada', `Há ${fmtInt(Math.floor(g.waiting))} ${CARGO[c].unit} esperando${spoiled(g) ? '. Com o serviço abaixo de 50%, uns 30% disso se perdem por mês' : `, e até ${FREE_STOCK} não atrapalha`}. Ponha mais ${rail ? 'vagões ou mais um trem' : 'um veículo'}.`],
-      care: ['Revisão em dia', g.lastCare >= FULL_CARE || !came ? old : `O último estava com ${Math.round(g.lastCare)}% de confiabilidade. Faça ${rail ? 'um depósito' : 'uma garagem'} no caminho dele.`],
+      care: ['Revisão em dia', g.lastCare >= FULL_CARE || !came ? old : `O último estava com ${Math.round(g.lastCare)}% de confiabilidade: passou da hora da revisão. Ligue ${rail ? 'um depósito à linha' : 'uma garagem à rua'} dele.`],
     };
-    const points = serviceParts(g, this.eco.day);
     const parts = (Object.keys(SERVICE) as ServicePart[]).map((k) => {
       const [name, tip] = why[k];
       const got = Math.round(points[k]);
-      return { name, got, max: SERVICE[k], tip: got < SERVICE[k] ? tip : null };
+      return { name, got, max: SERVICE[k], tip: got < SERVICE[k] ? tip : null, top: k === 'speed' && came && top };
     });
     return { station: st.name, now: Math.round((g.rating / 255) * 100), goal: Math.max(0, parts.reduce((n, p) => n + p.got, 0)), parts };
   }
@@ -3375,7 +3380,7 @@ export class Scene3D {
       if (best.now >= GROW_AT) return 'O atendimento está bom. Se continuar assim, ela cresce no mês que vem.';
       if (best.goal >= GROW_AT) return `O atendimento melhorou, e o serviço sobe aos poucos: ${best.now}% agora.`;
       // o que mais faz falta
-      return best.parts.reduce((a, b) => (b.tip && b.max - b.got > a.max - a.got ? b : a)).tip;
+      return best.parts.reduce((a, b) => (b.tip && !b.top && b.max - b.got > a.max - a.got ? b : a)).tip;
     };
     return {
       change: change * normal,
