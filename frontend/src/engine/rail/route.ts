@@ -15,7 +15,7 @@ export const leftToll = (w: World, r: readonly Seg[]) => r.reduce((a, s) => a + 
 
 export const routeCost = (w: World, r: readonly Seg[]) => r.reduce((a, s) => a + segCost(w, s), 0);
 
-/** Fila de prioridade simples (heap binário). */
+/** Fila de prioridade simples (heap binário). O que sobe ou desce vai abrindo espaço e só é escrito no lugar final. */
 export class Heap<T> {
   private items: T[] = [];
   private ds: number[] = [];
@@ -31,10 +31,13 @@ export class Heap<T> {
     ds.push(d);
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (ds[p] <= ds[i]) break;
-      this.swap(p, i);
+      if (ds[p] <= d) break;
+      items[i] = items[p];
+      ds[i] = ds[p];
       i = p;
     }
+    items[i] = item;
+    ds[i] = d;
   }
 
   pop(): { d: number; item: T } {
@@ -42,28 +45,21 @@ export class Heap<T> {
     const out = { d: ds[0], item: items[0] };
     const item = items.pop()!;
     const d = ds.pop()!;
-    if (items.length) {
-      items[0] = item;
-      ds[0] = d;
+    const n = items.length;
+    if (n) {
       let i = 0;
       for (;;) {
-        const l = i * 2 + 1;
-        const r = l + 1;
-        let m = i;
-        if (l < ds.length && ds[l] < ds[m]) m = l;
-        if (r < ds.length && ds[r] < ds[m]) m = r;
-        if (m === i) break;
-        this.swap(m, i);
+        let m = i * 2 + 1;
+        if (m + 1 < n && ds[m + 1] < ds[m]) m++;
+        if (m >= n || !(ds[m] < d)) break;
+        items[i] = items[m];
+        ds[i] = ds[m];
         i = m;
       }
+      items[i] = item;
+      ds[i] = d;
     }
     return out;
-  }
-
-  private swap(a: number, b: number) {
-    const { items, ds } = this;
-    [items[a], items[b]] = [items[b], items[a]];
-    [ds[a], ds[b]] = [ds[b], ds[a]];
   }
 }
 
@@ -112,13 +108,14 @@ export function search(
     }
     for (const seg of nextSegs(w, at.seg)) {
       if (signalAgainst(w, seg)) continue;
-      const e = enter ? enter(seg, at.seg, at.phase) : { phase: at.phase, cost: 0 };
-      if (!e) continue;
-      const nd = d + segCost(w, seg) + e.cost;
-      const key = keyOf(seg, e.phase);
+      const e = enter && enter(seg, at.seg, at.phase);
+      if (enter && !e) continue;
+      const phase = e ? e.phase : at.phase;
+      const nd = d + segCost(w, seg) + (e ? e.cost : 0);
+      const key = keyOf(seg, phase);
       if (nd >= (best.get(key) ?? Infinity)) continue;
       best.set(key, nd);
-      heap.push(nd, { seg, phase: e.phase, key, prev: at });
+      heap.push(nd, { seg, phase, key, prev: at });
     }
   }
   return null;

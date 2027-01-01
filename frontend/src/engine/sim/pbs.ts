@@ -1,10 +1,10 @@
 import { goalTest, nextSegs, type Goal } from '../rail/graph';
 import { circles, isBarrier, lineOf, trunkOf, type Line } from '../rail/layout';
 import { findRoute, LEFT_COST, leftToll, routeCost, sameSeg, search, type Phase } from '../rail/route';
-import { LAYER_DEPOT, LAYER_GROUND, reverseSeg, type Seg } from '../rail/track';
+import { bit, LAYER_DEPOT, LAYER_GROUND, makeSeg, PIECE_EDGES, reverseSeg, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, Obj } from '../world/types';
 import type { World } from '../world/World';
-import { dirKey, overlapKeys, segKey, SIG_BOTH, signalAgainst, signalFacing, signalOn } from './signals';
+import { dirKey, overlaps, segKey, SIG_BOTH, signalAgainst, signalFacing, signalOn } from './signals';
 
 /**
  * Reserva de caminho (PBS — path based signalling), como no OpenTTD: numa linha com sinais, o trem só anda depois de reservar
@@ -87,8 +87,9 @@ const ownerOf = (w: World, key: number) => {
 /** O trem que ocupa ou reservou o trecho, ou algo que se cruza com ele (-1 = livre para `id`). */
 export function takenBy(w: World, s: Seg, id: number): number {
   if (s.layer === LAYER_DEPOT) return -1;
-  for (const k of overlapKeys(w, s)) {
-    const o = ownerOf(w, k);
+  const base = w.idx(s.x, s.y) * 8;
+  for (const p of overlaps(w, s)) {
+    const o = ownerOf(w, (base + p) * 4 + s.layer);
     if (o >= 0 && o !== id) return o;
   }
   return -1;
@@ -333,6 +334,20 @@ function fullPlatform(w: World, id: number, s: Seg): boolean {
   return !(w.inside(bx, by) && w.station[w.idx(bx, by)] === w.station[w.idx(s.x, s.y)]) && !platformFree(w, id, s);
 }
 
+/** Algum quadro da estação serve para este trem parar? Se nenhum serve, nem adianta procurar o caminho até lá. */
+function anyPlatformFree(w: World, id: number, sid: number): boolean {
+  for (const { x, y } of w.stations[sid]?.tiles ?? []) {
+    const i = w.idx(x, y);
+    if (w.obj[i] !== Obj.Station) continue;
+    for (let p = 0; p < 6; p++) {
+      if (!(w.track[i] & bit(p))) continue;
+      const [a, b] = PIECE_EDGES[p];
+      if (platformFree(w, id, makeSeg(x, y, p, a, b)) || platformFree(w, id, makeSeg(x, y, p, b, a))) return true;
+    }
+  }
+  return false;
+}
+
 /** Há um trem em cada plataforma da estação? */
 function stationFull(w: World, id: number, sid: number): boolean {
   const lanes = new Map<number, boolean>();
@@ -499,7 +514,8 @@ export function blockerId(w: World, t: PbsTrain, from: Seg): number {
   const goal = t.goals(w)[0]?.goal;
   if (!goal) return -1;
   const test = goalTest(w, goal);
-  const route = (goal.kind === 'station' && findRoute(w, from, (s) => test(s) && platformFree(w, t.id, s))) || findRoute(w, from, test);
+  const room = goal.kind === 'station' && anyPlatformFree(w, t.id, goal.id);
+  const route = (room && findRoute(w, from, (s) => test(s) && platformFree(w, t.id, s))) || findRoute(w, from, test);
   if (!route) return -1;
   for (const s of [...route, ...(goal.kind === 'station' ? platformAfter(w, route[route.length - 1]) : [])]) {
     const o = takenBy(w, s, t.id);

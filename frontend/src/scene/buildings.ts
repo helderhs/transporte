@@ -1,7 +1,7 @@
 import { hash2 } from '@engine/core/rng';
 import type { HouseDef } from '@engine/world/houses';
 import type { FacadeKind } from './facades';
-import type { Item } from './industries';
+import type { Copies } from './copies';
 import { HOTELS, MURALS, type SignKind } from './signs';
 
 /**
@@ -14,19 +14,19 @@ import { HOTELS, MURALS, type SignKind } from './signs';
 
 export interface CityKit {
   /** centro, tamanho, cor e giro */
-  put: (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, rx?: number, ry?: number, rz?: number) => void;
+  put: (list: Copies, x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, rx?: number, ry?: number, rz?: number) => void;
   /** a altura do piso para a sombra no pé das peças seguintes (nulo: sem sombra) */
   stand: (floor: number | null) => void;
   sign: (kind: SignKind, x: number, y: number, z: number, sx: number, sy: number, ry: number) => void;
-  skins: Record<FacadeKind, Item[]>;
-  wall: Item[];
-  flat: Item[];
-  gable: Item[];
-  ends: Item[];
-  cyl: Item[];
-  dome: Item[];
-  cone: Item[];
-  bush: Item[];
+  skins: Record<FacadeKind, Copies>;
+  wall: Copies;
+  flat: Copies;
+  gable: Copies;
+  ends: Copies;
+  cyl: Copies;
+  dome: Copies;
+  cone: Copies;
+  bush: Copies;
 }
 
 export interface Lot {
@@ -92,7 +92,7 @@ export function cityBuilding(kit: CityKit, lot: Lot) {
   const office = def.kind === 'office';
   const [c, s] = [Math.cos(front), Math.sin(front)];
   const [cx, cz] = [x + 0.5, y + 0.5];
-  const at = (list: Item[], lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, color: number, turn = 0) =>
+  const at = (list: Copies, lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, color: number, turn = 0) =>
     kit.put(list, cx + lx * c + lz * s, base + ly, cz - lx * s + lz * c, sx, sy, sz, color, 0, front + turn);
   const sign = (kind: SignKind, lx: number, ly: number, lz: number, sx: number, sy: number, turn = 0) =>
     kit.sign(kind, cx + lx * c + lz * s, base + ly, cz - lx * s + lz * c, sx, sy, front + turn);

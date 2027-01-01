@@ -164,6 +164,7 @@ export class ReliefMaps {
     this.ground = new THREE.DataTexture(new Uint16Array((N + 1) * (N + 1)), N + 1, N + 1, THREE.RedFormat, THREE.HalfFloatType);
     this.ground.minFilter = this.ground.magFilter = THREE.LinearFilter;
     this.update({ x0: 0, y0: 0, x1: N - 1, y1: N - 1 });
+    this.tiles.needsUpdate = this.ground.needsUpdate = true;
     shared.uReliefMap.value = this.tiles;
     shared.uGroundMap.value = this.ground;
   }
@@ -176,17 +177,29 @@ export class ReliefMaps {
     const ground = this.ground.image.data as unknown as Uint16Array;
     const x0 = Math.max(0, b.x0);
     const y0 = Math.max(0, b.y0);
+    // as texturas são do mapa inteiro: só vão de novo para a placa de vídeo se algo mudou mesmo (uma casa no plano não muda nada)
+    let [tilesChanged, groundChanged] = [false, false];
     for (let y = y0; y <= Math.min(N, b.y1 + 1); y++) {
       for (let x = x0; x <= Math.min(N, b.x1 + 1); x++) {
-        ground[y * (N + 1) + x] = THREE.DataUtils.toHalfFloat(this.smooth[y * (N + 1) + x] * this.elev);
+        const g = y * (N + 1) + x;
+        const high = THREE.DataUtils.toHalfFloat(this.smooth[g] * this.elev);
+        if (ground[g] !== high) {
+          ground[g] = high;
+          groundChanged = true;
+        }
         if (x === N || y === N) continue;
         const k = (y * N + x) * 4;
-        if (w.isWater(x, y)) tiles.fill(WATER, k, k + 4);
-        else tiles.set(w.tileCorners(x, y), k);
+        const corners = w.isWater(x, y) ? null : w.tileCorners(x, y);
+        for (let c = 0; c < 4; c++) {
+          const v = corners ? corners[c] : WATER;
+          if (tiles[k + c] === v) continue;
+          tiles[k + c] = v;
+          tilesChanged = true;
+        }
       }
     }
-    this.tiles.needsUpdate = true;
-    this.ground.needsUpdate = true;
+    if (tilesChanged) this.tiles.needsUpdate = true;
+    if (groundChanged) this.ground.needsUpdate = true;
   }
 
   dispose() {

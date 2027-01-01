@@ -152,4 +152,11 @@ export interface Built {
   props: Record<'post' | 'lamp' | 'glow', THREE.Matrix4[]>;
 }
 
+/** Uma construção que é só malha: `draw` devolve o grupo dela e põe as miudezas no que recebe. */
+export function built(draw: (fine: THREE.Group) => THREE.Group): Built {
+  const b = newBuilt();
+  b.group = draw(b.fine);
+  return b;
+}
+
 export const newBuilt = (): Built => ({ group: new THREE.Group(), fine: new THREE.Group(), ties: [], props: { post: [], lamp: [], glow: [] } });

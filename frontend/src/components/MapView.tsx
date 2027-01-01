@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CARGO, type CargoId } from '@engine/economy/cargo';
 import { cargoRoute } from '@engine/economy/Economy';
-import { drawMap, hitAt, sameSpot, toTile, type MapCamera, type MapHit, type MapLayer, type MapSpot } from '../scene/minimap';
+import { drawMap, hitAt, MapGround, sameSpot, toTile, type MapCamera, type MapHit, type MapLayer, type MapSpot } from '../scene/minimap';
 import type { Scene3D } from '../scene/Scene3D';
 import type { CursorTagData } from '../types';
 import { TagCard } from './TagCard';
@@ -88,6 +88,7 @@ export function MapView(p: MapViewProps) {
   useEffect(() => {
     const cv = canvas.current!;
     const ctx = cv.getContext('2d')!;
+    const ground = new MapGround();
     let raf = 0;
     let last = 0;
 
@@ -123,9 +124,11 @@ export function MapView(p: MapViewProps) {
           const t = clamp((st.zoom - 1) / 0.8, 0, 1);
           const x = N / 2 + (v.x - N / 2) * t;
           const y = N / 2 + (v.y - N / 2) * t;
-          const k = Number.isNaN(st.cx) ? 1 : ease;
-          st.cx = Number.isNaN(st.cx) ? x : st.cx + (x - st.cx) * k;
-          st.cy = Number.isNaN(st.cy) ? y : st.cy + (y - st.cy) * k;
+          // perto o bastante, chega de vez: com a vista parada o chão do mapa não é refeito
+          const near = Math.abs(x - st.cx) + Math.abs(y - st.cy) < 0.01;
+          const k = Number.isNaN(st.cx) || near ? 1 : ease;
+          st.cx = k === 1 ? x : st.cx + (x - st.cx) * k;
+          st.cy = k === 1 ? y : st.cy + (y - st.cy) * k;
         }
       } else {
         if (Number.isNaN(st.cx)) st.cx = st.cy = N / 2;
@@ -155,7 +158,7 @@ export function MapView(p: MapViewProps) {
         hover: over?.spot ?? null,
         corner,
         now,
-      });
+      }, ground);
 
       cv.style.cursor = st.drag?.moved ? (mode === 'free' ? 'grabbing' : 'crosshair') : over ? 'pointer' : mode === 'free' ? 'grab' : 'crosshair';
       // o texto só muda com o lugar ou de vez em quando (a carga esperando, o trem andando)

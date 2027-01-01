@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { CARGO, type CargoId } from '@engine/economy/cargo';
 import { ENGINE_IDS } from '@engine/sim/catalog';
 import type { CarView } from '../types';
+import { keep } from './keep';
 
 const W = 46;
 const H = 24;
@@ -263,13 +264,13 @@ function body(c: CarView): ReactNode {
 }
 
 /** Uma peça só, com o pedaço de trilho e o engate dela: em fila, uma encosta na outra e formam o trem. */
-export const CarDrawing = ({ car, hitched = false }: { car: CarView; hitched?: boolean }) => (
+export const CarDrawing = keep(({ car, hitched = false }: { car: CarView; hitched?: boolean }) => (
   <svg className="car-svg" viewBox={`${-GAP / 2} 0 ${W + GAP} ${H}`} aria-hidden="true">
     <path d={`M${-GAP / 2} ${H - 0.5}h${W + GAP}`} stroke="#fff" strokeOpacity="0.22" />
     {hitched && <path d="M-1.5 17.8h4" stroke={IRON} strokeWidth="1.4" />}
     {draw(car)}
   </svg>
-);
+));
 
 /** largura do "×15" ao lado de uma peça que representa várias */
 const countW = (n: number) => (n > 1 ? 14 + 8.5 * String(n).length : 0);
@@ -289,7 +290,7 @@ function runs(cars: CarView[]) {
  * Perfil da composição (locomotiva à esquerda). Com `loads`, cada vagão mostra embaixo o quanto está cheio.
  * Trem que não cabe em `rows` linhas de `perRow` peças sai resumido: "locomotiva ×3, vagão ×15".
  */
-export function ConsistStrip({ cars, loads = false, perRow = 7, rows = 1 }: { cars: CarView[]; loads?: boolean; perRow?: number; rows?: number }) {
+export const ConsistStrip = keep(({ cars, loads = false, perRow = 7, rows = 1 }: { cars: CarView[]; loads?: boolean; perRow?: number; rows?: number }) => {
   const all = cars.length <= perRow * rows ? cars.map((car) => ({ car, n: 1 })) : runs(cars);
   const lineW = perRow * (W + GAP) - GAP;
   const placed: { car: CarView; n: number; x: number; row: number }[] = [];
@@ -336,4 +337,4 @@ export function ConsistStrip({ cars, loads = false, perRow = 7, rows = 1 }: { ca
       ))}
     </svg>
   );
-}
+});

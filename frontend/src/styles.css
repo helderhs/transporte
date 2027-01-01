@@ -40,7 +40,8 @@
 html, body, #root { margin: 0; height: 100%; overflow: hidden; background: #102033; }
 
 .app { position: fixed; inset: 0; user-select: none; font-size: 0.9375rem; line-height: 1.35; }
-.viewport { position: absolute; inset: 0; }
+/* numa camada só dele: os letreiros se mexem a cada quadro, e sem isto o navegador reorganizava junto todos os painéis da tela */
+.viewport { position: absolute; inset: 0; will-change: transform; }
 .viewport canvas { display: block; }
 
 h1, h2, h3, p, dl, dd { margin: 0; }
@@ -517,7 +518,10 @@ kbd {
 .dir-name .kind-road { color: #f3b04f; }
 
 .fleet-row { display: block; padding: 0.45rem 0.5rem 0.4rem; }
-.fleet-item { position: relative; }
+/* a linha que está fora da vista não é pintada: cada trem desenhado tem dezenas de peças */
+.fleet-item { position: relative; content-visibility: auto; contain-intrinsic-size: auto 4.75rem; }
+.fleet-item:has(> .road) { contain-intrinsic-size: auto 3.125rem; }
+.fleet-row:focus-visible { outline-offset: -2px; }
 .fleet-item + .fleet-item { margin-top: 2px; }
 .fleet-ride { position: absolute; left: 0.35rem; top: 0.33rem; display: grid; place-items: center; width: 1.6rem; height: 1.5rem; border-radius: 0.3rem; color: #7fbaf5; }
 .fleet-row.road + .fleet-ride { left: 3.45rem; top: 0.22rem; color: #f3b04f; }

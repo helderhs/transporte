@@ -38,14 +38,14 @@ export const dirKey = (w: World, s: Omit<Seg, 'to' | 'len'>) => segKey(w, s) * 4
 /** Peças paralelas que não se tocam no mesmo tile (diagonais opostas). */
 const PARALLEL: Record<number, number> = { 2: 3, 3: 2, 4: 5, 5: 4 };
 
+/** O que se cruza com cada peça (ela inclusive) num tile com estas: índice = peças × 6 + peça. */
+const CROSSES = Array.from({ length: 64 * 6 }, (_, k) => {
+  const piece = k % 6;
+  return [0, 1, 2, 3, 4, 5].filter((p) => p === piece || (((k / 6) | 0) & (1 << p) && PARALLEL[piece] !== p));
+});
+
 /** Peças do mesmo tile que se cruzam fisicamente com `s` (inclui a própria). */
-function overlaps(w: World, s: Seg): number[] {
-  if (s.layer !== LAYER_GROUND) return [s.piece];
-  const bits = w.track[w.idx(s.x, s.y)];
-  const out: number[] = [];
-  for (let p = 0; p < 6; p++) if (p === s.piece || (bits & (1 << p) && PARALLEL[s.piece] !== p)) out.push(p);
-  return out;
-}
+export const overlaps = (w: World, s: Seg): readonly number[] => CROSSES[(s.layer === LAYER_GROUND ? w.track[w.idx(s.x, s.y)] : 0) * 6 + s.piece];
 
 export function overlapKeys(w: World, s: Seg): number[] {
   const base = w.idx(s.x, s.y) * 8;

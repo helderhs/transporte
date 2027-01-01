@@ -26,7 +26,7 @@ import { hexColor } from './format';
 import { DEFAULT_VOLUME, usePrefs } from './prefs';
 import { Scene3D } from './scene/Scene3D';
 import type { Session } from './session/Session';
-import type { GameUIState, LightingMode } from './types';
+import type { GameUIState, LightingMode, PlaceKind } from './types';
 
 const TOAST_ICONS = {
   error: CircleAlert,
@@ -188,10 +188,13 @@ function Play({ open, onWait, onLeave }: AppProps) {
   const cursorRef = useCallback((el: HTMLDivElement | null) => sceneRef.current?.attachCursorTag(el), []);
   const closeDialog = () => s()?.setDialog(null);
   const setLight = (light: LightingMode) => s()?.setLighting(light);
-  const select = (key: string) => {
+  // sempre as mesmas funções: as linhas das listas só se refazem quando o conteúdo delas muda (`keep`)
+  const select = useCallback((key: string) => {
     s()?.selectVehicle(key);
     s()?.focusVehicle(key);
-  };
+  }, []);
+  const ride = useCallback((key: string) => s()?.ride(key), []);
+  const visit = useCallback((kind: PlaceKind, id: number) => s()?.visit(kind, id), []);
 
   const newMap = (seed: number) => {
     closeDialog();
@@ -272,7 +275,7 @@ function Play({ open, onWait, onLeave }: AppProps) {
         </p>
       )}
 
-      {(!form || (panel === 'list' && !win)) && <Directory ui={ui} onTab={(t) => s()?.setList(t)} onClose={() => setPanel(null)} onSelect={select} onRide={(k) => s()?.ride(k)} onVisit={(k, id) => s()?.visit(k, id)} onRanking={() => s()?.setDialog('ranking')} />}
+      {(!form || (panel === 'list' && !win)) && <Directory ui={ui} onTab={(t) => s()?.setList(t)} onClose={() => setPanel(null)} onSelect={select} onRide={ride} onVisit={visit} onRanking={() => s()?.setDialog('ranking')} />}
 
       {world && !loading && (
         <Chat
@@ -294,7 +297,7 @@ function Play({ open, onWait, onLeave }: AppProps) {
         ui={ui}
         onToggleStop={(k) => s()?.toggleStop(k)}
         onSelect={select}
-        onVisit={(k, id) => s()?.visit(k, id)}
+        onVisit={visit}
         onClose={() => s()?.closePanels()}
         onBuildTrain={(d) => s()?.openWorkshop(d)}
         onChangeTrain={(k) => s()?.changeTrain(k)}
@@ -315,7 +318,7 @@ function Play({ open, onWait, onLeave }: AppProps) {
           onReverse={(k) => s()?.reverseTrain(k)}
           onSendToDepot={(k) => s()?.sendToDepot(k)}
           onFollow={(k) => s()?.follow(k)}
-          onRide={(k) => s()?.ride(k)}
+          onRide={ride}
           onLocate={(k) => s()?.focusVehicle(k)}
           onRename={(k, name) => s()?.renameVehicle(k, name)}
           onCallIn={(k) => (k[0] === 't' ? s()?.changeTrain(k) : s()?.callToGarage(k))}

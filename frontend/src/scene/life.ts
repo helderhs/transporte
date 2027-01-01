@@ -375,6 +375,7 @@ function findWalkers(w: World): Walker[] {
   };
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
+      if (!w.roadTown[y * N + x]) continue;
       const axis = straight(x, y);
       if (axis < 0) continue;
       const [dx, dy] = axis ? [0, 1] : [1, 0];

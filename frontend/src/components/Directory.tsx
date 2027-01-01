@@ -5,6 +5,7 @@ import { fmtAgo, fmtDay, fmtEta, fmtHour, fmtInt, fmtMoney, ratingColor } from '
 import type { CompanyRowData, GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { StationIcon } from './icons';
+import { keep } from './keep';
 import { useForm, useSheet } from './Sheet';
 
 /** `companies` só aparece num mundo de vários jogadores */
@@ -47,8 +48,9 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, first, r
   const [sort, setSort] = useState({ col: 0, desc: false });
   const [query, setQuery] = useState('');
   const get = columns[sort.col].get;
+  const wanted = plain(query);
   const shown = rows
-    .filter((r) => plain(r.name).includes(plain(query)))
+    .filter((r) => !wanted || plain(r.name).includes(wanted))
     .sort((a, b) => {
       const x = get(a);
       const y = get(b);
@@ -128,7 +130,7 @@ const Profit = ({ v }: { v: VehicleRowData }) => (
 );
 
 /** Linha da frota, com o botão que leva a câmera para a cabine antes do nome (por cima da linha, que já é um botão). */
-function FleetItem(p: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void; onRide: (key: string) => void }) {
+const FleetItem = keep((p: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void; onRide: (key: string) => void }) => {
   return (
     <div className="fleet-item">
       <FleetRow {...p} />
@@ -137,7 +139,7 @@ function FleetItem(p: { v: VehicleRowData; selected: boolean; onSelect: (key: st
       </button>
     </div>
   );
-}
+});
 
 function FleetRow({ v, selected, onSelect }: { v: VehicleRowData; selected: boolean; onSelect: (key: string) => void }) {
   // de um trem misto, somar toneladas com passageiros não diria nada

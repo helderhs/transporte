@@ -48,17 +48,16 @@ export function roadBridgeInward(w: World, x: number, y: number): number {
 }
 
 /**
- * Próximo tile pela borda e na malha de estradas — atravessa pontes rodoviárias (devolve a outra cabeceira).
- * Usado pelas buscas de caminho. null se não houver ligação.
+ * Próximo tile (índice) pela borda e na malha de estradas — atravessa pontes rodoviárias (devolve a outra cabeceira).
+ * Usado pelas buscas de caminho. -1 se não houver ligação.
  */
-export function roadNeighbor(w: World, x: number, y: number, e: number, depots = false): [number, number] | null {
-  const inward = roadBridgeInward(w, x, y);
-  if (inward >= 0 && e === inward) {
-    const b = w.bridges[w.objData[w.idx(x, y)]];
-    return x === b.x0 && y === b.y0 ? [b.x1, b.y1] : [b.x0, b.y0];
+export function roadNeighbor(w: World, x: number, y: number, e: number): number {
+  const i = w.idx(x, y);
+  if (w.obj[i] === Obj.BridgeHead && roadBridgeInward(w, x, y) === e) {
+    const b = w.bridges[w.objData[i]];
+    return x === b.x0 && y === b.y0 ? w.idx(b.x1, b.y1) : w.idx(b.x0, b.y0);
   }
-  if (!w.roadLink(x, y, e, depots)) return null;
-  return [x + EDGE_DX[e], y + EDGE_DY[e]];
+  return w.roadLink(x, y, e) ? i + EDGE_DX[e] + EDGE_DY[e] * w.size : -1;
 }
 
 /** Veículo rodoviário que passeia pelas ruas (mão direita). */
@@ -200,7 +199,9 @@ export class RoadVehicle {
       this.t -= 1;
       const next = this.stepTile(w);
       if (!next) {
+        // a rua em frente sumiu: volta e escolhe outra saída
         this.from = this.to;
+        this.to = this.pickExit(w, rng);
         this.build();
         continue;
       }

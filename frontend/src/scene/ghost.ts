@@ -5,7 +5,7 @@ import { LiveBatch } from './instances';
 import { companyPaint } from './livery';
 import { type BridgeMaterials, headModel, pierModel, type PierSite, railSpan, roadSpan, type SpanTile, SWELL } from './bridges';
 import { makeSignalGeo, stationModel } from './network';
-import { buildDepot3D, buildRoadStop3D } from './depots';
+import { depotModel, stopModel } from './depots';
 import { freightModel } from './freight';
 import { type Built, CUBE } from './pieces';
 import { GAUGE } from './rails';
@@ -155,20 +155,14 @@ const MODELS: Record<GhostKind, () => THREE.Object3D> = {
   station: () => new THREE.Group().add(stationModel(companyPaint(1)), trackModel()),
   freight: freight(true),
   freightDeck: freight(false),
-  raildepot: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'rail', 1)),
-  garage: () => at0((g) => buildDepot3D(g, -0.5, -0.5, 1, 0, 'road', 1)),
-  bus: () => at0((g) => buildRoadStop3D(g, 0, -0.5, -0.5, 0, [], 1)),
-  truck: () => at0((g) => buildRoadStop3D(g, 1, -0.5, -0.5, 0, [], 1)),
+  raildepot: () => depotModel('rail', companyPaint(1)),
+  garage: () => depotModel('road', companyPaint(1)),
+  bus: () => stopModel(false, companyPaint(1)),
+  truck: () => stopModel(true, companyPaint(1)),
   portal: () => new THREE.Group().add(trackModel(), whole(portalModel(plain(0xcdc5b6), companyPaint(1)))),
   head: bridgeHead(false),
   roadHead: bridgeHead(true),
 };
-
-function at0(draw: (g: THREE.Group) => void) {
-  const g = new THREE.Group();
-  draw(g);
-  return g;
-}
 
 /** Duas pontas de seta deitadas, apontando para +x a partir da borda do tile, com contorno escuro para ler em qualquer chão. */
 function arrowGeometry() {

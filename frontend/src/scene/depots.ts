@@ -1,7 +1,5 @@
 import * as THREE from 'three';
-import { EDGE_DX, EDGE_DY } from '@engine/world/types';
 import { CONTACT_STRIP, contactStrip, joinStrips } from './contact';
-import { companyPaint } from './livery';
 import { arc, BRICK, BRICK_DARK, DARK, DECK, DECK_LIP, DECK_SIDE, EDGE, extrude, HOLLOW, PANE_GLASS, pieceKit, PLASTER, ROOF, ROOF_DARK, ROOF_SEAM, solid, STEEL, STONE, WOOD, WOOD_LIGHT, type P3 } from './pieces';
 import { WALK_TOP } from './roads';
 
@@ -211,23 +209,18 @@ function motorGarage(g: THREE.Group, fine: THREE.Group | undefined, paint: THREE
   });
 }
 
-/** Depósito ferroviário (`rail`) ou garagem (`road`), com as faixas na cor da companhia dona. `fine` recebe as miudezas, que só se desenham de perto. */
-export function buildDepot3D(parent: THREE.Group, x: number, y: number, dir: number, baseY: number, kind: 'rail' | 'road', owner: number, fine?: THREE.Group, lamps?: THREE.Matrix4[]) {
+/** Depósito ferroviário (`rail`) ou garagem (`road`), com as faixas na tinta da companhia dona. `fine` recebe as miudezas, que só se desenham de perto. */
+export function depotModel(kind: 'rail' | 'road', paint: THREE.Material, fine?: THREE.Group) {
   const g = new THREE.Group();
-  const small = fine && new THREE.Group();
-  (kind === 'rail' ? trainShed : motorGarage)(g, small, companyPaint(owner));
-  // só depois de pronto vai para o lugar: `beam` mede tudo a partir da origem
-  for (const o of small ? [g, small] : [g]) {
-    o.position.set(x + 0.5, baseY, y + 0.5);
-    o.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
-  }
-  parent.add(g);
-  if (small) fine!.add(small);
-  // uma luz de cada lado do portão
-  g.updateMatrix();
-  const spots: P3[] = kind === 'rail' ? [[0.475, 0.47, -0.275], [0.475, 0.47, 0.275]] : [[0.245, 0.3, -0.262], [0.245, 0.3, 0.262]];
-  for (const at of spots) lamps?.push(new THREE.Matrix4().makeScale(0.42, 0.42, 0.42).setPosition(new THREE.Vector3(...at).applyMatrix4(g.matrix)));
+  (kind === 'rail' ? trainShed : motorGarage)(g, fine, paint);
+  return g;
 }
+
+/** uma luz de cada lado do portão */
+export const DEPOT_LAMPS: Record<'rail' | 'road', P3[]> = {
+  rail: [[0.475, 0.47, -0.275], [0.475, 0.47, 0.275]],
+  road: [[0.245, 0.3, -0.262], [0.245, 0.3, 0.262]],
+};
 
 // ---- beira da rua
 
@@ -308,17 +301,13 @@ const STOP_SHADES = [
   ),
 ];
 
-/** Ponto de ônibus ou terminal de carga, com a cobertura e a placa na cor da companhia dona. */
-export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y: number, baseY: number, lampMats: THREE.Matrix4[], owner: number, fine?: THREE.Group) {
-  const isTruck = (data & 1) === 1;
-  const axis = (data >> 1) & 1;
+/** Ponto de ônibus ou terminal de carga (`truck`), com a cobertura e a placa na tinta da companhia dona. */
+export function stopModel(truck: boolean, paint: THREE.Material, fine?: THREE.Group) {
   const g = new THREE.Group();
-  const small = fine && new THREE.Group();
-  const paint = companyPaint(owner);
-  const k = pieceKit(g, small);
-  for (const s of [-1, 1]) (isTruck ? truckDock : busShelter)(k, s, paint);
-  k.small(() => k.shape(STOP_SHADES[isTruck ? 1 : 0], CONTACT_STRIP));
-  if (isTruck) {
+  const k = pieceKit(g, fine);
+  for (const s of [-1, 1]) (truck ? truckDock : busShelter)(k, s, paint);
+  k.small(() => k.shape(STOP_SHADES[truck ? 1 : 0], CONTACT_STRIP));
+  if (truck) {
     // ponte rolante que atravessa a rua, de uma marquise à outra
     k.box(paint, [0.05, 0.05, 0.86], [0, 0.545, 0], true);
     for (const s of [-1, 1]) k.box(STEEL, [0.045, 0.2, 0.03], [0, 0.45, s * 0.41], true);
@@ -328,16 +317,11 @@ export function buildRoadStop3D(parent: THREE.Group, data: number, x: number, y:
       k.box(EDGE, [0.022, 0.026, 0.022], [0, 0.415, 0.07]);
     });
   }
-  for (const o of small ? [g, small] : [g]) {
-    o.position.set(x + 0.5, baseY, y + 0.5);
-    if (axis === 1) o.rotation.y = -Math.PI / 2;
-  }
-  // uma lâmpada embaixo de cada cobertura
-  g.updateMatrix();
-  for (const s of [-1, 1]) {
-    const at = isTruck ? new THREE.Vector3(0, 0.33, s * 0.36) : new THREE.Vector3(0, 0.262, s * 0.34);
-    lampMats.push(new THREE.Matrix4().makeScale(isTruck ? 0.5 : 0.7, 0.5, isTruck ? 0.5 : 0.7).setPosition(at.applyMatrix4(g.matrix)));
-  }
-  parent.add(g);
-  if (small) fine!.add(small);
+  return g;
 }
+
+/** uma lâmpada embaixo de cada cobertura: ponto de ônibus e terminal de carga */
+export const STOP_LAMPS: [bus: P3[], truck: P3[]] = [
+  [[0, 0.262, -0.34], [0, 0.262, 0.34]],
+  [[0, 0.33, -0.36], [0, 0.33, 0.36]],
+];

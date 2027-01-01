@@ -159,12 +159,18 @@ export class Game {
   townDay = -1;
   townMonth = -1;
   events: GameEvents = {};
+  /** quem está em cada tile neste passo (ver `trafficIndex`): a lista de cada um (0 = ninguém), as listas e os tiles ocupados */
+  private readonly slots: Uint16Array;
+  private readonly lists: RoadVehicle[][] = [];
+  private readonly taken: number[] = [];
+  private readonly traffic: RoadTraffic = { at: (k) => (this.slots[k] ? this.lists[this.slots[k] - 1] : undefined) };
 
   constructor(
     readonly world: World,
     readonly rng: Rng,
   ) {
     this.eco = new Economy(world);
+    this.slots = new Uint16Array(world.size * world.size * 2);
   }
 
   /**
@@ -725,15 +731,22 @@ export class Game {
 
   private trafficIndex(): RoadTraffic {
     const w = this.world;
-    const map = new Map<number, RoadVehicle[]>();
+    const { slots, lists, taken } = this;
+    for (const k of taken) slots[k] = 0;
+    taken.length = 0;
     // os guardados entram: podem sair no meio do passo, e quem vem atrás precisa enxergá-los
-    for (const v of [...this.cars, ...this.fleet]) {
-      const k = trafficKey(w, v.x, v.y, v.onBridge >= 0);
-      const list = map.get(k);
-      if (list) list.push(v);
-      else map.set(k, [v]);
+    for (const group of [this.cars, this.fleet]) {
+      for (const v of group) {
+        const k = trafficKey(w, v.x, v.y, v.onBridge >= 0);
+        if (!slots[k]) {
+          // as listas do passo anterior servem de novo: eram centenas jogadas fora a cada passo
+          slots[k] = taken.push(k);
+          (lists[slots[k] - 1] ??= []).length = 0;
+        }
+        lists[slots[k] - 1].push(v);
+      }
     }
-    return { at: (k) => map.get(k) };
+    return this.traffic;
   }
 
   /** O que um veículo ganhou ou gastou. `paid` = de que cargas veio. */

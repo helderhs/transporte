@@ -32,6 +32,14 @@ function structureId(w: World, x: number, y: number, layer: number): number {
   return w.obj[i] === Obj.BridgeHead ? w.objData[i] : w.bridgeAt[i];
 }
 
+/** Por onde se sai de um tile com estas peças, entrando por uma borda: índice = peças × 4 + borda. */
+const EXITS = Array.from({ length: 64 * 4 }, (_, k) =>
+  PIECE_EDGES.flatMap(([a, b], piece) => {
+    const entry = k & 3;
+    return (k >> 2) & bit(piece) && (a === entry || b === entry) ? [{ piece, to: a === entry ? b : a }] : [];
+  }),
+);
+
 /**
  * @param depotTarget id do depósito para onde o trem está indo: só então ele pode entrar no galpão.
  */
@@ -52,13 +60,12 @@ export function nextSegs(w: World, s: Seg, depotTarget = -1): Seg[] {
 
   // entrando / dentro de túnel ou ponte (saindo do depósito conta como superfície)
   let layer = s.layer === LAYER_DEPOT ? LAYER_GROUND : s.layer;
-  if (layer === LAYER_GROUND && structureInward(w, s.x, s.y) === s.to) {
-    layer = w.obj[w.idx(s.x, s.y)] === Obj.Tunnel ? LAYER_TUNNEL : LAYER_BRIDGE;
-  }
+  const i = w.idx(s.x, s.y);
+  const ni = w.idx(nx, ny);
+  if (layer === LAYER_GROUND && structureInward(w, s.x, s.y) === s.to) layer = w.obj[i] === Obj.Tunnel ? LAYER_TUNNEL : LAYER_BRIDGE;
   if (layer !== LAYER_GROUND) {
     const id = structureId(w, s.x, s.y, layer);
     const piece = axisPiece(s.to);
-    const ni = w.idx(nx, ny);
     const endObj = layer === LAYER_TUNNEL ? Obj.Tunnel : Obj.BridgeHead;
     if (w.obj[ni] === endObj && w.objData[ni] === id) return [makeSeg(nx, ny, piece, entry, s.to, LAYER_GROUND)];
     const midId = layer === LAYER_TUNNEL ? w.tunnelAt[ni] : w.bridgeAt[ni];
@@ -68,15 +75,9 @@ export function nextSegs(w: World, s: Seg, depotTarget = -1): Seg[] {
   // trilho comum: não entra numa boca/cabeceira "por trás"
   if (structureInward(w, nx, ny) === entry) return [];
   // cada companhia tem a própria malha: trilhos encostados de donos diferentes não se ligam
-  if (w.railOwner[w.idx(nx, ny)] !== w.railOwner[w.idx(s.x, s.y)]) return [];
-  const bits = w.track[w.idx(nx, ny)];
+  if (w.railOwner[ni] !== w.railOwner[i]) return [];
   const out: Seg[] = [];
-  for (let p = 0; p < 6; p++) {
-    if (!(bits & bit(p))) continue;
-    const [a, b] = PIECE_EDGES[p];
-    if (a === entry) out.push(makeSeg(nx, ny, p, a, b));
-    else if (b === entry) out.push(makeSeg(nx, ny, p, b, a));
-  }
+  for (const { piece, to } of EXITS[w.track[ni] * 4 + entry]) out.push(makeSeg(nx, ny, piece, entry, to));
   return out;
 }
 

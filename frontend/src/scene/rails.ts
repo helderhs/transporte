@@ -3,6 +3,7 @@ import { curveAt, leadsEdge, piecesAtEdge, trackCurve, trackLinked } from '@engi
 import { bit, PIECE_EDGES } from '@engine/rail/track';
 import { Obj } from '@engine/world/types';
 import type { World } from '@engine/world/World';
+import { Copies } from './copies';
 import { hash, StripBuilder, type PathPoint } from './strips';
 
 /** meia bitola */
@@ -24,13 +25,17 @@ const TINT = {
   middle: new THREE.Color(0.76, 0.68, 0.6),
 };
 
+const TIE_TONES = [new THREE.Color(0x4c3c2f), new THREE.Color(0x5b4838), new THREE.Color(0x64513f)];
+
+const [along, up, side] = [0, 0, 0].map(() => new THREE.Vector3());
+const place = new THREE.Matrix4();
+
 /** Tudo que forma a via de um bloco: lastro, trilhos e dormentes. */
 export class RailBuilder {
   readonly bed: StripBuilder;
   readonly steel: StripBuilder;
   readonly web: StripBuilder;
-  readonly ties: THREE.Matrix4[] = [];
-  readonly tieTones: number[] = [];
+  readonly ties = new Copies();
 
   constructor() {
     // a via tem altura própria (a do eixo): nivelada de um trilho ao outro
@@ -38,6 +43,11 @@ export class RailBuilder {
     this.bed = new StripBuilder(zero, true);
     this.steel = new StripBuilder(zero);
     this.web = new StripBuilder(zero);
+  }
+
+  /** Um dormente; `tone` sorteia a cor da madeira. */
+  tie(at: THREE.Matrix4, tone: number) {
+    this.ties.push(at, TIE_TONES[tone % TIE_TONES.length]);
   }
 
   /** Desenha a peça p do tile, da altura ya à yb; na boca de túnel, só o trecho t0..t1. Devolve o eixo, para os acessórios. */
@@ -58,7 +68,8 @@ export class RailBuilder {
     if (w.obj[i] !== Obj.Station) {
       // desvio: as brita das duas vias se cruzam; um fio de diferença evita a cintilação
       const h = 0.03 + p * 0.0008;
-      const world = (px: number, pz: number): [number, number] => [px, pz * 2];
+      // a brita não segue a via: a textura sai da posição no mapa, com o dobro de repetições em z
+      const grain = 2;
       // fim de linha: o lastro desce num talude
       const cap = (q: PathPoint, sign: number, e: number) =>
         !trackLinked(w, x, y, e) && leadsEdge(track, p, e) && t1 - t0 === 1 ? { ...q, x: q.x + q.nz * 0.1 * sign, z: q.z - q.nx * 0.1 * sign } : null;
@@ -79,14 +90,13 @@ export class RailBuilder {
         const [o0, h0, t0] = section[k];
         const [o1, h1, t1] = section[k + 1];
         const rim = k === 0 || k === section.length - 2;
-        this.bed.band(path, { from: [o0, h0, 0], to: [o1, h1, 0], tintFrom: t0, tintTo: t1 }, world, rim ? 0.05 : 0);
+        this.bed.band(path, { from: [o0, h0, 0], to: [o1, h1, 0], tintFrom: t0, tintTo: t1 }, grain, rim ? 0.05 : 0);
         for (const [q, end] of [[c0, path[0]], [c1, path[steps]]] as const) {
           if (!q) continue;
           const at = (r: PathPoint, o: number, hh: number, t: THREE.Color) => {
             const px = r.x + r.nx * o;
             const pz = r.z + r.nz * o;
-            const [u, v] = world(px, pz);
-            return this.bed.vertex(px, hh, pz, u, v, t, r.y);
+            return this.bed.vertex(px, hh, pz, px, pz * grain, t, r.y);
           };
           const a = at(end, o0, h0, t0);
           const b = at(end, o1, h1, t1);
@@ -157,15 +167,14 @@ export class RailBuilder {
       const half = (TIE_LEN + (hash(pz, px) - 0.5) * 0.024) / 2;
       const ay = A.y ?? 0;
       const by = B.y ?? 0;
-      const side = new THREE.Vector3(nx, 0, nz);
+      side.set(nx, 0, nz);
       // no comprimento da via, perpendicular ao dormente e seguindo a rampa
       const rise = (by - ay) / (at[seg + 1] - at[seg] || 1);
-      const along = new THREE.Vector3(nz, rise, -nx).normalize();
-      const up = new THREE.Vector3().crossVectors(side, along);
-      const m = new THREE.Matrix4().makeBasis(along.multiplyScalar(0.043), up.multiplyScalar(0.022), side.multiplyScalar(2 * half));
-      m.setPosition(px, ay + (by - ay) * f + TIE_TOP - 0.011, pz);
-      this.ties.push(m);
-      this.tieTones.push(Math.floor(j * 997));
+      along.set(nz, rise, -nx).normalize();
+      up.crossVectors(side, along);
+      place.makeBasis(along.multiplyScalar(0.043), up.multiplyScalar(0.022), side.multiplyScalar(2 * half));
+      place.setPosition(px, ay + (by - ay) * f + TIE_TOP - 0.011, pz);
+      this.tie(place, Math.floor(j * 997));
     }
   }
 }

@@ -97,15 +97,16 @@ import type {
 } from '../types';
 import { BuildOverlay, type PreviewCorner, type PreviewLine, type PreviewPiece, type PreviewSign, type PreviewSpot, type PreviewTile } from './buildOverlay';
 import type { PreviewArrow, PreviewModel, PreviewSpan } from './ghost';
-import { Motion, type Body, type Spot } from './motion';
+import { Motion, type Body, type Slot, type Spot } from './motion';
 import { TOUCH } from '../device';
 import { AutoGraphics, GRAPHICS, pixelRatioFor, type GraphicsLevel, type GraphicsPref } from './graphics';
 import { CloudLayer, enableCloudShadows } from './clouds';
-import { CHUNK_SIZE, chunkBounds, settle, type TileBounds } from './dispose';
+import { CHUNK_SIZE, chunkBounds, settle, stretch, type TileBounds } from './dispose';
+import { MapBlocks, type Block } from './blocks';
 import { SPAN_MAX, spanTile } from './bridges';
 import { setLiveries, setLiveryNight } from './livery';
 import { mapWays, paintMinimap, type MapData, type MapSpot, type MapWays } from './minimap';
-import { FarScenery } from './instances';
+import { enableInstanceShadows, FarScenery, shadowSamples } from './instances';
 import {
   bridgeDeckMoved,
   bridgeDeckVisualY,
@@ -114,7 +115,6 @@ import {
   createNetworkPools,
   networkMaterials,
   type NetworkPools,
-  type NetworkResult,
   pierSite,
   type PropKind,
 } from './network';
@@ -124,7 +124,7 @@ import { GAUGE } from './rails';
 import { RideCamera, TunnelInside, type RidePose } from './ride';
 import { ROAD_TOP } from './roads';
 import { RouteOverlay, type RoutePoint } from './routeOverlay';
-import { buildScenery, sampleSign, windowMaterials, type DetailLevel, type SceneryResult } from './scenery';
+import { buildScenery, sampleSign, windowMaterials, type DetailLevel } from './scenery';
 import { Sky } from './sky';
 import { FleetRenderer } from './fleet';
 import { Birds } from './birds';
@@ -161,6 +161,16 @@ const SMOKE_BEAT = 0.08;
 const SMOKE_DIST = 220;
 
 /** O tile sob o mouse ou o dedo, e o ponto exato dentro dele. */
+/** Um pedaço do mapa a redesenhar: tudo o que mudou e, dentro disso, o que mexeu em ruas e trilhos. */
+interface Renewal {
+  all: TileBounds;
+  ways: TileBounds | null;
+}
+
+const WAY_WORKS: ReadonlySet<number> = new Set([Obj.Station, Obj.RoadStop, Obj.Depot, Obj.RailDepot, Obj.Tunnel, Obj.BridgeHead, Obj.Waypoint]);
+/** Há neste tile algo que `buildNetwork` desenha? */
+const isWay = (w: World, i: number) => w.road[i] !== 0 || w.track[i] !== 0 || w.bridgeAt[i] >= 0 || WAY_WORKS.has(w.obj[i]);
+
 interface HoverTile {
   fx: number;
   fy: number;
@@ -182,8 +192,27 @@ interface LabelAnchor {
   /** tamanho do nome em px (cidades maiores têm letreiro maior) */
   size: number;
   pos: THREE.Vector3;
-  el?: HTMLDivElement;
 }
+
+/** O letreiro na tela: o que não muda é calculado uma vez só, e o DOM só é tocado quando algo muda. */
+interface Label extends LabelAnchor {
+  el: HTMLDivElement;
+  /** metade da largura e altura, no tamanho normal da interface. Saem do texto: medir no DOM a cada quadro forçaria layout */
+  w0: number;
+  h0: number;
+  /** até que distância ele aparece */
+  reach: number;
+  /** faz parte da rota do veículo selecionado */
+  route: boolean;
+  shown: boolean;
+  /** onde está na tela, e a metade da largura e a altura que ocupa */
+  x: number;
+  y: number;
+  half: number;
+  h: number;
+}
+
+const LABEL_REACH = { town: 460, industry: 105, rail: 58, road: 58 };
 
 interface FloatingPopup {
   el: HTMLDivElement;
@@ -268,6 +297,7 @@ export class Scene3D {
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
+  private output = new OutputPass();
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
@@ -282,19 +312,20 @@ export class Scene3D {
 
   private session!: Session;
   private unsubWorld: (() => void) | null = null;
-  private dirtyBounds: TileBounds | null = null;
+  /** o que mudou no mapa desde a última reconstrução */
+  private dirty: Renewal | null = null;
+  private touched: number[] = [];
+  /** tiles com rua, trilho ou construção de via, como estão desenhados agora */
+  private wayTiles = new Uint8Array(0);
   /** como cada estação está desenhada: de carga (`true`) ou de passageiros */
   private stationLooks = new Map<number, boolean>();
   /** pontes com obra embaixo desde a última reconstrução */
   private bridgesTouched = new Set<number>();
   private terrain!: TerrainResult;
-  private networkChunks = new Map<string, NetworkResult>();
-  private sceneryChunks = new Map<string, SceneryResult>();
+  private blocks = new MapBlocks(0);
   /** peças repetidas no mapa todo (postes, lâmpadas...), um desenho de cada */
   private pools: NetworkPools;
   private far!: FarScenery;
-  private networkGroup = new THREE.Group();
-  private sceneryGroup = new THREE.Group();
   private buildOverlay = new BuildOverlay();
   private worldRoot = new THREE.Group();
   private clouds: CloudLayer;
@@ -324,15 +355,14 @@ export class Scene3D {
   /** número fixo de cada vagão: o modelo 3D acompanha o vagão mesmo quando a composição inverte */
   private carIds = new WeakMap<Car, number>();
   private nextCarId = 1;
-  private chunkDetail = new Map<string, DetailLevel>();
   /** blocos à espera de remontagem (`via` ou `cenário` de um bloco por quadro): cidade que cresce não trava o jogo */
   private rebuildQueue = new Set<string>();
   /** áreas que mudaram sozinhas e ainda não foram refeitas, uma por cidade que cresceu */
-  private areaQueue: TileBounds[] = [];
+  private areaQueue: Renewal[] = [];
   private graphics: GraphicsLevel = GRAPHICS.high;
   private graphicsPref: GraphicsPref = 'auto';
   private autoGraphics = new AutoGraphics(TOUCH);
-  private labelAnchors: LabelAnchor[] = [];
+  private labels: Label[] = [];
   private labelsLayer: HTMLDivElement;
   private popupsLayer: HTMLDivElement;
   private popups: FloatingPopup[] = [];
@@ -346,6 +376,7 @@ export class Scene3D {
   private minimapCanvas = document.createElement('canvas');
   /** ruas e trilhos do minimapa; null = mudaram, refazer no próximo quadro dele */
   private minimapWays: MapWays | null = null;
+  private minimapPainted = 0;
   /** deslocamento suave da câmera até um ponto do mapa */
   private flyTarget: THREE.Vector3 | null = null;
 
@@ -387,6 +418,9 @@ export class Scene3D {
   /** velocidade a retomar quando o diálogo fechar */
   private resumeSpeed = 1;
   private uiScale = 1;
+  /** tamanho da área do mapa na tela; perguntar ao navegador a cada quadro o obrigaria a refazer a página */
+  private viewW: number;
+  private viewH: number;
   /** veículo com a janela aberta (`t<id>` trem, `r<id>` rodoviário) */
   private selectedKey: string | null = null;
   /** próximo clique no mapa adiciona um destino às ordens do veículo selecionado */
@@ -494,22 +528,23 @@ export class Scene3D {
     session?: Session,
   ) {
     this.onUI = onUI;
-    const w = host.clientWidth;
-    const h = Math.max(1, host.clientHeight);
+    const w = (this.viewW = host.clientWidth);
+    const h = (this.viewH = Math.max(1, host.clientHeight));
 
     enableCloudShadows();
+    enableInstanceShadows();
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // na sombra ninguém vê a diferença: as árvores entram na versão leve (é metade dos triângulos do quadro)
-    const drawShadows = this.renderer.shadowMap.render;
-    this.renderer.shadowMap.render = (...args) => {
-      const near = [...this.sceneryChunks].filter(([key]) => this.chunkDetail.get(key) !== 2);
-      for (const [, sc] of near) sc.shadowGeos(true);
-      drawShadows.apply(this.renderer.shadowMap, args);
-      for (const [, sc] of near) sc.shadowGeos(false);
+    const { shadowMap } = this.renderer;
+    const drawShadows = shadowMap.render;
+    shadowMap.render = (...args) => {
+      if (!shadowMap.autoUpdate || !args[0].length) return;
+      this.sun.shadow.updateMatrices(this.sun);
+      this.blocks.shade(this.sun.shadow.getFrustum(), () => drawShadows.apply(shadowMap, args));
     };
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
@@ -566,7 +601,7 @@ export class Scene3D {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.1, 0.42, 1.15);
     this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.output);
 
     this.fog = new THREE.FogExp2(0xe3b68e, 0.0026);
     this.scene.fog = this.fog;
@@ -644,15 +679,26 @@ export class Scene3D {
     for (const [kind, list] of Object.entries(sample.props)) this.pools[kind as PropKind].set('canteiro', list);
     for (const p of Object.values(this.pools)) p.flush();
     this.scene.add(early);
+    const compile = (scene: THREE.Scene, target: THREE.WebGLRenderTarget | null) => {
+      this.renderer.setRenderTarget(target);
+      const done = this.renderer.compileAsync(scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      return done.catch(() => {});
+    };
+    // o que a cena não mostra, mas o quadro usa: as sombras (com a mesma luz, sem a névoa) e o pós-processamento
+    const { bloom, output } = this;
+    const shadows = new THREE.Scene().add(this.sun.clone(), this.hemi.clone(), ...shadowSamples(box));
+    const glow = new THREE.Scene();
+    if (bloom.enabled) for (const mat of [bloom.materialHighPassFilter, ...bloom.separableBlurMaterials, bloom.compositeMaterial, bloom.blendMaterial]) glow.add(new THREE.Mesh(box, mat));
+    output.material.defines = { SRGB_TRANSFER: '', ACES_FILMIC_TONE_MAPPING: '' };
+    const screen = new THREE.Scene().add(new THREE.Mesh(box, output.material));
     // com o alvo do pós-processamento ligado, que é onde a cena é desenhada: ele muda o shader
-    this.renderer.setRenderTarget(this.composer.renderTarget1);
-    const compiled = this.renderer.compileAsync(this.scene, this.camera);
-    this.renderer.setRenderTarget(null);
-    await compiled.catch(() => {});
+    const target = this.composer.renderTarget1;
+    await Promise.all([compile(this.scene, target), compile(shadows, target), compile(glow, target), compile(screen, null)]);
     box.dispose();
     early.removeFromParent();
     sample.dispose();
-    for (const p of Object.values(this.pools)) p.set('canteiro', []);
+    for (const p of Object.values(this.pools)) p.set('canteiro');
     if (this.disposed) return;
     this.lastT = performance.now();
     this.loop(this.lastT);
@@ -726,8 +772,6 @@ export class Scene3D {
     game.events = this.gameEvents();
     setLiveries(game.world.companies);
     this.unsubWorld?.();
-    this.dirtyBounds = null;
-    this.bridgesTouched.clear();
     this.unsubWorld = game.world.onTileChange((x, y) => this.markDirtyTile(x, y));
     this.rebuildWorldVisuals();
   }
@@ -739,98 +783,89 @@ export class Scene3D {
   }
 
   private markDirtyTile(x: number, y: number) {
-    const id = this.world.bridgeAt[this.world.idx(x, y)];
+    const i = this.world.idx(x, y);
+    this.touched.push(i);
+    const id = this.world.bridgeAt[i];
+    let [dx, dy] = [0, 0];
     if (id >= 0) {
       this.bridgesTouched.add(id);
       // o que passa embaixo muda os pilares e a viga do vão inteiro
       const { dir } = this.world.bridges[id];
-      const [dx, dy] = [Math.abs(EDGE_DX[dir]) * SPAN_MAX, Math.abs(EDGE_DY[dir]) * SPAN_MAX];
-      this.stretchDirty(Math.max(0, x - dx), Math.max(0, y - dy));
-      this.stretchDirty(Math.min(this.world.size - 1, x + dx), Math.min(this.world.size - 1, y + dy));
+      [dx, dy] = [Math.abs(EDGE_DX[dir]) * SPAN_MAX, Math.abs(EDGE_DY[dir]) * SPAN_MAX];
     }
-    this.stretchDirty(x, y);
+    const N = this.world.size - 1;
+    const area = { x0: Math.max(0, x - dx), y0: Math.max(0, y - dy), x1: Math.min(N, x + dx), y1: Math.min(N, y + dy) };
+    this.dirty ??= { all: { ...area }, ways: null };
+    stretch(this.dirty.all, area);
+    if (id >= 0) this.dirty.ways = stretch(this.dirty.ways, area);
   }
 
-  private stretchDirty(x: number, y: number) {
-    if (!this.dirtyBounds) {
-      this.dirtyBounds = { x0: x, y0: y, x1: x, y1: y };
-      return;
+  /**
+   * Fecha a lista do que mudou e separa o que mexe em ruas e trilhos (o que há ali agora ou o que havia): uma casa nova, que é quase
+   * tudo o que muda numa cidade, não refaz as vias do bloco.
+   */
+  private takeDirty(): Renewal | null {
+    const d = this.dirty;
+    const { size } = this.world;
+    for (const i of this.touched) {
+      const now = isWay(this.world, i);
+      if (d && (now || this.wayTiles[i])) {
+        const [x, y] = [i % size, Math.floor(i / size)];
+        d.ways = stretch(d.ways, { x0: x, y0: y, x1: x, y1: y });
+      }
+      this.wayTiles[i] = now ? 1 : 0;
     }
-    if (x < this.dirtyBounds.x0) this.dirtyBounds.x0 = x;
-    if (y < this.dirtyBounds.y0) this.dirtyBounds.y0 = y;
-    if (x > this.dirtyBounds.x1) this.dirtyBounds.x1 = x;
-    if (y > this.dirtyBounds.y1) this.dirtyBounds.y1 = y;
+    this.touched.length = 0;
+    this.dirty = null;
+    return d;
   }
 
   private clearChunks() {
-    for (const ch of this.networkChunks.values()) {
-      this.networkGroup.remove(ch.group);
-      ch.dispose();
-    }
-    this.networkChunks.clear();
-    for (const ch of this.sceneryChunks.values()) {
-      this.sceneryGroup.remove(ch.group);
-      ch.dispose();
-    }
-    this.sceneryChunks.clear();
-    this.chunkDetail.clear();
+    this.blocks.clear();
     for (const p of Object.values(this.pools)) p.clear();
   }
 
   /** Remonta um bloco: a via, o cenário ou os dois. */
   private rebuildChunk(cx: number, cy: number, part: 'network' | 'scenery' | 'both' = 'both') {
-    const key = `${cx}_${cy}`;
+    const block = this.blocks.at(cx, cy);
     const b = chunkBounds(cx, cy, this.world.size);
-    const level = this.chunkDetail.get(key);
+    const { level } = block;
 
     if (part !== 'scenery') {
-      const old = this.networkChunks.get(key);
-      if (old) {
-        this.networkGroup.remove(old.group);
-        old.dispose();
-      }
       const net = buildNetwork(this.world, this.tex, b);
-      this.networkChunks.set(key, net);
-      this.networkGroup.add(net.group);
       settle(net.group);
-      for (const [kind, list] of Object.entries(net.props)) this.pools[kind as PropKind].set(key, list);
+      block.put('network', net);
+      for (const [kind, list] of Object.entries(net.props)) this.pools[kind as PropKind].set(block.key, list);
       if (level !== undefined) net.setDetail(level);
     }
     if (part !== 'network') {
-      const old = this.sceneryChunks.get(key);
-      if (old) {
-        this.sceneryGroup.remove(old.group);
-        old.dispose();
-      }
       const sc = buildScenery(this.world, this.tex, this.terrain.sampleVisualY, b);
-      this.sceneryChunks.set(key, sc);
-      this.sceneryGroup.add(sc.group);
       settle(sc.group);
+      block.put('scenery', sc);
       if (level !== undefined) sc.setDetail(level);
-      this.far.invalidate(key);
+      this.far.invalidate(block);
     }
-    if (level === undefined) this.updateDetail(cx, cy);
+    if (level === undefined) this.updateDetail(block);
   }
 
   /** Escolhe o nível de detalhe do bloco pela distância até a câmera. */
-  private updateDetail(cx: number, cy: number) {
+  private updateDetail(block: Block) {
     const c = this.camera.position;
-    const x0 = cx * CHUNK_SIZE;
-    const z0 = cy * CHUNK_SIZE;
+    const x0 = block.cx * CHUNK_SIZE;
+    const z0 = block.cy * CHUNK_SIZE;
     const dx = Math.max(x0 - c.x, 0, c.x - x0 - CHUNK_SIZE);
     const dz = Math.max(z0 - c.z, 0, c.z - z0 - CHUNK_SIZE);
-    const d = Math.hypot(dx, c.y, dz);
-    const key = `${cx}_${cy}`;
-    const cur = this.chunkDetail.get(key);
+    const d = Math.sqrt(dx * dx + c.y * c.y + dz * dz);
+    const cur = block.level;
     // folga na volta: não fica trocando de nível com a câmera parada no limite
     const [near, far] = this.graphics.lod;
     const slack = (n: DetailLevel) => (cur !== undefined && cur < n ? 3 : 0);
     const level: DetailLevel = d < near + slack(1) ? 0 : d < far + slack(2) ? 1 : 2;
-    this.sceneryChunks.get(key)?.setClose(d < near * CLOSE_UP);
+    block.scenery?.setClose(d < near * CLOSE_UP);
     if (level === cur) return;
-    this.chunkDetail.set(key, level);
-    this.sceneryChunks.get(key)?.setDetail(level);
-    this.networkChunks.get(key)?.setDetail(level);
+    block.level = level;
+    block.scenery?.setDetail(level);
+    block.network?.setDetail(level);
   }
 
   /**
@@ -847,17 +882,17 @@ export class Scene3D {
       this.markDirtyTile(b.x1, b.y1);
     }
     this.bridgesTouched.clear();
-    if (this.dirtyBounds) this.restyleStations();
-    const d = this.dirtyBounds;
-    this.dirtyBounds = null;
+    if (this.dirty) this.restyleStations();
+    const d = this.takeDirty();
     if (!d) return;
     if (lazy) {
       this.areaQueue.push(d);
       // muita coisa mudou de uma vez (a aba ficou escondida): vira uma área só
-      if (this.areaQueue.length > 200) this.areaQueue = [this.areaQueue.reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }))];
+      if (this.areaQueue.length > 200) this.areaQueue = [this.areaQueue.reduce((a, b) => ({ all: stretch(a.all, b.all), ways: b.ways ? stretch(a.ways, b.ways) : a.ways }))];
     } else this.renewArea(d, false);
     if (updateLabels) this.buildLabels();
     this.life.invalidate();
+    if (!d.ways) return;
     this.cranes.invalidate();
     this.signalTimer = 0;
   }
@@ -878,36 +913,33 @@ export class Scene3D {
     }
   }
 
-  private renewArea(d: TileBounds, lazy: boolean) {
+  private renewArea({ all, ways }: Renewal, lazy: boolean) {
     const N = this.world.size;
-    const margin = 2;
-    const x0 = Math.max(0, d.x0 - margin);
-    const y0 = Math.max(0, d.y0 - margin);
-    const x1 = Math.min(N - 1, d.x1 + margin);
-    const y1 = Math.min(N - 1, d.y1 + margin);
-    this.terrain.updateArea({ x0, y0, x1, y1 });
+    const around = (d: TileBounds, by: number): TileBounds => ({ x0: Math.max(0, d.x0 - by), y0: Math.max(0, d.y0 - by), x1: Math.min(N - 1, d.x1 + by), y1: Math.min(N - 1, d.y1 + by) });
+    const area = around(all, 2);
+    this.terrain.updateArea(area);
     settle(this.terrain.group);
-    paintMinimap(this.world, this.minimapCanvas, this.relief, { x0, y0, x1, y1 });
-    this.minimapWays = null;
-    const chunksPerSide = Math.ceil(N / CHUNK_SIZE);
-    // a cerca da ferrovia depende do que há um pouco mais longe: na beirada, refaz também a via do bloco vizinho
-    const reach = 3;
-    const cx0 = Math.max(0, Math.floor((x0 - reach) / CHUNK_SIZE));
-    const cy0 = Math.max(0, Math.floor((y0 - reach) / CHUNK_SIZE));
-    const cx1 = Math.min(chunksPerSide - 1, Math.floor((x1 + reach) / CHUNK_SIZE));
-    const cy1 = Math.min(chunksPerSide - 1, Math.floor((y1 + reach) / CHUNK_SIZE));
-    for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) {
-        const c = chunkBounds(cx, cy, N);
-        const inside = c.x0 <= x1 && c.x1 >= x0 && c.y0 <= y1 && c.y1 >= y0;
-        for (const part of inside ? ['network', 'scenery'] : ['network']) {
-          if (lazy) this.rebuildQueue.add(`${cx}_${cy}_${part}`);
-          else this.rebuildQueue.delete(`${cx}_${cy}_${part}`);
+    this.repaintMinimap(area);
+    const renew = (d: TileBounds, part: 'network' | 'scenery') => {
+      const of = (t: number) => Math.floor(t / CHUNK_SIZE);
+      for (let cy = of(d.y0); cy <= of(d.y1); cy++) {
+        for (let cx = of(d.x0); cx <= of(d.x1); cx++) {
+          const key = `${cx}_${cy}_${part}`;
+          if (lazy) this.rebuildQueue.add(key);
+          else {
+            this.rebuildQueue.delete(key);
+            this.rebuildChunk(cx, cy, part);
+          }
         }
-        if (!lazy) this.rebuildChunk(cx, cy, inside ? 'both' : 'network');
       }
+    };
+    if (ways) {
+      this.minimapWays = null;
+      // a cerca da ferrovia depende do que há um pouco mais longe: na beirada, refaz também a via do bloco vizinho
+      renew(around(ways, 5), 'network');
     }
-    this.ground.invalidate({ x0: x0 - 2, y0: y0 - 2, x1: x1 + 2, y1: y1 + 2 });
+    renew(area, 'scenery');
+    this.ground.invalidate({ x0: area.x0 - 2, y0: area.y0 - 2, x1: area.x1 + 2, y1: area.y1 + 2 });
   }
 
   /** Um pedaço por quadro: primeiro o chão de cada área, depois ruas e casas dos blocos dela. */
@@ -930,33 +962,43 @@ export class Scene3D {
     this.restyleStations();
     this.terrain?.dispose();
     this.terrain = buildTerrain(this.world, this.tex);
-    const chunksPerSide = Math.ceil(this.world.size / CHUNK_SIZE);
+    this.blocks = new MapBlocks(this.world.size);
     this.far?.dispose();
-    this.far = new FarScenery(chunksPerSide);
-    this.worldRoot.add(this.terrain.group, this.networkGroup, this.sceneryGroup, this.far.group);
+    this.far = new FarScenery(this.blocks);
+    this.worldRoot.add(this.terrain.group, this.blocks.group, this.far.group);
     for (const p of Object.values(this.pools)) this.worldRoot.add(p.group);
     settle(this.terrain.group);
     // quem está em cima também precisa estar parado, senão tudo embaixo é refeito
-    for (const o of [this.scene, this.worldRoot, this.networkGroup, this.sceneryGroup, this.far.group]) o.matrixAutoUpdate = false;
-    for (let cy = 0; cy < chunksPerSide; cy++) {
-      for (let cx = 0; cx < chunksPerSide; cx++) this.rebuildChunk(cx, cy);
-    }
-    paintMinimap(this.world, this.minimapCanvas, this.relief);
+    for (const o of [this.scene, this.worldRoot, this.far.group]) o.matrixAutoUpdate = false;
+    settle(this.blocks.group);
+    for (const { cx, cy } of this.blocks.list) this.rebuildChunk(cx, cy);
+    this.repaintMinimap();
     this.minimapWays = null;
     this.buildLabels();
     this.applyLook();
     this.ground.reset(this.world);
     this.signalTimer = 0;
-    this.dirtyBounds = null;
+    this.dirty = null;
+    this.touched.length = 0;
+    this.bridgesTouched.clear();
+    this.wayTiles = Uint8Array.from(this.world.obj, (_, i) => (isWay(this.world, i) ? 1 : 0));
+  }
+
+  /** Repinta o chão dos mapas (só `area`, se vier). */
+  private repaintMinimap(area?: TileBounds) {
+    paintMinimap(this.world, this.minimapCanvas, this.relief, area);
+    this.minimapPainted++;
   }
 
   // ------------------------------------------------------------ labels & popups
 
-  private labelRects: { a: LabelAnchor; x: number; y: number; half: number; h: number }[] = [];
+  /** os que estão aparecendo, na ordem de prioridade */
+  private labelsShown: Label[] = [];
 
   private clearLabelNodes() {
-    for (const a of this.labelAnchors) a.el?.remove();
-    this.labelAnchors = [];
+    for (const a of this.labels) a.el.remove();
+    this.labels = [];
+    this.labelsShown.length = 0;
   }
 
   private buildLabels() {
@@ -977,8 +1019,19 @@ export class Scene3D {
         el.appendChild(sub);
       }
       this.labelsLayer.appendChild(el);
-      a.el = el;
-      this.labelAnchors.push(a);
+      this.labels.push({
+        ...a,
+        el,
+        w0: Math.max(a.text.length * a.size * 0.27, (a.sub?.length ?? 0) * 3.1) + (a.kind === 'town' ? 3 : 11),
+        h0: a.size * 1.15 + (a.sub ? 14 : 9),
+        reach: LABEL_REACH[a.kind],
+        route: false,
+        shown: false,
+        x: NaN,
+        y: NaN,
+        half: 0,
+        h: 0,
+      });
     };
 
     // a ordem é a prioridade quando dois letreiros disputam o mesmo lugar: cidades maiores primeiro
@@ -1021,12 +1074,13 @@ export class Scene3D {
   /** Numera os letreiros das estações que fazem parte da rota do veículo selecionado. */
   private markOrderLabels() {
     const orders = this.orderable(this.selectedKey)?.orders ?? [];
-    for (const a of this.labelAnchors) {
-      if (!a.el) continue;
+    for (const a of this.labels) {
       const nums = a.id.startsWith('st_')
         ? orders.flatMap((o, i) => (o.kind === 'station' && `st_${o.target}` === a.id ? [i + 1] : []))
         : [];
-      if (nums.length) a.el.dataset.order = nums.join('·');
+      a.route = nums.length > 0;
+      a.reach = a.route ? 320 : LABEL_REACH[a.kind];
+      if (a.route) a.el.dataset.order = nums.join('·');
       else delete a.el.dataset.order;
     }
   }
@@ -1041,48 +1095,53 @@ export class Scene3D {
     if (el.hidden === show) el.hidden = !show;
     if (!show) return;
     if (el.textContent !== v!.name) el.textContent = v!.name;
-    const sx = (this.projTmp.x * 0.5 + 0.5) * this.host.clientWidth;
-    const sy = (-this.projTmp.y * 0.5 + 0.5) * this.host.clientHeight;
+    const sx = (this.projTmp.x * 0.5 + 0.5) * this.viewW;
+    const sy = (-this.projTmp.y * 0.5 + 0.5) * this.viewH;
     el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+  }
+
+  /** Há lugar na tela para este letreiro? Se há, ele passa a ocupar esse lugar. */
+  private placeLabel(a: Label) {
+    if (this.camera.position.distanceToSquared(a.pos) >= a.reach * a.reach) return false;
+    const proj = this.projTmp.copy(a.pos).project(this.camera);
+    if (proj.z <= -1 || proj.z >= 1) return false;
+    const k = this.uiScale;
+    const x = (proj.x * 0.5 + 0.5) * this.viewW;
+    const y = (-proj.y * 0.5 + 0.5) * this.viewH;
+    const half = k * a.w0;
+    const h = k * a.h0;
+    if (y - h <= 62 * k || y >= this.viewH - 112 * k || x <= 40 || x >= this.viewW - 40) return false;
+    for (const r of this.labelsShown) {
+      if (Math.abs(r.x - x) <= r.half + half && y - h <= r.y + 2 && r.y - r.h <= y + 2) return false;
+    }
+    a.half = half;
+    a.h = h;
+    if (a.x !== x || a.y !== y) {
+      a.x = x;
+      a.y = y;
+      a.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    }
+    this.labelsShown.push(a);
+    return true;
   }
 
   private updateLabelsDOM(dt: number) {
     this.placeVehicleMark();
-    const width = this.host.clientWidth;
-    const height = this.host.clientHeight;
     const proj = this.projTmp;
 
-    if (!this.showLabels) {
-      this.labelsLayer.style.display = 'none';
-      this.labelRects.length = 0;
-    } else {
-      this.labelsLayer.style.display = '';
-      const placed = this.labelRects;
-      placed.length = 0;
-      const place = (a: LabelAnchor) => {
-        const el = a.el!;
-        proj.copy(a.pos).project(this.camera);
-        const d = this.camera.position.distanceTo(a.pos);
-        const maxD = el.dataset.order ? 320 : a.kind === 'town' ? 460 : a.kind === 'industry' ? 105 : 58;
-        const sx = (proj.x * 0.5 + 0.5) * width;
-        const sy = (-proj.y * 0.5 + 0.5) * height;
-        // tamanho estimado pelo texto: medir no DOM a cada quadro forçaria layout
-        const k = this.uiScale;
-        const half = k * (Math.max(a.text.length * a.size * 0.27, (a.sub?.length ?? 0) * 3.1) + (a.kind === 'town' ? 3 : 11));
-        const h = k * (a.size * 1.15 + (a.sub ? 14 : 9));
-        const inView = proj.z > -1 && proj.z < 1 && d < maxD && sy - h > 62 * k && sy < height - 112 * k && sx > 40 && sx < width - 40;
-        const free = inView && placed.every((r) => Math.abs(r.x - sx) > r.half + half || sy - h > r.y + 2 || r.y - r.h > sy + 2);
-        if (!free) {
-          if (el.style.display !== 'none') el.style.display = 'none';
-          return;
-        }
-        placed.push({ a, x: sx, y: sy, half, h });
-        if (el.style.display === 'none') el.style.display = '';
-        el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-      };
+    this.labelsShown.length = 0;
+    if (this.labelsLayer.hidden === this.showLabels) this.labelsLayer.hidden = !this.showLabels;
+    if (this.showLabels) {
       // paradas da rota selecionada têm preferência sobre qualquer outro letreiro
-      for (const a of this.labelAnchors) if (a.el?.dataset.order) place(a);
-      for (const a of this.labelAnchors) if (a.el && !a.el.dataset.order) place(a);
+      for (const route of [true, false]) {
+        for (const a of this.labels) {
+          if (a.route !== route) continue;
+          const show = this.placeLabel(a);
+          if (show === a.shown) continue;
+          a.shown = show;
+          a.el.style.display = show ? '' : 'none';
+        }
+      }
     }
 
     for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -1095,8 +1154,8 @@ export class Scene3D {
         continue;
       }
       proj.copy(p.pos).project(this.camera);
-      const sx = (proj.x * 0.5 + 0.5) * width;
-      const sy = (-proj.y * 0.5 + 0.5) * height - t * 38;
+      const sx = (proj.x * 0.5 + 0.5) * this.viewW;
+      const sy = (-proj.y * 0.5 + 0.5) * this.viewH - t * 38;
       p.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
       p.el.style.opacity = t < 0.7 ? '1' : String((1 - t) / 0.3);
     }
@@ -1929,7 +1988,7 @@ export class Scene3D {
     const r = this.renderer.domElement.getBoundingClientRect();
     const x = clientX - r.left;
     const y = clientY - r.top;
-    return this.labelRects.find((l) => Math.abs(l.x - x) <= l.half && y <= l.y && y >= l.y - l.h)?.a ?? null;
+    return this.labelsShown.find((l) => Math.abs(l.x - x) <= l.half && y <= l.y && y >= l.y - l.h) ?? null;
   }
 
   /** Tile para onde o clique aponta ao escolher destino: o letreiro vale pela estação dele. */
@@ -2324,8 +2383,8 @@ export class Scene3D {
   };
 
   private onResize = () => {
-    const w = this.host.clientWidth;
-    const h = Math.max(1, this.host.clientHeight);
+    const w = (this.viewW = this.host.clientWidth);
+    const h = (this.viewH = Math.max(1, this.host.clientHeight));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.applyLens();
@@ -2670,7 +2729,7 @@ export class Scene3D {
     const shoot = (r: number) => {
       this.renderer.setPixelRatio(r);
       this.composer.setPixelRatio(r);
-      this.composer.render();
+      this.draw();
     };
     shoot(ratio);
     this.renderer.domElement.toBlob((blob) => {
@@ -2684,6 +2743,12 @@ export class Scene3D {
     // a cópia já foi tirada: volta ao tamanho da tela no mesmo quadro, sem piscar
     if (ratio !== now) shoot(now);
     this.audio.play('shutter');
+  }
+
+  /** Desenha um quadro, só com os blocos do mapa que aparecem nele. */
+  private draw() {
+    this.blocks.look(this.camera);
+    this.composer.render();
   }
 
   setSpeed(v: number) {
@@ -2715,7 +2780,7 @@ export class Scene3D {
   /** Vista das alturas no mapa inteiro (chão, minimapa e mapa grande). */
   toggleRelief() {
     this.relief = !this.relief;
-    paintMinimap(this.world, this.minimapCanvas, this.relief);
+    this.repaintMinimap();
     this.updatePreview();
     this.emitUI();
   }
@@ -2947,9 +3012,12 @@ export class Scene3D {
   }
 
   private placeOf(key: string): { x: number; y: number; yWorld: number } | null {
-    const w = this.world;
     const v = this.orderable(key);
-    if (!v) return null;
+    return v ? this.whereIs(v) : null;
+  }
+
+  private whereIs(v: Orderable): { x: number; y: number; yWorld: number } {
+    const w = this.world;
     if (v instanceof Train) {
       const sp = v.sampleAt(w, v.head - 0.5);
       return { x: sp.x, y: sp.y, yWorld: bridgeVisualY(w, sp.x, sp.y, sp.z, sp.layer === LAYER_BRIDGE) };
@@ -3016,7 +3084,7 @@ export class Scene3D {
     for (const v of [...this.myTrains, ...this.myFleet]) {
       const train = v instanceof Train;
       const key = vehicleKey(v);
-      const p = this.vehiclePos(key)!;
+      const p = this.whereIs(v);
       const alert = v.state === 'broken' || (train && (v.state === 'crashed' || v.lost));
       const ahead = train ? v.sampleAt(w, v.head - 0.1) : null;
       const yaw = ahead ? Math.atan2(ahead.y - p.y, ahead.x - p.x) : (v as CompanyVehicle).pose().yaw;
@@ -3024,6 +3092,7 @@ export class Scene3D {
     }
     return {
       base: this.minimapCanvas,
+      painted: this.minimapPainted,
       ways: (this.minimapWays ??= mapWays(w)),
       size: w.size,
       x: this.controls.target.x,
@@ -3765,11 +3834,23 @@ export class Scene3D {
   private look = () => {
     if (this.motion.last === this.game.tick && !this.moved) return;
     this.moved = false;
-    this.motion.record(this.game.tick, (into) => this.readBodies(into));
+    this.motion.record(this.game.tick, (slot) => this.readBodies(slot));
   };
 
-  private readBodies(into: Map<string, Body>) {
+  private readBodies(slot: Slot) {
     const w = this.world;
+    const put = (id: string, kind: string, x: number, y: number, z: number, yaw: number, hidden: boolean, scale = 1, roll = 0, owner = 0) => {
+      const b = slot(id);
+      b.kind = kind;
+      b.x = x;
+      b.y = y;
+      b.z = z;
+      b.yaw = yaw;
+      b.hidden = hidden;
+      b.scale = scale;
+      b.roll = roll;
+      b.owner = owner;
+    };
     for (const t of this.trains) {
       const poses = t.poses(w);
       for (let k = 0; k < poses.length; k++) {
@@ -3777,17 +3858,17 @@ export class Scene3D {
         const n = this.carId(t.consist[k]);
         // destroços: vagões tombados para os dois lados
         const roll = t.state === 'crashed' ? (n % 2 ? 1 : -1) * (0.35 + (n % 3) * 0.22) : 0;
-        into.set(`t${t.id}_${n}`, { kind: p.kind, x: p.x, y: bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, z: p.y, yaw: p.yaw, hidden: p.hidden, scale: p.scale, roll, owner: 0 });
+        put(`t${t.id}_${n}`, p.kind, p.x, bridgeVisualY(w, p.x, p.y, p.z, p.layer === LAYER_BRIDGE) + TRAIN_LIFT, p.y, p.yaw, p.hidden, p.scale, roll);
       }
     }
     const road = (id: string, c: RoadVehicle, owner: number) => {
       const p = c.pose();
-      into.set(id, { kind: c.look, x: p.x, y: bridgeVisualY(w, p.x, p.y, c.zAt(w, p.x, p.y), c.onBridge >= 0) + ROAD_LIFT, z: p.y, yaw: p.yaw, hidden: !!c.hidden, scale: 1, roll: 0, owner });
+      put(id, c.look, p.x, bridgeVisualY(w, p.x, p.y, c.zAt(w, p.x, p.y), c.onBridge >= 0) + ROAD_LIFT, p.y, p.yaw, !!c.hidden, 1, 0, owner);
     };
     for (const c of this.cars) road(`c${c.id}`, c, 0);
     for (const v of this.fleet) road(`r${v.id}`, v, v.owner);
     // pontos que a câmera e a plaquinha acompanham: sem modelo
-    const point = (id: string, at: Spot) => into.set(id, { kind: '', x: at.x, y: at.y, z: at.z, yaw: at.yaw, hidden: true, scale: 1, roll: 0, owner: 0 });
+    const point = (id: string, at: Spot) => put(id, '', at.x, at.y, at.z, at.yaw, true);
     for (const key of new Set([this.followKey, this.selectedKey, this.rideKey])) {
       const p = key && this.placeOf(key);
       if (p) point(`@${key}`, { x: p.x, y: p.yWorld, z: p.y, yaw: 0 });
@@ -3800,12 +3881,12 @@ export class Scene3D {
   }
 
   /** Põe o modelo no lugar. `heading` = rumo exato no mapa (radianos): vem da mesma curva em que a via é desenhada. */
-  private syncVehicle(id: string, { kind, x, z: y, y: yWorld, yaw: heading, roll, scale, owner }: Body, hidden: boolean, dt: number) {
+  private syncVehicle(id: string, { kind, x, z: y, y: yWorld, yaw: heading, roll, scale, owner }: Readonly<Body>, hidden: boolean, dt: number) {
     let v = this.vehPoses.get(id);
     if (!v) this.vehPoses.set(id, (v = { x, y, z: yWorld, pitch: 0, run: 0, hidden }));
     const dx = x - v.x;
     const dz = y - v.y;
-    const dist = Math.hypot(dx, dz);
+    const dist = Math.sqrt(dx * dx + dz * dz);
     if (dist > 0.0004 && dist < 0.8) {
       const way = dx * Math.cos(heading) + dz * Math.sin(heading) < 0 ? -1 : 1;
       v.run += dist * way;
@@ -3816,7 +3897,7 @@ export class Scene3D {
     v.y = y;
     v.z = yWorld;
     v.hidden = hidden;
-    if (hidden) return;
+    if (hidden || !this.vehicles.sees(x, yWorld, y)) return;
     this.vehMatrix.makeRotationFromEuler(this.vehEuler.set(roll, -heading, v.pitch, 'YXZ')).setPosition(x, yWorld, y);
     if (scale < 1) this.vehMatrix.scale(this.vehScale.setScalar(scale));
     this.vehicles.add(kind, this.vehMatrix, v.run, owner);
@@ -3965,14 +4046,15 @@ export class Scene3D {
   private syncVehicles(dt: number) {
     this.vehicles.begin(this.camera);
     const cam = this.camera.position;
-    for (const id of this.motion.ids) {
-      const b = this.motion.at(id)!;
-      if (!b.kind) continue;
-      const far = id[0] === 'c' && Math.hypot(b.x - cam.x, cam.y, b.z - cam.z) > CAR_VIEW_DIST;
+    let n = 0;
+    this.motion.each((id, b) => {
+      if (!b.kind) return;
+      n++;
+      const far = id[0] === 'c' && (b.x - cam.x) ** 2 + cam.y ** 2 + (b.z - cam.z) ** 2 > CAR_VIEW_DIST ** 2;
       this.syncVehicle(id, b, b.hidden || far, dt);
-    }
+    });
     this.vehicles.end();
-    for (const id of this.vehPoses.keys()) if (!this.motion.has(id)) this.vehPoses.delete(id);
+    if (this.vehPoses.size !== n) for (const id of this.vehPoses.keys()) if (!this.motion.has(id)) this.vehPoses.delete(id);
   }
 
   private loop = (now: number) => {
@@ -4018,17 +4100,16 @@ export class Scene3D {
     this.cranes.update(w, this.trains, this.life, this.camera, dt * Math.min(this.speed, 2.5));
     this.life.update(w, this.camera, this.lifeClock, dt, night > 0.5);
     this.birds.update(this.speed ? dt : 0, this.camera, this.controls.target, night, this.terrain.sampleVisualY);
-    for (const [key, sc] of this.sceneryChunks) if (this.chunkDetail.get(key)! < 2) for (const s of sc.spinners) this.spinners.add(s, this.lifeClock);
+    for (const b of this.blocks.list) if (b.level! < 2) for (const s of b.scenery!.spinners) this.spinners.add(s, this.lifeClock);
     this.spinners.commit();
 
     this.signalTimer -= dt;
-    if (this.signalTimer <= 0 && this.networkChunks.size) {
+    if (this.signalTimer <= 0) {
       this.signalTimer = 0.2;
       const closed = closedSignals(w, this.trains);
-      for (const net of this.networkChunks.values()) net.updateSignals(closed);
+      for (const b of this.blocks.list) b.network!.updateSignals(closed);
     }
-    for (const net of this.networkChunks.values()) net.updateCrossings(w.closedCrossings, this.elapsed);
-
+    for (const b of this.blocks.list) b.network!.updateCrossings(w.closedCrossings, this.elapsed);
 
     const farFrom = (x: number, z: number) => Math.hypot(x - this.camera.position.x, this.camera.position.y, z - this.camera.position.z);
     this.smokeTimer -= simDt;
@@ -4090,8 +4171,8 @@ export class Scene3D {
     this.chimneyTimer -= lifeDt;
     if (this.chimneyTimer <= 0 && lifeDt > 0) {
       this.chimneyTimer = 0.16;
-      for (const sc of this.sceneryChunks.values()) {
-        for (const ch of sc.chimneys) if (Math.random() < 0.65 && farFrom(ch.x, ch.z) < SMOKE_DIST) this.smoke.chimney(ch.x, ch.y, ch.z, ch.size, ch.color);
+      for (const b of this.blocks.list) {
+        for (const ch of b.scenery!.chimneys) if (Math.random() < 0.65 && farFrom(ch.x, ch.z) < SMOKE_DIST) this.smoke.chimney(ch.x, ch.y, ch.z, ch.size, ch.color);
       }
     }
 
@@ -4208,14 +4289,13 @@ export class Scene3D {
     const at = this.tool === 'pan' ? null : this.hoverTile ?? (heights ? this.viewTile : null);
     updateRelief(dt, this.relief && !plain, at && { x: at.fx, y: at.fy, radius: reach, force: heights ? 1 : 0.5 }, (1 - p.night * 0.3) / p.exposure);
     this.routeOverlay.update(this.elapsed, dist);
-    const side = Math.ceil(w.size / CHUNK_SIZE);
-    for (let cy = 0; cy < side; cy++) for (let cx = 0; cx < side; cx++) this.updateDetail(cx, cy);
-    this.far.update(this.sceneryChunks, (key) => this.chunkDetail.get(key) === 2);
+    for (const b of this.blocks.list) this.updateDetail(b);
+    this.far.update();
     for (const pool of Object.values(this.pools)) pool.flush();
     // em primeira pessoa se vê longe: a sombra cobre um pedaço maior do que a distância até o alvo pede
     this.aimShadow(riding ? Math.max(dist, 24) : dist);
 
-    this.composer.render();
+    this.draw();
     this.hear();
     this.updateLabelsDOM(dt);
 

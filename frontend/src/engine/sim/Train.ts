@@ -741,6 +741,12 @@ export class Train {
     return { x, y, z: trackZ(w, s, t), layer: s.layer };
   }
 
+  /** Só a altura a uma distância d. */
+  private zAt(w: World, d: number) {
+    const { s, t } = this.locate(d);
+    return trackZ(w, s, t);
+  }
+
   /** Distância (desde o início de segs) do centro do veículo i. */
   carCenter(i: number) {
     return this.head - i * CAR_SPACING - CAR_LEN / 2;
@@ -791,8 +797,8 @@ export class Train {
     for (let i = 0; i < this.consist.length; i++) {
       const car = this.consist[i];
       const d = this.carCenter(i);
-      const z1 = this.sampleAt(w, d + 0.15).z;
-      const z0 = this.sampleAt(w, d - 0.15).z;
+      const z1 = this.zAt(w, d + 0.15);
+      const z0 = this.zAt(w, d - 0.15);
       if (z1 === z0) continue;
       let m = CAR_SPECS[car.spec].weight;
       if (car.hold) m += car.hold.amount * CARGO_WEIGHT[car.hold.cargo];
@@ -862,12 +868,13 @@ export class Train {
 
 // ------------------------------------------------------------ curvas
 
-/** Rumo (0–7, passos de 45°) de quem percorre o trecho. */
-function headingOf(s: Seg) {
-  const a = EDGE_MID[s.from];
-  const b = EDGE_MID[s.to];
+/** Rumo (0–7, passos de 45°) de quem entra por uma borda e sai por outra: índice = entrada × 4 + saída. */
+const HEADINGS = Array.from({ length: 16 }, (_, k) => {
+  const a = EDGE_MID[k >> 2];
+  const b = EDGE_MID[k & 3];
   return ((Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 4)) % 8) + 8) % 8;
-}
+});
+const headingOf = (s: Seg) => HEADINGS[s.from * 4 + s.to];
 
 /** Mudança de rumo entre dois trechos seguidos, em passos de 45° (com sinal). */
 function turnBetween(a: Seg, b: Seg) {
@@ -889,6 +896,9 @@ function curveLimit(L: Seg[], k: number) {
 
 /** Velocidade máxima agora considerando as curvas sob o trem e as próximas (com distância para frear). */
 function curveTarget(t: Train) {
+  // num só rumo não há curva nenhuma: o mais comum
+  const way = headingOf(t.segs[0]);
+  if (t.segs.every((s) => headingOf(s) === way) && t.ahead.every((s) => headingOf(s) === way)) return Infinity;
   const L = t.ahead.length ? [...t.segs, ...t.ahead] : t.segs;
   const f = t.segs.length - 1;
   let target = Infinity;
@@ -1291,38 +1301,53 @@ export function carPoints(w: World, t: Train): CarPoint[] {
 
 const HIT = 0.36;
 
-/** Pares de trens que se tocaram (trilhos sem sinais, cruzamentos...). */
+/** Um trem fora do depósito, visto pela busca de colisões: a ponta, o comprimento e, se alguém chega perto, os vagões e a caixa que os contém. */
+interface Body {
+  t: Train;
+  x: number;
+  y: number;
+  length: number;
+  cars: CarPoint[] | null;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Pares de trens que se tocaram (trilhos sem sinais, cruzamentos...). Compara do mais barato ao mais caro: pontas, caixas e só então os vagões. */
 export function findCollisions(w: World, trains: readonly Train[]): [Train, Train][] {
   const out: [Train, Train][] = [];
-  const pts = new Map<Train, CarPoint[]>();
-  const get = (t: Train) => {
-    let p = pts.get(t);
-    if (!p) pts.set(t, (p = carPoints(w, t)));
-    return p;
+  const bodies: Body[] = [];
+  for (const t of trains) {
+    if (t.inDepot) continue;
+    const [x, y] = t.pointAt(t.head);
+    bodies.push({ t, x, y, length: t.length, cars: null, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+  }
+  const carsOf = (b: Body) => {
+    if (b.cars) return b.cars;
+    b.cars = carPoints(w, b.t);
+    for (const p of b.cars) {
+      b.x0 = Math.min(b.x0, p.x);
+      b.x1 = Math.max(b.x1, p.x);
+      b.y0 = Math.min(b.y0, p.y);
+      b.y1 = Math.max(b.y1, p.y);
+    }
+    return b.cars;
   };
-  for (let a = 0; a < trains.length; a++) {
-    const A = trains[a];
-    if (A.inDepot) continue;
-    const ha = A.pointAt(A.head);
-    for (let b = a + 1; b < trains.length; b++) {
-      const B = trains[b];
-      if (B.inDepot) continue;
-      if (A.state === 'crashed' && B.state === 'crashed') continue;
-      const hb = B.pointAt(B.head);
-      if (Math.abs(ha[0] - hb[0]) + Math.abs(ha[1] - hb[1]) > A.length + B.length + 1.5) continue;
-      let hit = false;
-      for (const p of get(A)) {
-        if (p.layer === LAYER_DEPOT) continue;
-        for (const q of get(B)) {
-          if (q.layer !== p.layer || Math.abs(q.z - p.z) > 0.6) continue;
-          if ((p.x - q.x) ** 2 + (p.y - q.y) ** 2 < HIT * HIT) {
-            hit = true;
-            break;
-          }
-        }
-        if (hit) break;
-      }
-      if (hit) out.push([A, B]);
+  for (let a = 0; a < bodies.length; a++) {
+    const A = bodies[a];
+    for (let b = a + 1; b < bodies.length; b++) {
+      const B = bodies[b];
+      if (Math.abs(A.x - B.x) + Math.abs(A.y - B.y) > A.length + B.length + 1.5) continue;
+      if (A.t.state === 'crashed' && B.t.state === 'crashed') continue;
+      const ps = carsOf(A);
+      const qs = carsOf(B);
+      if (A.x0 - B.x1 > HIT || B.x0 - A.x1 > HIT || A.y0 - B.y1 > HIT || B.y0 - A.y1 > HIT) continue;
+      const touch = ps.some(
+        (p) =>
+          p.layer !== LAYER_DEPOT && qs.some((q) => q.layer === p.layer && (p.x - q.x) ** 2 + (p.y - q.y) ** 2 < HIT * HIT && Math.abs(q.z - p.z) <= 0.6),
+      );
+      if (touch) out.push([A.t, B.t]);
     }
   }
   return out;

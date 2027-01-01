@@ -28,27 +28,49 @@ const SPIN = 1.5;
 /** instantes guardados: a 4× a tela pode vir uns 25 passos atrás de um mundo compartilhado */
 const KEEP = 36;
 
+/** Devolve o registro de `id` no passo que está sendo anotado, para ser preenchido por inteiro. */
+export type Slot = (id: string) => Body;
+
+interface Noted extends Body {
+  /** em que anotação foi escrito: quem ficou para trás não existe mais */
+  round: number;
+}
+
 interface Frame {
   tick: number;
-  bodies: Map<string, Body>;
+  bodies: Map<string, Noted>;
 }
+
+const blank = (): Noted => ({ x: 0, y: 0, z: 0, yaw: 0, kind: '', hidden: true, scale: 1, roll: 0, owner: 0, round: 0 });
 
 export class Motion {
   private frames: Frame[] = [];
   private from: Frame | null = null;
   private to: Frame | null = null;
   private k = 1;
+  private round = 0;
+  private now: Body = blank();
 
-  /** Anota onde tudo está no passo `tick`. `read` preenche o mapa; chamar de novo no mesmo passo corrige o que foi anotado. */
-  record(tick: number, read: (into: Map<string, Body>) => void) {
+  /**
+   * Anota onde tudo está no passo `tick`; chamar de novo no mesmo passo corrige o que foi anotado. São centenas de veículos, 20 vezes
+   * por segundo: os registros de um passo antigo são reaproveitados no novo.
+   */
+  record(tick: number, read: (slot: Slot) => void) {
     let f = this.frames[this.frames.length - 1];
     if (f?.tick !== tick) {
       const old = this.frames.length >= KEEP ? this.frames.shift() : undefined;
       f = { tick, bodies: old?.bodies ?? new Map() };
       this.frames.push(f);
     }
-    f.bodies.clear();
-    read(f.bodies);
+    const { bodies } = f;
+    const round = ++this.round;
+    read((id) => {
+      let b = bodies.get(id);
+      if (!b) bodies.set(id, (b = blank()));
+      b.round = round;
+      return b;
+    });
+    for (const [id, b] of bodies) if (b.round !== round) bodies.delete(id);
   }
 
   /** Último passo anotado. */
@@ -71,23 +93,40 @@ export class Motion {
     this.from = this.to = null;
   }
 
-  get ids(): Iterable<string> {
-    return this.to?.bodies.keys() ?? [];
-  }
-
   has(id: string) {
     return !!this.to?.bodies.has(id);
   }
 
+  /** Cada coisa, onde está agora. O `Body` é sempre o mesmo objeto: vale só durante a chamada. */
+  each(see: (id: string, b: Readonly<Body>) => void) {
+    this.to?.bodies.forEach((b, id) => see(id, this.between(id, b, this.now)));
+  }
+
   at(id: string): Body | undefined {
     const b = this.to?.bodies.get(id);
-    const a = this.from?.bodies.get(id);
-    if (!a || !b || a === b || this.k >= 1) return b;
-    const reach = JUMP + JUMP_PER_TICK * (this.to!.tick - this.from!.tick);
+    return b && { ...this.between(id, b, this.now) };
+  }
+
+  /** Onde está entre um passo e o outro: o próprio `b`, se não há o que misturar, ou `out`. */
+  private between(id: string, b: Body, out: Body) {
+    const { from, to, k } = this;
+    if (k >= 1 || from === to) return b;
+    const a = from!.bodies.get(id);
+    if (!a) return b;
+    const reach = JUMP + JUMP_PER_TICK * (to!.tick - from!.tick);
     if (Math.abs(b.x - a.x) + Math.abs(b.z - a.z) > reach) return b;
-    const turn = Math.atan2(Math.sin(b.yaw - a.yaw), Math.cos(b.yaw - a.yaw));
+    let turn = b.yaw - a.yaw;
+    if (Math.abs(turn) > Math.PI) turn = Math.atan2(Math.sin(turn), Math.cos(turn));
     if (Math.abs(turn) > SPIN) return b;
-    const { k } = this;
-    return { ...b, x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + turn * k };
+    out.kind = b.kind;
+    out.hidden = b.hidden;
+    out.scale = b.scale;
+    out.roll = b.roll;
+    out.owner = b.owner;
+    out.x = a.x + (b.x - a.x) * k;
+    out.y = a.y + (b.y - a.y) * k;
+    out.z = a.z + (b.z - a.z) * k;
+    out.yaw = a.yaw + turn * k;
+    return out;
   }
 }

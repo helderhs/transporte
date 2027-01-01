@@ -6,7 +6,7 @@ import type { World } from '@engine/world/World';
 import type { TileBounds } from './dispose';
 import { freightBack, freightTile, isFreightStation, stationTurned } from './freight';
 import { companyMaterial, OWN } from './livery';
-import { StripBuilder, type PathPoint } from './strips';
+import { type Band, type PathPoint, StripBuilder } from './strips';
 import { ELEV } from './terrain';
 
 /**
@@ -41,8 +41,39 @@ interface Way {
   y: number;
   owner: number;
   curve: TrackCurve;
-  /** eixo da via, em trechos retos: x, y, dx, dy */
-  line: { x: number; y: number; dx: number; dy: number }[];
+  /** eixo da via, em trechos retos */
+  line: Stretch[];
+  /** as vias do mesmo dono em volta que podem tomar o lugar da cerca desta (ela mesma inclusive) */
+  rivals: Way[] | null;
+}
+
+interface Stretch {
+  x: number;
+  y: number;
+  /** até o fim do trecho, e o quadrado do comprimento */
+  ex: number;
+  ey: number;
+  ll: number;
+  /** o rumo dele, e a que distância a cerca passa */
+  dx: number;
+  dy: number;
+  offset: number;
+}
+
+/** O eixo de uma curva em `n` trechos retos. */
+function stretches(curve: TrackCurve, n: number): Stretch[] {
+  const out: Stretch[] = [];
+  let a = curveAt(curve, 0);
+  for (let k = 1; k <= n; k++) {
+    const b = curveAt(curve, k / n);
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const ll = ex * ex + ey * ey;
+    const l = Math.sqrt(ll);
+    out.push({ x: a.x, y: a.y, ex, ey, ll, dx: ex / l, dy: ey / l, offset: offsetAt(ex / l, ey / l) });
+    a = b;
+  }
+  return out;
 }
 
 interface FencePoint extends PathPoint {
@@ -66,9 +97,11 @@ interface Run {
   group: Run;
 }
 
+const reach = (a: FencePoint, b: FencePoint) => Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z));
+
 function measure({ points }: { points: FencePoint[] }) {
   let length = 0;
-  for (let k = 1; k < points.length; k++) length += Math.hypot(points[k].x - points[k - 1].x, points[k].z - points[k - 1].z);
+  for (let k = 1; k < points.length; k++) length += reach(points[k - 1], points[k]);
   return length;
 }
 
@@ -85,18 +118,22 @@ function groupOf(r: Run): Run {
 
 const offsetAt = (dx: number, dy: number) => OFFSET_DIAGONAL + (OFFSET - OFFSET_DIAGONAL) * Math.abs(dx * dx - dy * dy);
 
+type XY = TrackCurve['a'];
+const follows = (p: XY, t: XY, q: XY, u: XY) => Math.abs(p[0] - q[0]) < 0.01 && Math.abs(p[1] - q[1]) < 0.01 && Math.abs(t[0] * u[0] + t[1] * u[1]) > 0.97;
+/** A ponta p, que chega no rumo t, emenda de frente numa das pontas da curva? */
+const meets = (p: XY, t: XY, c: TrackCurve) => follows(p, t, c.a, c.t0) || follows(p, t, c.b, c.t1);
+
 /** A via b é a continuação suave da a, no tile seguinte? (numa dobra em ângulo reto não: a cerca de dentro se cruzaria) */
 function continues(a: Way, b: Way) {
   if (a.x === b.x && a.y === b.y) return false;
-  const [ax, ay, bx, by] = [a, b].flatMap(({ curve: c }) => [(c.b[0] - c.a[0]) / c.len, (c.b[1] - c.a[1]) / c.len]);
-  if (Math.abs(ax * bx + ay * by) < 0.3) return false;
-  for (const [p, t] of [[a.curve.a, a.curve.t0], [a.curve.b, a.curve.t1]]) {
-    for (const [q, u] of [[b.curve.a, b.curve.t0], [b.curve.b, b.curve.t1]]) {
-      if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01 && Math.abs(t[0] * u[0] + t[1] * u[1]) > 0.97) return true;
-    }
-  }
-  return false;
+  const c = a.curve;
+  const d = b.curve;
+  if (!meets(c.a, c.t0, d) && !meets(c.b, c.t1, d)) return false;
+  const along = ((c.b[0] - c.a[0]) / c.len) * ((d.b[0] - d.a[0]) / d.len) + ((c.b[1] - c.a[1]) / c.len) * ((d.b[1] - d.a[1]) / d.len);
+  return Math.abs(along) >= 0.3;
 }
+
+const NO_WAYS: Way[] = [];
 
 /** As vias de um pedaço do mapa e o traçado das cercas em volta delas. */
 class Yard {
@@ -106,51 +143,49 @@ class Yard {
 
   at(x: number, y: number): Way[] {
     const { w } = this;
-    if (!w.inside(x, y)) return [];
+    if (!w.inside(x, y)) return NO_WAYS;
     const i = w.idx(x, y);
+    if (!w.track[i]) return NO_WAYS;
     let list = this.ways.get(i);
     if (list) return list;
     list = [];
     for (let p = 0; p < 6; p++) {
       if (!(w.track[i] & bit(p))) continue;
       const curve = trackCurve(w, x, y, PIECE_EDGES[p][0], PIECE_EDGES[p][1]);
-      const n = curve.curved ? 12 : 1;
-      list.push({ x, y, owner: w.railOwner[i], curve, line: Array.from({ length: n + 1 }, (_, k) => curveAt(curve, k / n)) });
+      list.push({ x, y, owner: w.railOwner[i], curve, line: stretches(curve, curve.curved ? 12 : 1), rivals: null });
     }
     this.ways.set(i, list);
     return list;
   }
 
+  /** As vias que podem estar perto demais da cerca de `own`: ela passa no máximo a um tile dela. */
+  private rivalsOf(own: Way): Way[] {
+    if (own.rivals) return own.rivals;
+    const list: Way[] = [];
+    for (let y = own.y - 2; y <= own.y + 2; y++) {
+      for (let x = own.x - 2; x <= own.x + 2; x++) for (const way of this.at(x, y)) if (way.owner === own.owner && !continues(own, way)) list.push(way);
+    }
+    return (own.rivals = list);
+  }
+
   /** O ponto (px, pz), com o lado de fora em (nx, nz), está na borda da ferrovia (e não no meio dela)? */
-  private outer(own: Way, px: number, pz: number, nx: number, nz: number) {
-    const tx = Math.floor(px);
-    const ty = Math.floor(pz);
-    for (let y = ty - 1; y <= ty + 1; y++) {
-      for (let x = tx - 1; x <= tx + 1; x++) {
-        // o tile inteiro está longe demais para importar
-        if (Math.hypot(Math.max(x - px, 0, px - x - 1), Math.max(y - pz, 0, pz - y - 1)) >= TOGETHER) continue;
-        for (const way of this.at(x, y)) {
-          if (way.owner !== own.owner || continues(own, way)) continue;
-          for (let k = 1; k < way.line.length; k++) {
-            const a = way.line[k - 1];
-            const b = way.line[k];
-            const ex = b.x - a.x;
-            const ey = b.y - a.y;
-            const t = Math.max(0, Math.min(1, ((px - a.x) * ex + (pz - a.y) * ey) / (ex * ex + ey * ey)));
-            const qx = a.x + ex * t - px;
-            const qy = a.y + ey * t - pz;
-            const d = Math.hypot(qx, qy);
-            if (d >= TOGETHER) continue;
-            const l = Math.hypot(ex, ey);
-            const dx = ex / l;
-            const dy = ey / l;
-            const along = Math.abs(dx * nz - dy * nx);
-            // com a própria via só se a curva for tão fechada que a cerca se dobraria
-            if (d < offsetAt(dx, dy) * (way === own ? 0.8 : 1) - EPS) return false;
-            // do outro lado da cerca corre uma via irmã, quase paralela: as duas dividem o mesmo terreno
-            if (qx * nx + qy * nz > d * 0.5 && along > 0.88) return false;
-          }
-        }
+  private outer(own: Way, { x: px, z: pz, nx, nz }: FencePoint) {
+    for (const way of this.rivalsOf(own)) {
+      // o tile inteiro está longe demais para importar
+      const fx = Math.max(way.x - px, 0, px - way.x - 1);
+      const fy = Math.max(way.y - pz, 0, pz - way.y - 1);
+      if (fx * fx + fy * fy >= TOGETHER * TOGETHER) continue;
+      // com a própria via só se a curva for tão fechada que a cerca se dobraria
+      const share = way === own ? 0.8 : 1;
+      for (const s of way.line) {
+        const t = Math.max(0, Math.min(1, ((px - s.x) * s.ex + (pz - s.y) * s.ey) / s.ll));
+        const qx = s.x + s.ex * t - px;
+        const qy = s.y + s.ey * t - pz;
+        const d = Math.sqrt(qx * qx + qy * qy);
+        if (d >= TOGETHER) continue;
+        if (d < s.offset * share - EPS) return false;
+        // do outro lado da cerca corre uma via irmã, quase paralela: as duas dividem o mesmo terreno
+        if (qx * nx + qy * nz > d * 0.5 && Math.abs(s.dx * nz - s.dy * nx) > 0.88) return false;
       }
     }
     return true;
@@ -185,18 +220,17 @@ class Yard {
       const steps = way.curve.curved ? 12 : 8;
       for (const side of [-1, 1]) {
         if (wall && (way.line[0].dx * wall[1] - way.line[0].dy * wall[0]) * side > 0.5) continue;
+        /** ainda sem a altura, que só se mede no que fica (`set`) */
         const point = (t: number): FencePoint => {
           const q = curveAt(way.curve, t);
           const nx = -q.dy * side;
           const nz = q.dx * side;
           const d = platform ? PLATFORM_OFFSET : offsetAt(q.dx, q.dy);
-          const px = q.x + nx * d;
-          const pz = q.y + nz * d;
-          return { x: px, z: pz, nx, nz, s: 0, y: this.ground(px, pz) + (platform ? PLATFORM_TOP : 0) };
+          return { x: q.x + nx * d, z: q.y + nz * d, nx, nz, s: 0, y: 0 };
         };
-        const keep = (t: number) => {
-          const p = point(t);
-          return this.outer(way, p.x, p.z, p.nx, p.nz);
+        const set = (p: FencePoint) => {
+          p.y = this.ground(p.x, p.z) + (platform ? PLATFORM_TOP : 0);
+          return p;
         };
         let cur: FencePoint[] | null = null;
         const close = () => {
@@ -207,21 +241,22 @@ class Yard {
         const edge = (inside: number, outside: number) => {
           for (let k = 0; k < 7; k++) {
             const m = (inside + outside) / 2;
-            if (keep(m)) inside = m;
+            if (this.outer(way, point(m))) inside = m;
             else outside = m;
           }
-          return inside;
+          return set(point(inside));
         };
         let was = false;
         let last = t0;
         for (let k = 0; k <= steps; k++) {
           const t = t0 + (k / steps) * (t1 - t0);
-          const now = keep(t);
+          const p = point(t);
+          const now = this.outer(way, p);
           if (now) {
-            if (!cur) cur = k && !was ? [point(edge(t, last))] : [];
-            cur.push(point(t));
+            if (!cur) cur = k && !was ? [edge(t, last)] : [];
+            cur.push(set(p));
           } else if (was) {
-            cur!.push(point(edge(last, t)));
+            cur!.push(edge(last, t));
             close();
           }
           was = now;
@@ -255,8 +290,8 @@ function simplify(points: FencePoint[]) {
     const a = out[out.length - 1];
     const p = points[k];
     const b = points[k + 1];
-    const la = Math.hypot(p.x - a.x, p.z - a.z);
-    const lb = Math.hypot(b.x - p.x, b.z - p.z);
+    const la = reach(a, p);
+    const lb = reach(p, b);
     if (la < 1e-4) continue;
     const bend = Math.abs((p.x - a.x) * (b.z - p.z) - (p.z - a.z) * (b.x - p.x)) / (la * lb || 1);
     const dip = Math.abs((p.y - a.y) / la - (b.y - p.y) / (lb || 1));
@@ -269,38 +304,40 @@ function simplify(points: FencePoint[]) {
 const DOWN = -0.06;
 
 /** Barra de seção retangular ao longo da cerca (meia largura h, de y0 a y1). */
-function bar(b: StripBuilder, path: PathPoint[], h: number, y0: number, y1: number, tint: THREE.Color) {
+function bar(h: number, y0: number, y1: number, tint: THREE.Color): Band[] {
   const at = (o: number, y: number): [number, number, number] => [o, y, 0];
-  for (const [from, to] of [
+  return [
     [at(-h, y0), at(-h, y1)],
     [at(-h, y1), at(h, y1)],
     [at(h, y1), at(h, y0)],
-  ]) {
-    b.band(path, { from, to, tintFrom: tint, tintTo: tint });
-  }
+  ].map(([from, to]) => ({ from, to, tintFrom: tint, tintTo: tint }));
 }
+const RAIL_BARS = bar(RAIL.half, RAIL.y0, RAIL.y1, OWN);
+/** de longe: mais larga que a travessa; fina assim, sumiria antes de dar para reconhecer a cor */
+const FAR_BARS = bar(0.034, 0.06, RAIL.y1, OWN);
 
 /** Poste quadrado de meia largura h, alinhado à cerca. */
 function post(b: StripBuilder, p: FencePoint, h: number, y0: number, y1: number, tint: THREE.Color) {
   const ax = p.nx * h;
   const az = p.nz * h;
-  const corner = (k: number): [number, number] => {
-    const s = k === 0 || k === 3 ? 1 : -1;
-    const t = k < 2 ? 1 : -1;
-    return [p.x + ax * s - az * t, p.z + az * s + ax * t];
-  };
   const v = (k: number, y: number) => {
-    const [x, z] = corner(k & 3);
-    return b.vertex(x, y, z, 0, 0, tint, p.y);
+    const s = (k & 3) === 0 || (k & 3) === 3 ? 1 : -1;
+    const t = (k & 3) < 2 ? 1 : -1;
+    return b.vertex(p.x + ax * s - az * t, y, p.z + az * s + ax * t, 0, 0, tint, p.y);
   };
+  // os pontos saem em sequência: quatro por lado, mais os quatro da tampa
   for (let k = 0; k < 4; k++) {
-    const [l0, r0, r1, l1] = [v(k, y0), v(k + 1, y0), v(k + 1, y1), v(k, y1)];
-    b.tri(l0, r1, r0);
-    b.tri(l0, l1, r1);
+    const a = v(k, y0);
+    v(k + 1, y0);
+    v(k + 1, y1);
+    v(k, y1);
+    b.tri(a, a + 2, a + 1);
+    b.tri(a, a + 3, a + 2);
   }
-  const [a, c, d, e] = [v(0, y1), v(1, y1), v(2, y1), v(3, y1)];
-  b.tri(a, d, c);
-  b.tri(a, e, d);
+  const a = v(0, y1);
+  for (let k = 1; k < 4; k++) v(k, y1);
+  b.tri(a, a + 2, a + 1);
+  b.tri(a, a + 3, a + 2);
 }
 
 export interface Fences {
@@ -317,19 +354,21 @@ function join(runs: readonly Run[]) {
     run.end = ['open', 'open'];
     ends.push({ p: run.points[0], run, k: 0, order }, { p: run.points[run.points.length - 1], run, k: 1, order });
   });
-  const cells = new Map<string, typeof ends>();
-  const cell = (x: number, z: number) => `${Math.round(x * 4)}_${Math.round(z * 4)}`;
+  const cells = new Map<number, typeof ends>();
+  const cell = (x: number, z: number) => Math.round(x * 4) * 65536 + Math.round(z * 4);
   for (const e of ends) {
     const key = cell(e.p.x, e.p.z);
     const list = cells.get(key);
     if (list) list.push(e);
     else cells.set(key, [e]);
   }
+  const near = new Set<number>();
   for (const e of ends) {
-    const near = new Set([-0.05, 0.05].flatMap((dx) => [-0.05, 0.05].map((dz) => cell(e.p.x + dx, e.p.z + dz))));
+    near.clear();
+    for (const dx of [-0.05, 0.05]) for (const dz of [-0.05, 0.05]) near.add(cell(e.p.x + dx, e.p.z + dz));
     for (const key of near) {
       for (const q of cells.get(key) ?? []) {
-        if (q.run === e.run || q.run.owner !== e.run.owner || Math.hypot(q.p.x - e.p.x, q.p.z - e.p.z) > 0.05) continue;
+        if (q.run === e.run || q.run.owner !== e.run.owner || reach(q.p, e.p) > 0.05) continue;
         if (q.run.platform === e.run.platform && e.run.end[e.k] !== 'corner') {
           const bend = q.p.nx * e.p.nx + q.p.nz * e.p.nz < 0.95;
           e.run.end[e.k] = bend && e.order < q.order ? 'corner' : 'joined';
@@ -369,14 +408,13 @@ export function buildFences(w: World, bounds: TileBounds): Fences {
     const strip: PathPoint[] = right ? path : [...path].reverse();
     const low = run.platform;
 
-    bar(near, strip, RAIL.half, RAIL.y0, RAIL.y1, OWN);
-    // mais larga que a travessa: fina assim, sumiria antes de dar para reconhecer a cor
-    bar(far, strip, 0.034, 0.06, RAIL.y1, OWN);
+    for (const b of RAIL_BARS) near.band(strip, b);
+    for (const b of FAR_BARS) far.band(strip, b);
 
     // mourões a passos iguais dentro do trecho
     let len = 0;
     const at = [0];
-    for (let k = 1; k < path.length; k++) at.push((len += Math.hypot(path[k].x - path[k - 1].x, path[k].z - path[k - 1].z)));
+    for (let k = 1; k < path.length; k++) at.push((len += reach(path[k - 1], path[k])));
     const n = Math.round(len / POST_STEP);
     let seg = 0;
     for (let k = 0; k < n; k++) {

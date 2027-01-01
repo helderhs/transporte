@@ -48,8 +48,19 @@ export function across(w: World, s: Seg, side: number, step?: number): Seg | nul
 /** Vias de cada lado que contam como parte do mesmo feixe. */
 export const MAX_LANES = 7;
 
-/** O trecho está na metade esquerda do feixe de vias, que é a de quem vem de frente? */
+const halves = new WeakMap<World, { rev: number; of: Map<number, boolean> }>();
+
+/** O trecho está na metade esquerda do feixe de vias, que é a de quem vem de frente? Fica guardado até a ferrovia mudar. */
 export function onLeftHalf(w: World, s: Seg): boolean {
+  let c = halves.get(w);
+  if (!c || c.rev !== w.rev) halves.set(w, (c = { rev: w.rev, of: new Map() }));
+  const key = dirKey(w, s);
+  let left = c.of.get(key);
+  if (left === undefined) c.of.set(key, (left = countLeftHalf(w, s)));
+  return left;
+}
+
+function countLeftHalf(w: World, s: Seg): boolean {
   const count = (side: number, max: number) => {
     let n = 0;
     for (let q = across(w, s, side); q && n < max; q = across(w, q, side)) n++;

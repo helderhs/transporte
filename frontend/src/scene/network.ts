@@ -5,16 +5,17 @@ import { bit, LAYER_GROUND, PIECE_EDGES, pieceGeom, TRACK_X } from '@engine/rail
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj, opposite, type Bridge } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { dirKey, SIG_BOTH, signalFroms } from '@engine/sim/signals';
-import { bakeMeshes } from './bake';
+import { bakeMeshes, mould } from './bake';
 import { headModel, pierModel, type PierSite, railSpan, roadSpan, spanTile, SWELL } from './bridges';
 import { CONTACT_STRIP, contactStrip, joinStrips } from './contact';
-import { buildDepot3D, buildRoadStop3D } from './depots';
-import { buildFences } from './fence';
+import { Copies } from './copies';
+import { DEPOT_LAMPS, depotModel, STOP_LAMPS, stopModel } from './depots';
+import { buildFences, type Fences } from './fence';
 import { freightModel, freightTile, isFreightStation, stationTurned } from './freight';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
 import { InstancePool, instanceSphere } from './instances';
 import { companyPaint } from './livery';
-import { type Built, DECK_JOINT, DECK_SIDE, EDGE, pieceKit, solid, STONE, WOOD, WOOD_LIGHT } from './pieces';
+import { type Built, built, DECK_JOINT, DECK_SIDE, EDGE, type P3, pieceKit, solid, STONE, WOOD, WOOD_LIGHT } from './pieces';
 import { RailBuilder } from './rails';
 import { addDepotApron, addRoadTile, ROAD_TOP, WALK_TOP } from './roads';
 import type { DetailLevel } from './scenery';
@@ -119,6 +120,7 @@ export function signalPose(x: number, y: number, piece: number, from: number) {
 }
 
 interface CrossingGateEntry {
+  group: THREE.Group;
   tileIdx: number;
   barA: THREE.Object3D;
   barB: THREE.Object3D;
@@ -129,7 +131,7 @@ interface CrossingGateEntry {
 export interface NetworkResult {
   group: THREE.Group;
   /** cópias deste bloco para as peças desenhadas de uma vez no mapa todo (`NetworkPools`) */
-  props: Record<PropKind, THREE.Matrix4[]>;
+  props: Record<PropKind, Copies>;
   /** longe da câmera os dormentes somem */
   setDetail: (level: DetailLevel) => void;
   /** `closed` = os semáforos fechados (`closedSignals`); os outros ficam verdes */
@@ -264,7 +266,6 @@ function makeMaterials(tex: ProceduralTextures) {
   };
 }
 
-const TIE_TONES = [new THREE.Color(0x4c3c2f), new THREE.Color(0x5b4838), new THREE.Color(0x64513f)];
 const SIGNAL_GEO = markShared(new THREE.SphereGeometry(0.038, 8, 8));
 const SIGNAL_ON = { red: new THREE.Color(2.4, 0.09, 0.05), green: new THREE.Color(0.01, 1, 0.13) };
 const SIGNAL_OFF = { red: new THREE.Color(0x3a1210), green: new THREE.Color(0x0f2e18) };
@@ -335,16 +336,20 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   /** tile em construção: a pista acompanha só os cantos dele */
   let cur: [number, number] = [0, 0];
   const roads = new StripBuilder((px, pz) => zLocal(cur[0], cur[1], px - cur[0], pz - cur[1]));
-  const props = Object.fromEntries(PROP_KINDS.map((k) => [k, [] as THREE.Matrix4[]])) as NetworkResult['props'];
+  const props = Object.fromEntries(PROP_KINDS.map((k) => [k, new Copies()])) as NetworkResult['props'];
   const gates: CrossingGateEntry[] = [];
   /** o que se mexe ou pisca fica fora da malha única do bloco */
   const live = new Set<THREE.Object3D>();
   /** miudezas das estações, depósitos e terminais: malha à parte, que some de longe */
   const fine = new THREE.Group();
 
+  /** os cantos do último tile perguntado: cada um é perguntado dezenas de vezes seguidas */
+  let known = -1;
+  let [hN, hE, hS, hW] = [0, 0, 0, 0];
   /** Altura exata usando SOMENTE os cantos deste tile (evita vazar para o tile vizinho na borda!). */
   const zLocal = (tx: number, ty: number, u: number, v: number) => {
-    const [hN, hE, hS, hW] = w.tileCorners(tx, ty);
+    const i = w.idx(tx, ty);
+    if (i !== known) [known, [hN, hE, hS, hW]] = [i, w.tileCorners(tx, ty)];
     let h: number;
     if (hN === hS) {
       h = u >= v ? hN + (hE - hN) * u + (hS - hE) * v : hN + (hW - hN) * v + (hS - hW) * u;
@@ -372,21 +377,27 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
 
   const zOf = (fx: number, fy: number) => w.surfaceZ(fx, fy) * ELEV;
 
-  /** Põe no mapa uma construção montada na origem, com a frente (+x) virada para `dir`. */
-  const place = (b: Built, x: number, y: number, z: number, dir: number) => {
+  /** para que lado vira o que tem a frente em +x */
+  const facing = (dir: number) => Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
+  const spot = new THREE.Matrix4();
+
+  /** Põe no mapa uma construção montada na origem, girada de `turn`. Devolve o lugar dela. */
+  const place = (b: Built, x: number, y: number, z: number, turn: number) => {
     for (const g of [b.group, b.fine]) {
       g.position.set(x, y, z);
-      g.rotation.y = Math.atan2(-EDGE_DY[dir], EDGE_DX[dir]);
+      g.rotation.y = turn;
     }
     b.group.updateMatrix();
-    const at = (m: THREE.Matrix4) => m.premultiply(b.group.matrix);
+    const at = b.group.matrix;
     group.add(b.group);
-    fine.add(b.fine);
-    b.ties.forEach((m, k) => {
-      rails.ties.push(at(m));
-      rails.tieTones.push(((x * 7 + z * 13) | 0) + k * 5);
-    });
-    for (const [kind, list] of Object.entries(b.props)) props[kind as keyof Built['props']].push(...list.map(at));
+    if (b.fine.children.length) fine.add(b.fine);
+    b.ties.forEach((m, k) => rails.tie(spot.multiplyMatrices(at, m), ((x * 7 + z * 13) | 0) + k * 5));
+    for (const [kind, list] of Object.entries(b.props)) for (const m of list) props[kind as keyof Built['props']].push(spot.multiplyMatrices(at, m));
+    return at;
+  };
+  /** lâmpadas de uma construção que está em `at` */
+  const lights = (at: THREE.Matrix4, list: P3[], wide: number, high = wide) => {
+    for (const p of list) props.lamp.push(spot.makeScale(wide, high, wide).setPosition(new THREE.Vector3(...p).applyMatrix4(at)));
   };
 
   for (let y = by0; y <= by1; y++) {
@@ -431,7 +442,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const cut = (e: number) => (e === inward ? 0.1 : e === back ? 0.08 : 0);
           const path = rails.piece(w, x, y, p, ay, by, cut(e0), 1 - cut(e1));
 
-          const stand = (list: THREE.Matrix4[], ox: number, oy: number, oz: number, ang: number) =>
+          const stand = (list: Copies, ox: number, oy: number, oz: number, ang: number) =>
             list.push(new THREE.Matrix4().makeRotationY(ang).setPosition(ox, oy, oz));
 
           // para-choques ferroviários em fins de linha (sem vizinho conectado!)
@@ -456,28 +467,33 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
 
       // cancelas animadas nas passagens de nível
       if (road && track) {
-        const gate = buildCrossingGate3D(group, i, x, y, track === 1 << TRACK_X, zOf(x + 0.5, y + 0.5));
+        const at = place(mould(tex, 'passagem de nível', () => built(crossingModel)), x + 0.5, zOf(x + 0.5, y + 0.5), y + 0.5, track === 1 << TRACK_X ? 0 : Math.PI / 2);
+        const gate = crossingGate(tex, i);
+        at.decompose(gate.group.position, gate.group.quaternion, gate.group.scale);
+        group.add(gate.group);
+        live.add(gate.group);
         gates.push(gate);
-        for (const o of [gate.barA, gate.barB, gate.lampA, gate.lampB]) live.add(o);
-        gate.barA.userData.moves = gate.barB.userData.moves = true;
       }
 
-      if (o === Obj.Station) {
-        buildStation3D(group, fine, w, x, y, w.objData[i], zOf(x + 0.5, y + 0.5), props);
-      } else if (o === Obj.RoadStop) {
-        buildRoadStop3D(group, w.objData[i], x, y, zOf(x + 0.5, y + 0.5), props.lamp, w.stations[w.station[i]].owner, fine);
+      if (o === Obj.Station) station(x, y);
+      else if (o === Obj.RoadStop) {
+        const kind = w.objData[i] & 1;
+        const { owner } = w.stations[w.station[i]];
+        const at = place(mould(tex, `parada ${kind} ${owner}`, () => built((f) => stopModel(kind === 1, companyPaint(owner), f))), x + 0.5, zOf(x + 0.5, y + 0.5), y + 0.5, (w.objData[i] >> 1) & 1 ? -Math.PI / 2 : 0);
+        lights(at, STOP_LAMPS[kind], kind ? 0.5 : 0.7, 0.5);
       } else if (o === Obj.Depot) {
         const dep = w.depots[w.objData[i]];
         if (dep) {
-          buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), 'road', dep.owner, fine, props.lamp);
+          depot('road', x, y, dep.dir, dep.owner);
           cur = [x, y];
           addDepotApron(roads, x, y, dep.dir);
         }
       } else if (o === Obj.RailDepot) {
         const dep = w.railDepots[w.objData[i]];
-        if (dep) buildDepot3D(group, x, y, dep.dir, zOf(x + 0.5, y + 0.5), 'rail', w.railOwner[i], fine, props.lamp);
+        if (dep) depot('rail', x, y, dep.dir, w.railOwner[i]);
       } else if (o === Obj.Tunnel) {
-        place(portalModel(mats.stone, companyPaint(w.railOwner[i])), x + 0.5, w.tileBase(x, y) * ELEV, y + 0.5, structureInward(w, x, y));
+        const owner = w.railOwner[i];
+        place(mould(tex, `túnel ${owner}`, () => portalModel(mats.stone, companyPaint(owner))), x + 0.5, w.tileBase(x, y) * ELEV, y + 0.5, facing(structureInward(w, x, y)));
       } else if (o === Obj.BridgeHead) {
         const br = w.bridges[w.objData[i]];
         if (br && !br.removed) {
@@ -485,11 +501,13 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
           const entryY = bridgeHeadEntryLvl(w, br, x, y) * ELEV;
           const deckY = bridgeDeckVisualY(w, br);
           const groundBaseY = w.tileBase(x, y) * ELEV;
-          place(headModel(deckY - entryY, entryY - groundBaseY, br.kind === 'road', mats, companyPaint(w.railOwner[i])), x + 0.5, entryY, y + 0.5, inward);
+          const [up, drop, road, owner] = [deckY - entryY, entryY - groundBaseY, br.kind === 'road', w.railOwner[i]];
+          place(mould(tex, `cabeceira ${up} ${drop} ${road} ${owner}`, () => headModel(up, drop, road, mats, companyPaint(owner))), x + 0.5, entryY, y + 0.5, facing(inward));
         }
       } else if (o === Obj.Waypoint) {
         const wp = w.waypoints[w.objData[i]];
-        if (wp) buildWaypoint3D(group, x, y, wp.axis, zOf(x + 0.5, y + 0.5), w.railOwner[i]);
+        const owner = w.railOwner[i];
+        if (wp) place(mould(tex, `ponto de passagem ${owner}`, () => built(() => waypointModel(companyPaint(owner)))), x + 0.5, zOf(x + 0.5, y + 0.5), y + 0.5, wp.axis === 1 ? -Math.PI / 2 : 0);
       }
 
       const bid = w.bridgeAt[i];
@@ -499,18 +517,30 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const span = Math.abs(br.x1 - br.x0) + Math.abs(br.y1 - br.y0) - 1;
         const k = Math.abs(x - br.x0) + Math.abs(y - br.y0) - 1;
         const t = spanTile(span, k);
-        if (br.kind === 'road') {
-          const swell = (n: number) => pierSite(w, br, n, deckY).swell!;
-          place(roadSpan(t, { swell: [swell(k - t.at), swell(k - t.at + t.len)], step: k }, mats), x + 0.5, deckY, y + 0.5, br.dir);
-        } else place(railSpan(t, mats, companyPaint(w.railOwner[w.idx(br.x0, br.y0)])), x + 0.5, deckY, y + 0.5, br.dir);
-        if (t.pier) place(pierModel(pierSite(w, br, k + 1, deckY), br.kind === 'road', mats), x + 0.5 + EDGE_DX[br.dir] * 0.5, deckY, y + 0.5 + EDGE_DY[br.dir] * 0.5, br.dir);
+        const road = br.kind === 'road';
+        const turn = facing(br.dir);
+        const part = `${t.len} ${t.at}`;
+        if (road) {
+          const swell = [k - t.at, k - t.at + t.len].map((n) => pierSite(w, br, n, deckY).swell!) as [number, number];
+          // o desenho só olha o passo de quatro em quatro (o lado do poste de luz)
+          const step = k % 4;
+          place(mould(tex, `vão de rua ${part} ${swell} ${step}`, () => roadSpan(t, { swell, step }, mats)), x + 0.5, deckY, y + 0.5, turn);
+        } else {
+          const owner = w.railOwner[w.idx(br.x0, br.y0)];
+          place(mould(tex, `vão de trem ${part} ${owner}`, () => railSpan(t, mats, companyPaint(owner))), x + 0.5, deckY, y + 0.5, turn);
+        }
+        if (t.pier) {
+          const site = pierSite(w, br, k + 1, deckY);
+          const key = `pilar ${road} ${site.drop} ${site.water} ${site.straddle} ${site.swell}`;
+          place(mould(tex, key, () => pierModel(site, road, mats)), x + 0.5 + EDGE_DX[br.dir] * 0.5, deckY, y + 0.5 + EDGE_DY[br.dir] * 0.5, turn);
+        }
       }
     }
   }
 
   // sinais ferroviários
   const signals: SignalEntry[] = [];
-  const lenses: THREE.Matrix4[] = [];
+  const lenses = new Copies();
 
   for (const i of w.signalTiles) {
     const x = i % N;
@@ -523,7 +553,7 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const at = signalPose(x, y, p, from);
         const m = new THREE.Matrix4().makeRotationY(at.yaw).setPosition(at.x, zOf(at.x, at.z), at.z);
         props[v === SIG_BOTH ? 'twoWay' : 'oneWay'].push(m);
-        for (const ly of LENS_Y) lenses.push(new THREE.Matrix4().makeTranslation(-0.05, ly, 0).premultiply(m));
+        LENS_Y.forEach((ly, k) => lenses.push(spot.makeTranslation(-0.05, ly, 0).premultiply(m), k ? SIGNAL_OFF.green : SIGNAL_OFF.red));
         signals.push({ key: dirKey(w, { x, y, piece: p, layer: LAYER_GROUND, from }), open: null });
       }
     }
@@ -545,26 +575,79 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   if (!rails.steel.empty) group.add(rails.steel.build(mats.rail, true));
   let ties: THREE.InstancedMesh | null = null;
   if (rails.ties.length) {
-    ties = new THREE.InstancedMesh(BOX, mats.ties, rails.ties.length);
+    ties = rails.ties.mesh(BOX, mats.ties);
     ties.receiveShadow = true;
-    for (let k = 0; k < rails.ties.length; k++) {
-      ties.setMatrixAt(k, rails.ties[k]);
-      ties.setColorAt(k, TIE_TONES[rails.tieTones[k] % TIE_TONES.length]);
-    }
     ties.boundingSphere = instanceSphere([ties]);
     group.add(ties);
   }
-  let lights: THREE.InstancedMesh | null = null;
+  let lamps: THREE.InstancedMesh | null = null;
   if (lenses.length) {
-    lights = new THREE.InstancedMesh(SIGNAL_GEO, mats.signal, lenses.length);
-    lenses.forEach((m, k) => {
-      lights!.setMatrixAt(k, m);
-      lights!.setColorAt(k, k % 2 ? SIGNAL_OFF.green : SIGNAL_OFF.red);
-    });
-    lights.boundingSphere = instanceSphere([lights]);
-    group.add(lights);
+    lamps = lenses.mesh(SIGNAL_GEO, mats.signal);
+    lamps.boundingSphere = instanceSphere([lamps]);
+    group.add(lamps);
+  }
+  return drawn(group, props, { ties, fine, fences, signals, lamps, gates });
+
+  function depot(kind: 'rail' | 'road', x: number, y: number, dir: number, owner: number) {
+    const at = place(mould(tex, `depósito ${kind} ${owner}`, () => built((f) => depotModel(kind, companyPaint(owner), f))), x + 0.5, zOf(x + 0.5, y + 0.5), y + 0.5, facing(dir));
+    lights(at, DEPOT_LAMPS[kind], 0.42);
   }
 
+  function station(x: number, y: number) {
+    const i = w.idx(x, y);
+    const owner = w.railOwner[i];
+    const paint = companyPaint(owner);
+    const turned = stationTurned(w, x, y, w.objData[i]);
+    const t = isFreightStation(w, x, y) ? freightTile(w, x, y) : null;
+    // só o quadro do armazém muda com a ponta e com o passo (a claraboia alterna)
+    const look = t && [t.shed, t.more, t.crane, ...(t.shed ? [...t.ends, t.step & 1] : [])].join();
+    const b = mould(tex, t ? `estação de carga ${owner} ${look}` : `estação ${owner}`, () => built((f) => (t ? freightModel(t, paint, f) : stationModel(paint, f))));
+    // a de carga vira para o outro lado: o armazém tem de ficar no fundo
+    const base = place(b, x + 0.5, zOf(x + 0.5, y + 0.5), y + 0.5, turned ? (t ? Math.PI / 2 : -Math.PI / 2) : 0);
+    const at = (u: number, h: number, v: number) => new THREE.Matrix4().setPosition(new THREE.Vector3(u, h, v).applyMatrix4(base));
+    if (!t) {
+      for (const u of [-0.26, 0.26]) props.lamp.push(at(u, 0.72, 0));
+      return;
+    }
+    // luz embaixo do beiral do armazém e postes nas plataformas abertas
+    if (t.shed) props.lamp.push(at(-0.25, 0.505, -0.225).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
+    if (t.step % 2) return;
+    if (t.more) {
+      props.post.push(at(0, 0.14, 0.5));
+      props.lamp.push(at(0, 0.59, 0.5));
+    } else {
+      // na borda da frente o guindaste passa rente: a luz fica baixa, em cima do parapeito
+      props.post.push(at(0, 0.14, 0.488).scale(new THREE.Vector3(0.45, 0.4, 0.45)));
+      props.lamp.push(at(0, 0.325, 0.488).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
+    }
+    // o clarão no chão não passa da beirada da plataforma
+    const wide = t.more ? 0.6 : 0.3;
+    props.glow.push(at(0, 0.143, t.more ? 0.5 : 0.34).multiply(new THREE.Matrix4().makeRotationFromQuaternion(b.group.quaternion)).scale(new THREE.Vector3(1, 1, wide)).multiply(FLAT));
+  }
+}
+
+interface Moving {
+  ties: THREE.InstancedMesh | null;
+  fine: THREE.Group;
+  fences: Fences;
+  signals: SignalEntry[];
+  /** as lentes, duas por semáforo: a vermelha e a verde */
+  lamps: THREE.InstancedMesh | null;
+  gates: CrossingGateEntry[];
+}
+
+/** Leva a haste mais um pouco para o lugar; parada, não mexe nela. */
+function swing(bar: THREE.Object3D, to: number) {
+  const left = to - bar.rotation.z;
+  if (!left) return;
+  bar.rotation.z = Math.abs(left) < 1e-4 ? to : bar.rotation.z + left * 0.18;
+  // o bloco está parado (`settle`): quem se mexe cuida do próprio lugar
+  bar.updateMatrix();
+  bar.updateMatrixWorld(true);
+}
+
+/** O que se faz com um bloco pronto. Fora de `buildNetwork` de propósito: lá dentro, estas funções segurariam na memória tudo o que foi usado para montá-lo. */
+function drawn(group: THREE.Group, props: NetworkResult['props'], { ties, fine, fences, signals, lamps, gates }: Moving): NetworkResult {
   return {
     group,
     props,
@@ -579,9 +662,9 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const open = !closed.has(s.key);
         if (open === s.open) return;
         s.open = open;
-        lights!.setColorAt(k * 2, open ? SIGNAL_OFF.red : SIGNAL_ON.red);
-        lights!.setColorAt(k * 2 + 1, open ? SIGNAL_ON.green : SIGNAL_OFF.green);
-        lights!.instanceColor!.needsUpdate = true;
+        lamps!.setColorAt(k * 2, open ? SIGNAL_OFF.red : SIGNAL_ON.red);
+        lamps!.setColorAt(k * 2 + 1, open ? SIGNAL_ON.green : SIGNAL_OFF.green);
+        lamps!.instanceColor!.needsUpdate = true;
       });
     },
     updateCrossings: (closed, time) => {
@@ -590,8 +673,8 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
         const isClosed = closed.has(gt.tileIdx);
         // aberta: inclinada elegantemente (~70°) em vez de espetada reta pra cima
         const target = isClosed ? 0 : Math.PI * 0.39;
-        gt.barA.rotation.z += (target - gt.barA.rotation.z) * 0.18;
-        gt.barB.rotation.z += (-target - gt.barB.rotation.z) * 0.18;
+        swing(gt.barA, target);
+        swing(gt.barB, -target);
         gt.lampA.visible = isClosed && blink;
         gt.lampB.visible = isClosed && !blink;
       }
@@ -600,146 +683,63 @@ export function buildNetwork(w: World, tex: ProceduralTextures, bounds?: TileBou
   };
 }
 
-function buildCrossingGate3D(parent: THREE.Group, tileIdx: number, x: number, y: number, trackX: boolean, baseY: number): CrossingGateEntry {
+const CONCRETE = solid(0x8d8d89);
+const RUBBER = solid(0x565a60);
+const STRIPE = [solid(0xd9382e), solid(0xf4f2ea)];
+const GATE_POST = solid(0x3b4450, true);
+const HOUSING = solid(0x1e242b);
+const WARNING = markShared(new THREE.MeshStandardMaterial({ color: 0xff5a50, emissive: 0xff3b30, emissiveIntensity: 2.6 }));
+const WARNING_GEO = markShared(new THREE.SphereGeometry(0.02, 8, 8));
+
+/** cada poste fica à direita de quem chega: x, z e para que lado está a rua */
+const GATE_SIDES = [[-0.28, -0.35, -1], [0.28, 0.35, 1]] as const;
+
+/** O que não se mexe numa passagem de nível, com os trilhos ao longo de x. */
+function crossingModel() {
   const g = new THREE.Group();
-  g.position.set(x + 0.5, baseY, y + 0.5);
-  if (!trackX) g.rotation.y = Math.PI / 2;
-
-  const concMat = new THREE.MeshStandardMaterial({ color: 0x8d8d89, roughness: 0.9 });
-  const padMat = new THREE.MeshStandardMaterial({ color: 0x565a60, roughness: 0.88 });
-  const stripeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f2ea, roughness: 0.48 });
-  const stripeRedMat = new THREE.MeshStandardMaterial({ color: 0xd9382e, roughness: 0.46 });
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.48, metalness: 0.55 });
-  const darkHousingMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.55 });
-  const lightMat = new THREE.MeshStandardMaterial({ color: 0xff5a50, emissive: 0xff3b30, emissiveIntensity: 2.6 });
-
+  const { box, drum } = pieceKit(g);
   // placas de borracha entre os trilhos e ao lado deles, um pouco acima do asfalto: o boleto quase some na pista
-  const midPad = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.14), padMat);
-  midPad.position.set(0, 0.034, 0);
-  midPad.receiveShadow = true;
-  g.add(midPad);
-  for (const s of [-0.135, 0.135]) {
-    const outerPad = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.07), padMat);
-    outerPad.position.set(0, 0.034, s);
-    outerPad.receiveShadow = true;
-    g.add(outerPad);
-  }
+  box(RUBBER, [0.46, 0.05, 0.14], [0, 0.034, 0]);
+  for (const s of [-0.135, 0.135]) box(RUBBER, [0.46, 0.05, 0.07], [0, 0.034, s]);
   // linha de parada, só na faixa de quem chega (mão direita)
-  for (const s of [-1, 1]) {
-    const stopLine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.004, 0.03), stripeWhiteMat);
-    stopLine.position.set(s * 0.105, ROAD_TOP + 0.001, s * 0.42);
-    g.add(stopLine);
+  for (const s of [-1, 1]) box(STRIPE[1], [0.18, 0.004, 0.03], [s * 0.105, ROAD_TOP + 0.001, s * 0.42]);
+  for (const [x, z, s] of GATE_SIDES) {
+    box(CONCRETE, [0.08, 0.06, 0.08], [x, 0.03, z]);
+    drum(GATE_POST, 0.019, 0.34, [x, 0.2, z], 8, undefined, 0.015);
+    // cruz de Santo André voltada para a rua, e embaixo dela a caixa das duas luzes
+    for (const turn of [1, -1]) box(STRIPE[1], [0.12, 0.026, 0.016], [x, 0.315, z + s * 0.015], false, [0, 0, (turn * Math.PI) / 4]);
+    box(STRIPE[0], [0.032, 0.032, 0.02], [x, 0.315, z + s * 0.015], false, [0, 0, Math.PI / 4]);
+    box(HOUSING, [0.085, 0.052, 0.038], [x, 0.24, z + s * 0.012]);
   }
+  return g;
+}
 
-  const baseGeo = new THREE.BoxGeometry(0.08, 0.06, 0.08);
-  const postGeo = new THREE.CylinderGeometry(0.015, 0.019, 0.34, 8);
-  const housingGeo = new THREE.BoxGeometry(0.085, 0.052, 0.038);
-  const lampGeo = new THREE.SphereGeometry(0.02, 8, 8);
+/** A haste listrada da cancela com o contrapeso, a partir do eixo em que gira. */
+function gateBar(s: number) {
+  const g = new THREE.Group();
+  const { box } = pieceKit(g);
+  box(HOUSING, [0.07, 0.036, 0.034], [s * 0.04, 0, 0]);
+  const long = 0.094;
+  for (let k = 0; k < 5; k++) box(STRIPE[k % 2], [long, 0.02, 0.018], [-s * (k + 0.5) * long, 0, 0]);
+  return g;
+}
 
-  const makeCrossbuck = () => {
-    const cb = new THREE.Group();
-    const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.026, 0.016), stripeWhiteMat);
-    b1.rotation.z = Math.PI / 4;
-    const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.026, 0.016), stripeWhiteMat);
-    b2.rotation.z = -Math.PI / 4;
-    const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.02), stripeRedMat);
-    c1.rotation.z = Math.PI / 4;
-    cb.add(b1, b2, c1);
-    return cb;
-  };
-
-  const makeSide = (px: number, pz: number, flip: number) => {
-    const base = new THREE.Mesh(baseGeo, concMat);
-    base.position.set(px, 0.03, pz);
-    g.add(base);
-
-    const post = new THREE.Mesh(postGeo, postMat);
-    post.position.set(px, 0.2, pz);
-    post.castShadow = true;
-    g.add(post);
-
-    // Cruz de Santo André voltada de frente para a rua (eixo Z local quando trackX)
-    const cb = makeCrossbuck();
-    cb.position.set(px, 0.315, pz + (flip > 0 ? 0.015 : -0.015));
-    g.add(cb);
-
-    // caixa de sinalização com duas luzes voltadas para os veículos da rua
-    const box = new THREE.Mesh(housingGeo, darkHousingMat);
-    box.position.set(px, 0.24, pz + (flip > 0 ? 0.012 : -0.012));
-    g.add(box);
-
-    const lamp = new THREE.Mesh(lampGeo, lightMat);
-    lamp.position.set(px + flip * 0.022, 0.24, pz + (flip > 0 ? 0.034 : -0.034));
+/** O que se mexe ou pisca numa passagem de nível. */
+function crossingGate(tex: ProceduralTextures, tileIdx: number): CrossingGateEntry {
+  const group = new THREE.Group();
+  const [a, b] = GATE_SIDES.map(([x, z, s]) => {
+    const lamp = new THREE.Mesh(WARNING_GEO, WARNING);
+    lamp.position.set(x + s * 0.022, 0.24, z + s * 0.034);
     lamp.visible = false;
-    g.add(lamp);
-
-    // pivô da cancela listrada vermelho e branco com contrapeso: a haste atravessa a pista
-    const pivot = new THREE.Group();
-    pivot.position.set(px, 0.165, pz);
-    const weight = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.036, 0.034), darkHousingMat);
-    weight.position.set(flip * 0.04, 0, 0);
-    pivot.add(weight);
-
-    const segs = 5;
-    const segLen = 0.094;
-    for (let k = 0; k < segs; k++) {
-      const seg = new THREE.Mesh(
-        new THREE.BoxGeometry(segLen, 0.02, 0.018),
-        k % 2 === 0 ? stripeRedMat : stripeWhiteMat,
-      );
-      seg.position.set(-flip * (k + 0.5) * segLen, 0, 0);
-      pivot.add(seg);
-    }
-    g.add(pivot);
-    return { pivot, lamp };
-  };
-
-  // cada poste fica à direita de quem chega
-  const a = makeSide(-0.28, -0.35, -1);
-  const b = makeSide(0.28, 0.35, 1);
-  bakeMeshes(a.pivot);
-  bakeMeshes(b.pivot);
-  parent.add(g);
-  return { tileIdx, barA: a.pivot, barB: b.pivot, lampA: a.lamp, lampB: b.lamp };
+    const bar = mould(tex, `cancela ${s}`, () => built(() => gateBar(s))).group;
+    bar.position.set(x, 0.165, z);
+    group.add(lamp, bar);
+    return { lamp, bar };
+  });
+  return { group, tileIdx, barA: a.bar, barB: b.bar, lampA: a.lamp, lampB: b.lamp };
 }
 
 const FLAT = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
-
-function buildStation3D(parent: THREE.Group, fine: THREE.Group, w: World, x: number, y: number, axis: number, baseY: number, props: Record<PropKind, THREE.Matrix4[]>) {
-  const i = w.idx(x, y);
-  const paint = companyPaint(w.railOwner[i]);
-  const turned = stationTurned(w, x, y, axis);
-  const freight = isFreightStation(w, x, y) ? freightTile(w, x, y) : null;
-  const details = new THREE.Group();
-  const g = freight ? freightModel(freight, paint, details) : stationModel(paint, details);
-  g.position.set(x + 0.5, baseY, y + 0.5);
-  // a de carga vira para o outro lado: o armazém tem de ficar no fundo
-  g.rotation.y = turned ? (freight ? Math.PI / 2 : -Math.PI / 2) : 0;
-  parent.add(g);
-  g.updateMatrix();
-  const at = (u: number, h: number, v: number) => new THREE.Matrix4().setPosition(new THREE.Vector3(u, h, v).applyMatrix4(g.matrix));
-
-  g.matrix.decompose(details.position, details.quaternion, details.scale);
-  fine.add(details);
-  if (!freight) {
-    for (const u of [-0.26, 0.26]) props.lamp.push(at(u, 0.72, 0));
-    return;
-  }
-  // luz embaixo do beiral do armazém e postes nas plataformas abertas
-  if (freight.shed) props.lamp.push(at(-0.25, 0.505, -0.225).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
-  if (freight.step % 2) return;
-  if (freight.more) {
-    props.post.push(at(0, 0.14, 0.5));
-    props.lamp.push(at(0, 0.59, 0.5));
-  } else {
-    // na borda da frente o guindaste passa rente: a luz fica baixa, em cima do parapeito
-    props.post.push(at(0, 0.14, 0.488).scale(new THREE.Vector3(0.45, 0.4, 0.45)));
-    props.lamp.push(at(0, 0.325, 0.488).scale(new THREE.Vector3(0.5, 0.5, 0.5)));
-  }
-  // o clarão no chão não passa da beirada da plataforma
-  const wide = freight.more ? 0.6 : 0.3;
-  props.glow.push(at(0, 0.143, freight.more ? 0.5 : 0.34).multiply(new THREE.Matrix4().makeRotationFromQuaternion(g.quaternion)).scale(new THREE.Vector3(1, 1, wide)).multiply(FLAT));
-}
 
 /** Um quadro de estação de passageiros centrado na origem, com os trilhos ao longo de x. A prévia de construção (`ghost.ts`) usa o mesmo desenho. */
 export function stationModel(paint: THREE.Material, fine?: THREE.Group) {
@@ -776,7 +776,7 @@ export function stationModel(paint: THREE.Material, fine?: THREE.Group) {
       for (const x of [-0.1, 0.1]) box(FRAME, [0.005, 0.05, 0.005], [x, 0.51, s * 0.4]);
     });
   }
-  shape(PLATFORM_ROOF, GLASS_ROOF).castShadow = false;
+  for (const mat of GLASS_ROOF) shape(PLATFORM_ROOF, mat).castShadow = false;
   for (const x of [-0.47, 0, 0.47]) shape(PLATFORM_ARCH, FRAME, x);
   small(() => {
     // terças ao longo da abóbada
@@ -791,7 +791,11 @@ export function stationModel(paint: THREE.Material, fine?: THREE.Group) {
 
 const PLATFORM = solid(0xc9c2b4);
 const FRAME = solid(0x2b3a49, true);
-const GLASS_ROOF = markShared(new THREE.MeshStandardMaterial({ color: 0xa6dced, transparent: true, opacity: 0.4, roughness: 0.08, metalness: 0.2, side: THREE.DoubleSide }));
+/**
+ * O vidro da cobertura, por dentro e depois por fora. Com um material só, de dois lados, o Three.js desenha do mesmo jeito em duas
+ * passadas, mas refazendo o material a cada uma, todo quadro.
+ */
+const GLASS_ROOF = [THREE.BackSide, THREE.FrontSide].map((side) => markShared(new THREE.MeshStandardMaterial({ color: 0xa6dced, transparent: true, opacity: 0.4, roughness: 0.08, metalness: 0.2, side })));
 const PLATFORM_ROOF = markShared(new THREE.CylinderGeometry(0.5, 0.5, 0.998, 18, 1, true, 0, Math.PI).rotateZ(Math.PI / 2).scale(1, 0.48, 1).translate(0, 0.56, 0));
 const PLATFORM_ARCH = markShared(new THREE.TorusGeometry(0.49, 0.02, 6, 18, Math.PI).rotateY(Math.PI / 2).scale(1, 0.48, 1).translate(0, 0.56, 0));
 const PLATFORM_SHADE = joinStrips(
@@ -805,23 +809,12 @@ const PLATFORM_SHADE = joinStrips(
   ]),
 );
 
-function buildWaypoint3D(parent: THREE.Group, x: number, y: number, axis: number, baseY: number, owner: number) {
+function waypointModel(paint: THREE.Material) {
   const g = new THREE.Group();
-  g.position.set(x + 0.5, baseY, y + 0.5);
-  if (axis === 1) g.rotation.y = -Math.PI / 2;
-
-  const mat = new THREE.MeshStandardMaterial({ color: 0x36414f, roughness: 0.42, metalness: 0.65 });
-  for (const s of [-0.38, 0.38]) {
-    const p = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.68, 0.06), mat);
-    p.position.set(0, 0.34, s);
-    p.castShadow = true;
-    g.add(p);
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.84), mat);
-  beam.position.set(0, 0.66, 0);
-  g.add(beam);
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.34), companyPaint(owner));
-  sign.position.set(0, 0.72, 0);
-  g.add(sign);
-  parent.add(g);
+  const { box } = pieceKit(g);
+  for (const s of [-0.38, 0.38]) box(WAY_STEEL, [0.06, 0.68, 0.06], [0, 0.34, s], true);
+  box(WAY_STEEL, [0.07, 0.08, 0.84], [0, 0.66, 0]);
+  box(paint, [0.08, 0.14, 0.34], [0, 0.72, 0]);
+  return g;
 }
+const WAY_STEEL = solid(0x36414f, true);

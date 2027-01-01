@@ -204,6 +204,8 @@ export interface MapSpot {
 /** O que os mapas precisam para desenhar um quadro (coordenadas em tiles). */
 export interface MapData {
   base: HTMLCanvasElement;
+  /** muda sempre que `base` é repintada */
+  painted: number;
   ways: MapWays;
   size: number;
   /** alvo da câmera */
@@ -298,18 +300,41 @@ const OUTSIDE = '#141c23';
 const FONT = 'Barlow, "Segoe UI", system-ui, sans-serif';
 export const MAP_COLORS = { rail: '#6cb2ff', road: '#f0a43a', train: '#ffd257', roadVehicle: '#fff2c4', alert: '#ff5d52' };
 
-export function drawMap(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, c: MapCamera, o: MapOptions): MapHit[] {
-  const hits: MapHit[] = [];
-  const inside = (x: number, y: number, m = 6) => x > -m && y > -m && x < c.w + m && y < c.h + m;
-  const hit = (kind: MapSpot['kind'], id: MapSpot['id'], x: number, y: number, r: number) => hits.push({ spot: { kind, id }, x, y, box: [x - r, y - r, x + r, y + r] });
-  /** de longe só cabe o essencial */
-  const far = c.scale < 0.62;
+/**
+ * O chão e as vias são o que mais custa num quadro do mapa (todas as ruas, traço por traço). Com a vista parada eles saem daqui, já
+ * prontos; enquanto ela anda, são desenhados direto.
+ */
+export class MapGround {
+  private ready = document.createElement('canvas');
+  private last: unknown[] = [];
+  private kept = false;
 
+  draw(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, c: MapCamera, far: boolean) {
+    const now = [c.cx, c.cy, c.yaw, c.scale, c.w, c.h, dpr, v.painted, v.ways];
+    const still = now.every((x, k) => x === this.last[k]);
+    this.last = now;
+    if (!still) {
+      this.kept = false;
+      return drawGround(ctx, dpr, v, c, far);
+    }
+    const { ready } = this;
+    if (!this.kept) {
+      this.kept = true;
+      ready.width = ctx.canvas.width;
+      ready.height = ctx.canvas.height;
+      drawGround(ready.getContext('2d')!, dpr, v, c, far);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(ready, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+}
+
+/** Chão e vias, em coordenadas de tile. */
+function drawGround(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, c: MapCamera, far: boolean) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = OUTSIDE;
   ctx.fillRect(0, 0, c.w, c.h);
-
-  // chão e vias, em coordenadas de tile
   ctx.save();
   ctx.translate(c.w / 2, c.h / 2);
   ctx.rotate(c.yaw);
@@ -332,7 +357,16 @@ export function drawMap(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, 
   for (const r of v.ways.rails) stroke(r.path, '#14100d', rail + (far ? 1.8 : 2.2));
   for (const r of v.ways.rails) stroke(r.path, r.color, rail);
   ctx.restore();
+}
 
+export function drawMap(ctx: CanvasRenderingContext2D, dpr: number, v: MapData, c: MapCamera, o: MapOptions, ground: MapGround): MapHit[] {
+  const hits: MapHit[] = [];
+  const inside = (x: number, y: number, m = 6) => x > -m && y > -m && x < c.w + m && y < c.h + m;
+  const hit = (kind: MapSpot['kind'], id: MapSpot['id'], x: number, y: number, r: number) => hits.push({ spot: { kind, id }, x, y, box: [x - r, y - r, x + r, y + r] });
+  /** de longe só cabe o essencial */
+  const far = c.scale < 0.62;
+
+  ground.draw(ctx, dpr, v, c, far);
   drawView(ctx, v, c);
 
   const dim = (on: boolean) => {

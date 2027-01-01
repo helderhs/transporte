@@ -10,6 +10,16 @@ export interface TileBounds {
   y1: number;
 }
 
+/** O retângulo que contém os dois (o primeiro é esticado, se houver). */
+export function stretch(a: TileBounds | null, b: TileBounds): TileBounds {
+  if (!a) return { ...b };
+  a.x0 = Math.min(a.x0, b.x0);
+  a.y0 = Math.min(a.y0, b.y0);
+  a.x1 = Math.max(a.x1, b.x1);
+  a.y1 = Math.max(a.y1, b.y1);
+  return a;
+}
+
 /** Marca uma geometria ou material compartilhado entre chunks para nunca ser descartado por dispose de chunk. */
 export function markShared<T extends THREE.BufferGeometry | THREE.Material>(item: T): T {
   item.userData.shared = true;
@@ -36,18 +46,17 @@ export function disposeObject3D(root: THREE.Object3D) {
   });
 }
 
+const still = () => {};
+
 /**
  * Fixa o lugar de tudo o que está em `root`. Sem isto o Three.js refaz a cada quadro a posição de milhares de malhas que nunca saem
- * do lugar (era um quinto do trabalho do processador). O que se mexe, como o braço da cancela, leva `userData.moves`.
+ * do lugar (era um quinto do trabalho do processador); parado, ele nem passa por elas. Peça que se mexe, como a haste da cancela,
+ * refaz a própria posição na hora em que anda (`swing`, em `network.ts`). Mudou o que há aqui dentro? Chame de novo.
  */
 export function settle(root: THREE.Object3D) {
-  root.updateMatrixWorld(true);
-  const still = (o: THREE.Object3D) => {
-    if (o.userData.moves) return;
-    o.matrixAutoUpdate = false;
-    for (const c of o.children) still(c);
-  };
-  still(root);
+  THREE.Object3D.prototype.updateMatrixWorld.call(root, true);
+  root.traverse((o) => (o.matrixAutoUpdate = false));
+  root.updateMatrixWorld = still;
 }
 
 export function chunkBounds(cx: number, cy: number, worldSize: number): TileBounds {

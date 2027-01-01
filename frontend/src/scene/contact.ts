@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Copies } from './copies';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { markShared } from './dispose';
 import { HUG_GLSL, HUG_UNIFORMS } from './relief';
@@ -22,7 +23,7 @@ function shadeTexture(w: number, h: number, at: (u: number, v: number) => number
 }
 
 const shadeMaterial = (map: THREE.Texture) =>
-  markShared(new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  markShared(new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
 
 /** escuro em v = 0 (o canto), some em v = 1 */
 export const CONTACT_STRIP = shadeMaterial(shadeTexture(4, 32, (_, v) => (1 - v) ** 2));
@@ -75,9 +76,13 @@ export const FOOT_SHADE = markShared(
   }),
 );
 
-export function footprint(x: number, y: number, z: number, sx: number, sz: number, turn: number, round: boolean, strength: number, reach: number) {
-  const matrix = new THREE.Matrix4().makeRotationY(turn).scale(new THREE.Vector3(sx + reach * 2, 1, sz + reach * 2)).setPosition(x, y, z);
-  return { matrix, color: new THREE.Color(round ? 1 : 0, strength, reach) };
+const place = new THREE.Matrix4();
+const spread = new THREE.Vector3();
+const shade = new THREE.Color();
+
+export function footprint(to: Copies, x: number, y: number, z: number, sx: number, sz: number, turn: number, round: boolean, strength: number, reach: number) {
+  place.makeRotationY(turn).scale(spread.set(sx + reach * 2, 1, sz + reach * 2)).setPosition(x, y, z);
+  to.push(place, shade.setRGB(round ? 1 : 0, strength, reach, THREE.LinearSRGBColorSpace));
 }
 
 type P3 = [number, number, number];

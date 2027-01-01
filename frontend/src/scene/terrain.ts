@@ -4,7 +4,9 @@ import { INDUSTRY, INDUSTRY_KINDS, type IndustryKind } from '@engine/world/indus
 import { Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { CHUNK_SIZE, disposeObject3D, markShared, type TileBounds } from './dispose';
+import { pointSphere } from './instances';
 import { paintsMound, paintsRelief, ReliefMaps } from './relief';
+import { smoothNormals } from './strips';
 import type { ProceduralTextures } from './textures';
 import { tunnelMounds } from './tunnels';
 import { Water } from './water';
@@ -84,10 +86,31 @@ function sampleGrid(grid: Float32Array, stride: number, N: number, fx: number, f
   return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
 }
 
-function mixColor(out: THREE.Color, a: THREE.Color, b: THREE.Color, t: number) {
-  const k = t < 0 ? 0 : t > 1 ? 1 : t;
-  out.setRGB(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k);
+/** A cor de um ponto do chão, que vai recebendo um pouco de cada coisa que há em volta. */
+class Blend {
+  r = 0;
+  g = 0;
+  b = 0;
+
+  from(c: THREE.Color) {
+    this.r = c.r;
+    this.g = c.g;
+    this.b = c.b;
+    return this;
+  }
+
+  /** anda de 0 a 1 em direção à outra cor */
+  to(c: { r: number; g: number; b: number }, t: number) {
+    const k = t < 0 ? 0 : t > 1 ? 1 : t;
+    this.r += (c.r - this.r) * k;
+    this.g += (c.g - this.g) * k;
+    this.b += (c.b - this.b) * k;
+    return this;
+  }
 }
+
+/** Quanto pesa em cada vértice o que há nos quatro tiles em volta dele. A malha anda de meio em meio tile, então só há quatro casos. */
+const WEIGHTS = [0, 0.5].map((fy) => [0, 0.5].map((fx) => [-1, 0].flatMap((dy) => [-1, 0].map((dx) => Math.max(0, 1 - Math.hypot(fx - (dx + 0.5), fy - (dy + 0.5)) / 0.94)))));
 
 const C_GRASS_A = new THREE.Color(0x559449);
 const C_GRASS_B = new THREE.Color(0x7eb55e);
@@ -149,9 +172,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
   shoreTex.magFilter = THREE.LinearFilter;
   shoreTex.minFilter = THREE.LinearFilter;
 
-  const tmp = new THREE.Color();
-  const baseCol = new THREE.Color();
-  const extraCol = new THREE.Color();
+  const ink = new Blend();
+  const rock = new Blend();
 
   const sampleWaterBlend = (fx: number, fy: number): number => {
     let sum = 0;
@@ -226,27 +248,28 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     return w.road[i] !== 0 || w.track[i] !== 0;
   };
 
-  const buildChunkGeo = (cx: number, cy: number): THREE.BufferGeometry => {
+  /** Os pontos do chão de um bloco. `old` = os que ele já tinha: aí só os de dentro de `area` são refeitos. */
+  const chunkGeo = (cx: number, cy: number, old?: THREE.BufferGeometry, area?: TileBounds): THREE.BufferGeometry => {
     const tx0 = cx * CHUNK_SIZE;
     const ty0 = cy * CHUNK_SIZE;
     const tx1 = Math.min(N, tx0 + CHUNK_SIZE);
     const ty1 = Math.min(N, ty0 + CHUNK_SIZE);
     const vx0 = tx0 * sub;
     const vz0 = ty0 * sub;
-    const vx1 = tx1 * sub;
-    const vz1 = ty1 * sub;
-    const lw = vx1 - vx0 + 1;
-    const lh = vz1 - vz0 + 1;
+    const lw = (tx1 - tx0) * sub + 1;
+    const lh = (ty1 - ty0) * sub + 1;
 
-    // 1 anel extra de vértices para normais contínuas entre chunks vizinhos (zero costura!)
-    const positions = new Float32Array(lw * lh * 3);
-    const uvs = new Float32Array(lw * lh * 2);
-    const colors = new Float32Array(lw * lh * 3);
+    const had = (name: string) => old?.attributes[name].array as Float32Array | undefined;
+    const positions = had('position') ?? new Float32Array(lw * lh * 3);
+    const uvs = had('uv') ?? new Float32Array(lw * lh * 2);
+    const colors = had('color') ?? new Float32Array(lw * lh * 3);
 
-    for (let lz = 0; lz < lh; lz++) {
+    const lz1 = area ? Math.min(lh - 1, area.y1 * sub - vz0) : lh - 1;
+    const lx1 = area ? Math.min(lw - 1, area.x1 * sub - vx0) : lw - 1;
+    for (let lz = area ? Math.max(0, area.y0 * sub - vz0) : 0; lz <= lz1; lz++) {
       const vz = vz0 + lz;
       const fy = vz / sub;
-      for (let lx = 0; lx < lw; lx++) {
+      for (let lx = area ? Math.max(0, area.x0 * sub - vx0) : 0; lx <= lx1; lx++) {
         const vx = vx0 + lx;
         const fx = vx / sub;
         const li = lz * lw + lx;
@@ -269,10 +292,10 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
         const nA = fbm(noise1, fx / 11, fy / 11, 3);
         const nB = fbm(noise2, fx / 4.2, fy / 4.2, 2);
-        mixColor(baseCol, C_GRASS_A, C_GRASS_B, Math.max(0, Math.min(1, nA * 1.15 - 0.05)));
-        if (nA > 0.52) mixColor(baseCol, baseCol, C_GRASS_MEADOW, Math.min(0.75, (nA - 0.52) * 1.25));
-        if (nB > 0.53) mixColor(baseCol, baseCol, C_GRASS_DRY, Math.min(0.58, (nB - 0.53) * 1.05));
-        if (hRaw > 2.0) mixColor(baseCol, baseCol, C_HIGH_GRASS, Math.min(0.72, (hRaw - 2.0) / 3.5));
+        ink.from(C_GRASS_A).to(C_GRASS_B, nA * 1.15 - 0.05);
+        if (nA > 0.52) ink.to(C_GRASS_MEADOW, Math.min(0.75, (nA - 0.52) * 1.25));
+        if (nB > 0.53) ink.to(C_GRASS_DRY, Math.min(0.58, (nB - 0.53) * 1.05));
+        if (hRaw > 2.0) ink.to(C_HIGH_GRASS, Math.min(0.72, (hRaw - 2.0) / 3.5));
 
         let fField = 0;
         let fDirt = 0;
@@ -283,100 +306,99 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
         let fWoods = 0;
         let cropIdx = 0;
         let cWgt = 0;
-        const bx = Math.floor(fx);
-        const by = Math.floor(fy);
-        for (let dy = -1; dy <= 0; dy++) {
-          for (let dx = -1; dx <= 0; dx++) {
-            const tx = bx + dx;
-            const ty = by + dy;
-            if (!w.inside(tx, ty)) continue;
-            const k = Math.max(0, 1 - Math.hypot(fx - (tx + 0.5), fy - (ty + 0.5)) / 0.94);
-            if (k <= 0) continue;
-            const i = w.idx(tx, ty);
-            const t = w.terrain[i];
-            if (w.obj[i] === Obj.Industry) {
-              const kind = w.industries[w.industryAt[i]]?.kind;
-              if (kind) yard = C_YARD[kind];
-              fYard += k;
-            } else if (t === Terrain.Field) {
-              fField += k;
-              if (k > cWgt) {
-                cWgt = k;
-                cropIdx = w.crop[i] & 3;
-              }
-            } else if (t === Terrain.Dirt) fDirt += k;
-            else if (t === Terrain.Paved || w.obj[i] === Obj.Station) fPaved += k;
-            else if (t === Terrain.Rough) fRough += k;
-            if (w.obj[i] === Obj.Trees) fWoods += k * Math.min(4, w.objData[i] & 7);
-            cWgt += k * 0.0001;
-          }
+        const weights = WEIGHTS[vz & 1][vx & 1];
+        for (let q = 0; q < 4; q++) {
+          const k = weights[q];
+          if (k <= 0) continue;
+          const tx = (vx >> 1) - 1 + (q & 1);
+          const ty = (vz >> 1) - 1 + (q >> 1);
+          if (!w.inside(tx, ty)) continue;
+          const i = w.idx(tx, ty);
+          const t = w.terrain[i];
+          if (w.obj[i] === Obj.Industry) {
+            const kind = w.industries[w.industryAt[i]]?.kind;
+            if (kind) yard = C_YARD[kind];
+            fYard += k;
+          } else if (t === Terrain.Field) {
+            fField += k;
+            if (k > cWgt) {
+              cWgt = k;
+              cropIdx = w.crop[i] & 3;
+            }
+          } else if (t === Terrain.Dirt) fDirt += k;
+          else if (t === Terrain.Paved || w.obj[i] === Obj.Station) fPaved += k;
+          else if (t === Terrain.Rough) fRough += k;
+          if (w.obj[i] === Obj.Trees) fWoods += k * Math.min(4, w.objData[i] & 7);
+          cWgt += k * 0.0001;
         }
-        if (fRough > 0) mixColor(baseCol, baseCol, C_ROUGH, Math.min(0.76, fRough * 0.62));
-        if (fWoods > 0) mixColor(baseCol, baseCol, C_WOODS, Math.min(0.62, fWoods * 0.17));
-        if (fField > 0) {
-          mixColor(baseCol, baseCol, C_CROPS[cropIdx], Math.min(0.94, fField * 0.92));
-        }
-        if (fYard > 0) mixColor(baseCol, baseCol, yard, Math.min(0.85, fYard * 0.8));
-        if (fDirt > 0) mixColor(baseCol, baseCol, C_DIRT, Math.min(0.9, fDirt * 0.86));
-        if (fPaved > 0) mixColor(baseCol, baseCol, C_PAVED, Math.min(0.92, fPaved * 0.92));
+        if (fRough > 0) ink.to(C_ROUGH, Math.min(0.76, fRough * 0.62));
+        if (fWoods > 0) ink.to(C_WOODS, Math.min(0.62, fWoods * 0.17));
+        if (fField > 0) ink.to(C_CROPS[cropIdx], Math.min(0.94, fField * 0.92));
+        if (fYard > 0) ink.to(yard, Math.min(0.85, fYard * 0.8));
+        if (fDirt > 0) ink.to(C_DIRT, Math.min(0.9, fDirt * 0.86));
+        if (fPaved > 0) ink.to(C_PAVED, Math.min(0.92, fPaved * 0.92));
 
-        const hL = sampleGrid(smoothH, stride, N, fx - 0.5, fy);
-        const hR = sampleGrid(smoothH, stride, N, fx + 0.5, fy);
-        const hU = sampleGrid(smoothH, stride, N, fx, fy - 0.5);
-        const hD = sampleGrid(smoothH, stride, N, fx, fy + 0.5);
-        const slope = Math.hypot(hR - hL, hD - hU);
-        if (slope > 0.68 && wf < 0.16) {
-          mixColor(extraCol, C_ROCK, C_ROCK_DARK, nB * 0.65);
-          mixColor(baseCol, baseCol, extraCol, Math.min(0.78, (slope - 0.68) * 0.95));
-        }
+        const dx = sampleGrid(smoothH, stride, N, fx + 0.5, fy) - sampleGrid(smoothH, stride, N, fx - 0.5, fy);
+        const dy = sampleGrid(smoothH, stride, N, fx, fy + 0.5) - sampleGrid(smoothH, stride, N, fx, fy - 0.5);
+        const slope = Math.sqrt(dx * dx + dy * dy);
+        if (slope > 0.68 && wf < 0.16) ink.to(rock.from(C_ROCK).to(C_ROCK_DARK, nB * 0.65), Math.min(0.78, (slope - 0.68) * 0.95));
 
         // praia seca mais nítida -> areia molhada -> leito marinho
-        if (wf > 0.02) mixColor(baseCol, baseCol, C_SAND, Math.min(1, (wf - 0.02) / 0.2));
-        if (wf > 0.22) mixColor(baseCol, baseCol, C_WET_SAND, Math.min(1, (wf - 0.22) / 0.24));
-        if (wf > 0.44) mixColor(baseCol, baseCol, C_SEABED, Math.min(1, (wf - 0.44) / 0.46));
+        if (wf > 0.02) ink.to(C_SAND, (wf - 0.02) / 0.2);
+        if (wf > 0.22) ink.to(C_WET_SAND, (wf - 0.22) / 0.24);
+        if (wf > 0.44) ink.to(C_SEABED, (wf - 0.44) / 0.46);
 
-        tmp.copy(baseCol);
-        colors[li * 3] = tmp.r;
-        colors[li * 3 + 1] = tmp.g;
-        colors[li * 3 + 2] = tmp.b;
+        colors[li * 3] = ink.r;
+        colors[li * 3 + 1] = ink.g;
+        colors[li * 3 + 2] = ink.b;
       }
     }
 
-    const indices: number[] = [];
+    const indices = new Uint16Array((lw - 1) * (lh - 1) * 6);
+    let n = 0;
+    const row = new Uint8Array(tx1 - tx0);
     for (let lz = 0; lz < lh - 1; lz++) {
-      const vz = vz0 + lz;
-      const ty = vz >> 1;
+      // o que há em cada tile da fila: 0 = chão comum, 1 = com uma via, 2 = o chão é desenhado por outro
+      if (!(lz & 1)) {
+        for (let k = 0; k < row.length; k++) {
+          const i = w.idx(tx0 + k, ty0 + (lz >> 1));
+          // a boca do túnel é escavada (piso e portal de pedra fecham o vão sem a grama engolir o trilho); sobre a fundação de uma via, quem desenha o chão é `Foundations`
+          row[k] = w.obj[i] === Obj.Tunnel || lawnOn(w, i) ? 2 : w.road[i] !== 0 || w.track[i] !== 0 ? 1 : 0;
+        }
+      }
       for (let lx = 0; lx < lw - 1; lx++) {
-        const vx = vx0 + lx;
-        const tx = vx >> 1;
-        // escava a boca do túnel (piso e portal de pedra fecham o vão sem a grama engolir o trilho!)
-        if (w.inside(tx, ty) && w.obj[w.idx(tx, ty)] === Obj.Tunnel) continue;
-        // sobre a fundação de uma via, quem desenha o chão é `buildFoundations`
-        if (w.inside(tx, ty) && lawnOn(w, w.idx(tx, ty))) continue;
+        const here = row[lx >> 1];
+        if (here === 2) continue;
         const a = lz * lw + lx;
         const b = a + 1;
         const c = a + lw;
         const d = c + 1;
         // com via, a dobra passa pelos cantos do tile, igual à simulação
-        if (((vx ^ vz) & 1) === 0 && hasWay(tx, ty)) indices.push(a, c, d, a, d, b);
-        else indices.push(a, c, b, b, c, d);
+        const cut = here === 1 && ((lx ^ lz) & 1) === 0;
+        indices[n++] = a;
+        indices[n++] = c;
+        indices[n++] = cut ? d : b;
+        indices[n++] = cut ? a : b;
+        indices[n++] = cut ? d : c;
+        indices[n++] = cut ? b : d;
       }
     }
 
     const geo = new THREE.BufferGeometry();
+    const index = indices.slice(0, n);
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(smoothNormals(positions, index), 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    geo.boundingSphere = pointSphere(positions);
     return geo;
   };
 
-  const rebuildChunk = (cx: number, cy: number) => {
+  const rebuildChunk = (cx: number, cy: number, area?: TileBounds) => {
     const key = `${cx}_${cy}`;
-    const geo = buildChunkGeo(cx, cy);
     const existing = chunkMeshes.get(key);
+    const geo = chunkGeo(cx, cy, existing?.geometry, area);
     if (existing) {
       existing.geometry.dispose();
       existing.geometry = geo;
@@ -399,8 +421,7 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
 
   let skirtGroup = buildDioramaSkirt(w, smoothH, stride, N, tex);
   // a mesma pedra a partida toda: criada na hora em que a primeira casa pede fundação, travava o jogo compilando o shader
-  const foundGeo = markShared(new THREE.BoxGeometry(0.995, 1, 0.995));
-  const foundMat = markShared(new THREE.MeshStandardMaterial({ map: tex.stoneMap, bumpMap: tex.stoneBump, bumpScale: 0.05, roughness: 0.9 }));
+  const foundMat = new THREE.MeshStandardMaterial({ map: tex.stoneMap, bumpMap: tex.stoneBump, bumpScale: 0.05, roughness: 0.9 });
   const colorAt = (fx: number, fy: number, out: THREE.Color) => {
     const cx = Math.min(chunksPerSide - 1, Math.floor(fx / CHUNK_SIZE));
     const cy = Math.min(chunksPerSide - 1, Math.floor(fy / CHUNK_SIZE));
@@ -410,18 +431,16 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     out.fromBufferAttribute(color as THREE.BufferAttribute, Math.round((fy - cy * CHUNK_SIZE) * sub) * cols + Math.round((fx - cx * CHUNK_SIZE) * sub));
   };
   const sampleVisualY = (fx: number, fy: number) => sampleGrid(smoothH, stride, N, fx, fy) * ELEV;
-  /** o que fica por cima do terreno: fundações e o aterro das bocas de túnel (que existe mesmo vazio, como a pedra das fundações) */
-  const buildAbove = () => {
-    const g = buildFoundations(w, foundGeo, foundMat, mat, colorAt);
-    const mounds = new THREE.Mesh(tunnelMounds(w, sampleVisualY, colorAt, ELEV), soil);
-    mounds.receiveShadow = true;
-    g.add(mounds);
-    return g;
-  };
-  let foundGroup = buildAbove();
+  // o que fica por cima do terreno: as fundações e o aterro das bocas de túnel, que existem mesmo vazios, para o material já entrar na tela de carregamento (`warmUp`)
+  const foundations = new Foundations(w, foundMat, mat, colorAt);
+  const mounds = new THREE.Mesh(tunnelMounds(w, sampleVisualY, colorAt, ELEV), soil);
+  mounds.receiveShadow = true;
+  /** uma boca de túnel tão perto desta área que o aterro dela pode mudar (ou sumir: as demolidas também contam) */
+  const mouthNear = (b: TileBounds) =>
+    w.tunnels.some((t) => [[t.x0, t.y0], [t.x1, t.y1]].some(([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1));
 
   const group = new THREE.Group();
-  group.add(chunksGroup, skirtGroup, foundGroup, water.mesh);
+  group.add(chunksGroup, skirtGroup, foundations.group, mounds, water.mesh);
 
   // Picking O(1) via raymarch na superfície (com bissecção para exatidão nos morros e rampas)
   const hitBox = new THREE.Box3(new THREE.Vector3(0, -1, 0), new THREE.Vector3(N, 1, N));
@@ -495,8 +514,10 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     const cy0 = Math.floor(y0 / CHUNK_SIZE);
     const cx1 = Math.min(chunksPerSide - 1, Math.floor(x1 / CHUNK_SIZE));
     const cy1 = Math.min(chunksPerSide - 1, Math.floor(y1 / CHUNK_SIZE));
+    // até onde a mudança se espalha: a suavização, o declive visto de meio tile e a divisa dos tiles
+    const wide = { x0: b.x0 - 5, y0: b.y0 - 5, x1: b.x1 + 6, y1: b.y1 + 6 };
     for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) rebuildChunk(cx, cy);
+      for (let cx = cx0; cx <= cx1; cx++) rebuildChunk(cx, cy, wide);
     }
 
     if (x0 === 0 || y0 === 0 || x1 === N - 1 || y1 === N - 1) {
@@ -506,10 +527,11 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
       group.add(skirtGroup);
     }
 
-    group.remove(foundGroup);
-    disposeObject3D(foundGroup);
-    foundGroup = buildAbove();
-    group.add(foundGroup);
+    foundations.update(wide);
+    if (mouthNear(wide)) {
+      mounds.geometry.dispose();
+      mounds.geometry = tunnelMounds(w, sampleVisualY, colorAt, ELEV);
+    }
   };
 
   return {
@@ -522,8 +544,8 @@ export function buildTerrain(w: World, tex: ProceduralTextures): TerrainResult {
     dispose: () => {
       disposeObject3D(chunksGroup);
       disposeObject3D(skirtGroup);
-      disposeObject3D(foundGroup);
-      foundGeo.dispose();
+      foundations.dispose();
+      mounds.geometry.dispose();
       foundMat.dispose();
       mat.dispose();
       soil.dispose();
@@ -601,57 +623,137 @@ function buildDioramaSkirt(w: World, smoothH: Float32Array, stride: number, N: n
 /** Fundação de trilho ou rua: em cima dela há chão, como em volta. Nas de casa, estação e depósito, a pedra é coberta pela construção. */
 const lawnOn = (w: World, i: number) => w.foundation[i] !== 0 && (w.track[i] !== 0 || w.road[i] !== 0) && (w.obj[i] === Obj.None || w.obj[i] === Obj.Waypoint);
 
-/** Os muros das fundações: um bloco de pedra por tile, inclinado onde a via sobe, com o chão por cima se ali passa uma via. */
-function buildFoundations(w: World, geo: THREE.BufferGeometry, mat: THREE.Material, ground: THREE.Material, colorAt: TerrainResult['colorAt']): THREE.Group {
-  const N = w.size;
-  const tiles: THREE.Matrix4[] = [];
-  const pos: number[] = [];
-  const uv: number[] = [];
-  const col: number[] = [];
-  const index: number[] = [];
-  const color = new THREE.Color();
-  for (let i = 0; i < w.foundation.length; i++) {
-    if (!w.foundation[i]) continue;
-    const x = i % N;
-    const y = (i / N) | 0;
+/**
+ * Os muros das fundações: um bloco de pedra por tile, inclinado onde a via sobe, com o chão por cima se ali passa uma via. São do mapa
+ * inteiro, num desenho só; cada obra refaz os da área dela, e não todos.
+ */
+class Foundations {
+  readonly group = new THREE.Group();
+  private geo = new THREE.BoxGeometry(0.995, 1, 0.995);
+  private blocks: THREE.InstancedMesh;
+  /** qual bloco é o de cada tile (a partir de 1; 0 = nenhum) e o tile de cada bloco */
+  private slot: Uint32Array;
+  private tiles: number[] = [];
+  /** tiles em que há chão por cima da pedra */
+  private lawns = new Set<number>();
+  private lawn: THREE.Mesh | null = null;
+  private m = new THREE.Matrix4();
+
+  constructor(private w: World, private mat: THREE.Material, private ground: THREE.Material, private colorAt: TerrainResult['colorAt']) {
+    this.slot = new Uint32Array(w.foundation.length);
+    this.blocks = this.make(64);
+    this.update({ x0: 0, y0: 0, x1: w.size - 1, y1: w.size - 1 });
+  }
+
+  private make(room: number) {
+    const mesh = new THREE.InstancedMesh(this.geo, this.mat, room);
+    mesh.count = this.tiles.length;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    // estão espalhadas pelo mapa todo: não há vista em que fiquem todas de fora
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  update(b: TileBounds) {
+    const { w } = this;
+    const N = w.size;
+    let lawnChanged = false;
+    for (let y = Math.max(0, b.y0); y <= Math.min(N - 1, b.y1); y++) {
+      for (let x = Math.max(0, b.x0); x <= Math.min(N - 1, b.x1); x++) {
+        const i = w.idx(x, y);
+        const lawn = lawnOn(w, i);
+        if (lawn || this.lawns.has(i)) lawnChanged = true;
+        if (lawn) this.lawns.add(i);
+        else this.lawns.delete(i);
+        if (w.foundation[i]) this.put(i, x, y, lawn);
+        else if (this.slot[i]) this.remove(i);
+      }
+    }
+    this.blocks.count = this.tiles.length;
+    if (lawnChanged) this.buildLawn();
+  }
+
+  private put(i: number, x: number, y: number, lawn: boolean) {
+    const { w } = this;
     const [hN, hE, hS, hW] = w.tileCorners(x, y);
     const mid = (hN + hE + hS + hW) / 4;
     const alongX = (hE + hS - hN - hW) / 2;
     const alongY = (hS + hW - hN - hE) / 2;
     const h = Math.max(ELEV, (mid - Math.min(...w.terrainCorners(x, y)) + 0.25) * ELEV);
     // com chão por cima, a pedra fica um nada mais baixa e fecha a emenda com o tile do lado
-    const lawn = lawnOn(w, i);
     const wide = lawn ? 1.006 : 1;
-    tiles.push(new THREE.Matrix4().set(wide, 0, 0, x + 0.5, alongX * ELEV, h, alongY * ELEV, mid * ELEV - h * 0.5 - (lawn ? 0.006 : 0), 0, 0, wide, y + 0.5, 0, 0, 0, 1));
-    if (!lawn) continue;
-    const at = pos.length / 3;
-    for (const [u, v, z] of [[0.5, 0.5, mid], [0, 0, hN], [0, 1, hW], [1, 1, hS], [1, 0, hE]]) {
-      pos.push(x + u, z * ELEV, y + v);
-      uv.push((x + u) / N, (y + v) / N);
-      colorAt(x + u, y + v, color);
-      col.push(color.r, color.g, color.b);
+    this.m.set(wide, 0, 0, x + 0.5, alongX * ELEV, h, alongY * ELEV, mid * ELEV - h * 0.5 - (lawn ? 0.006 : 0), 0, 0, wide, y + 0.5, 0, 0, 0, 1);
+    if (!this.slot[i]) this.slot[i] = this.tiles.push(i);
+    if (this.tiles.length > this.blocks.instanceMatrix.count) {
+      const old = this.blocks;
+      this.blocks = this.make(this.tiles.length * 2);
+      this.blocks.instanceMatrix.array.set(old.instanceMatrix.array);
+      this.group.remove(old);
+      old.dispose();
     }
-    for (let k = 0; k < 4; k++) index.push(at, at + 1 + k, at + 1 + ((k + 1) & 3));
+    this.blocks.setMatrixAt(this.slot[i] - 1, this.m);
+    this.blocks.instanceMatrix.needsUpdate = true;
   }
-  const group = new THREE.Group();
-  if (index.length) {
+
+  /** O último bloco da lista ocupa o lugar do que saiu. */
+  private remove(i: number) {
+    const k = this.slot[i] - 1;
+    const last = this.tiles.pop()!;
+    this.slot[i] = 0;
+    if (last !== i) {
+      this.tiles[k] = last;
+      this.slot[last] = k + 1;
+      const to = this.blocks.instanceMatrix.array;
+      to.copyWithin(k * 16, this.tiles.length * 16, this.tiles.length * 16 + 16);
+    }
+    this.blocks.instanceMatrix.needsUpdate = true;
+  }
+
+  private buildLawn() {
+    const { w } = this;
+    const N = w.size;
+    if (this.lawn) {
+      this.group.remove(this.lawn);
+      this.lawn.geometry.dispose();
+      this.lawn = null;
+    }
+    if (!this.lawns.size) return;
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const col: number[] = [];
+    const index: number[] = [];
+    const color = new THREE.Color();
+    for (const i of this.lawns) {
+      const x = i % N;
+      const y = (i / N) | 0;
+      const [hN, hE, hS, hW] = w.tileCorners(x, y);
+      const at = pos.length / 3;
+      for (const [u, v, z] of [[0.5, 0.5, (hN + hE + hS + hW) / 4], [0, 0, hN], [0, 1, hW], [1, 1, hS], [1, 0, hE]]) {
+        pos.push(x + u, z * ELEV, y + v);
+        uv.push((x + u) / N, (y + v) / N);
+        this.colorAt(x + u, y + v, color);
+        col.push(color.r, color.g, color.b);
+      }
+      for (let k = 0; k < 4; k++) index.push(at, at + 1 + k, at + 1 + ((k + 1) & 3));
+    }
     const top = new THREE.BufferGeometry();
     top.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     top.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     top.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     top.setIndex(index);
     top.computeVertexNormals();
-    const lawn = new THREE.Mesh(top, ground);
-    lawn.receiveShadow = true;
-    group.add(lawn);
+    this.lawn = new THREE.Mesh(top, this.ground);
+    this.lawn.receiveShadow = true;
+    this.lawn.matrixAutoUpdate = false;
+    this.group.add(this.lawn);
   }
-  // existe mesmo vazia, para o material já entrar na tela de carregamento (`warmUp`)
-  const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, tiles.length));
-  mesh.count = tiles.length;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  tiles.forEach((m, k) => mesh.setMatrixAt(k, m));
-  mesh.instanceMatrix.needsUpdate = true;
-  group.add(mesh);
-  return group;
+
+  dispose() {
+    this.blocks.dispose();
+    this.geo.dispose();
+    this.lawn?.geometry.dispose();
+  }
 }

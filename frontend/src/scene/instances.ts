@@ -1,6 +1,39 @@
 import * as THREE from 'three';
-import { settle } from './dispose';
+import type { Copies } from './copies';
+import { markShared, settle } from './dispose';
+import type { Block, MapBlocks } from './blocks';
 import type { SceneryResult } from './scenery';
+
+/**
+ * Três materiais de sombra: das malhas soltas, das cópias e das cópias com cor própria. O Three.js usa um só para tudo, e a cada
+ * passagem de um tipo para outro refazia esse material: dezenas de vezes por quadro.
+ */
+const SHADOW = [0, 1, 2].map(() => {
+  const mat = markShared(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide }));
+  // o Three.js passa para cá a textura de quem faz a sombra. Nada aqui é recortado por textura: sem ela o shader é um só, e mais leve
+  Object.defineProperty(mat, 'map', { get: () => null, set() {} });
+  return mat;
+});
+
+export function enableInstanceShadows() {
+  Object.defineProperty(THREE.Mesh.prototype, 'customDepthMaterial', {
+    configurable: true,
+    get(this: THREE.Mesh) {
+      const copies = (this as THREE.InstancedMesh).isInstancedMesh;
+      return SHADOW[copies ? ((this as THREE.InstancedMesh).instanceColor ? 2 : 1) : 0];
+    },
+  });
+}
+
+/** Uma malha de cada tipo com o seu material de sombra, para compilar os três no carregamento. */
+export function shadowSamples(geo: THREE.BufferGeometry) {
+  return SHADOW.map((mat, k) => {
+    if (!k) return new THREE.Mesh(geo, mat);
+    const m = new THREE.InstancedMesh(geo, mat, 1);
+    if (k === 2) m.setColorAt(0, new THREE.Color());
+    return m;
+  });
+}
 
 /** Esfera em volta de todas as cópias. A conta do Three passa pela geometria de cada uma: com 300 mil cópias, trava o carregamento. */
 export function instanceSphere(meshes: readonly { instanceMatrix: THREE.InstancedBufferAttribute; count: number }[]) {
@@ -14,19 +47,45 @@ export function instanceSphere(meshes: readonly { instanceMatrix: THREE.Instance
   return box.expandByScalar(1.4).getBoundingSphere(new THREE.Sphere());
 }
 
+/** Esfera em volta de todos os pontos (x, y, z corridos). A do Three dá o mesmo, mas lê ponto por ponto, no primeiro quadro em que a malha aparece. */
+export function pointSphere(pos: ArrayLike<number>) {
+  let [x0, y0, z0, x1, y1, z1] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i];
+    const y = pos[i + 1];
+    const z = pos[i + 2];
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+    if (z < z0) z0 = z;
+    if (z > z1) z1 = z;
+  }
+  const [cx, cy, cz] = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+  let far = 0;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i] - cx;
+    const y = pos[i + 1] - cy;
+    const z = pos[i + 2] - cz;
+    const d = x * x + y * y + z * z;
+    if (d > far) far = d;
+  }
+  return new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(far));
+}
+
 /** Uma peça repetida pelo mapa inteiro (poste, lâmpada) num desenho só. Cada bloco entrega e troca as suas cópias. */
 export class InstancePool {
   readonly group = new THREE.Group();
-  private parts = new Map<string, THREE.Matrix4[]>();
+  private parts = new Map<string, Copies>();
   private dirty = false;
   private mesh: THREE.InstancedMesh | null = null;
 
   constructor(private geo: THREE.BufferGeometry, private mat: THREE.Material, private castShadow = false) {}
 
-  set(chunk: string, list: THREE.Matrix4[]) {
-    if (!list.length && !this.parts.has(chunk)) return;
-    if (list.length) this.parts.set(chunk, list);
-    else this.parts.delete(chunk);
+  /** As cópias de um bloco (sem `list`, ele fica sem nenhuma). */
+  set(chunk: string, list?: Copies) {
+    if (list?.length) this.parts.set(chunk, list);
+    else if (!this.parts.delete(chunk)) return;
     this.dirty = true;
   }
 
@@ -49,7 +108,10 @@ export class InstancePool {
       this.group.add(this.mesh);
     }
     let k = 0;
-    for (const p of this.parts.values()) for (const m of p) this.mesh.setMatrixAt(k++, m);
+    for (const p of this.parts.values()) {
+      p.copyTo(this.mesh.instanceMatrix.array, k);
+      k += p.length;
+    }
     this.mesh.count = n;
     this.mesh.visible = n > 0;
     this.mesh.instanceMatrix.needsUpdate = true;
@@ -142,7 +204,7 @@ export class LiveBatch {
 }
 
 interface Cell {
-  keys: string[];
+  blocks: Block[];
   group: THREE.Group;
   meshes: THREE.InstancedMesh[];
   stale: boolean;
@@ -156,12 +218,11 @@ export class FarScenery {
   readonly group = new THREE.Group();
   private cells: Cell[] = [];
 
-  /** `chunksPerSide`: blocos por lado do mapa. */
-  constructor(chunksPerSide: number) {
-    const side = Math.max(1, Math.round(chunksPerSide / 3.25));
-    const of = (c: number) => Math.floor((c * side) / chunksPerSide);
-    for (let k = 0; k < side * side; k++) this.cells.push({ keys: [], group: new THREE.Group(), meshes: [], stale: true });
-    for (let cy = 0; cy < chunksPerSide; cy++) for (let cx = 0; cx < chunksPerSide; cx++) this.cells[of(cy) * side + of(cx)].keys.push(`${cx}_${cy}`);
+  constructor(blocks: MapBlocks) {
+    const side = Math.max(1, Math.round(blocks.side / 3.25));
+    const of = (c: number) => Math.floor((c * side) / blocks.side);
+    for (let k = 0; k < side * side; k++) this.cells.push({ blocks: [], group: new THREE.Group(), meshes: [], stale: true });
+    for (const b of blocks.list) this.cells[of(b.cy) * side + of(b.cx)].blocks.push(b);
     for (const c of this.cells) {
       c.group.visible = false;
       this.group.add(c.group);
@@ -169,35 +230,32 @@ export class FarScenery {
   }
 
   /** O bloco mudou: o grupo dele volta a ser desenhado bloco a bloco até ser remontado. */
-  invalidate(chunk: string) {
-    const c = this.cells.find((q) => q.keys.includes(chunk));
+  invalidate(block: Block) {
+    const c = this.cells.find((q) => q.blocks.includes(block));
     if (c) c.stale = true;
   }
 
   /** Decide, por grupo, entre os blocos soltos e a versão junta. Remonta no máximo `budget` por chamada. */
-  update(chunks: ReadonlyMap<string, SceneryResult>, isFar: (chunk: string) => boolean, budget = 1) {
+  update(budget = 1) {
     for (const c of this.cells) {
-      const far = c.keys.every(isFar);
+      const far = c.blocks.every((b) => b.level === 2);
       const build = far && c.stale && budget > 0;
       if (build) {
         budget--;
-        this.rebuild(c, chunks);
+        this.rebuild(c);
       }
       const joined = far && !c.stale;
       if (joined === c.group.visible && !build) continue;
       c.group.visible = joined;
-      for (const k of c.keys) {
-        const s = chunks.get(k);
-        if (s) s.group.visible = !joined;
-      }
+      for (const { scenery } of c.blocks) if (scenery) scenery.group.visible = !joined;
     }
   }
 
-  private rebuild(c: Cell, chunks: ReadonlyMap<string, SceneryResult>) {
+  private rebuild(c: Cell) {
     this.drop(c);
     const kinds = new Map<string, { geo: THREE.BufferGeometry; list: SceneryResult['farParts'] }>();
-    for (const k of c.keys) {
-      for (const part of chunks.get(k)?.farParts ?? []) {
+    for (const { scenery } of c.blocks) {
+      for (const part of scenery?.farParts ?? []) {
         const id = `${part.geo.uuid}|${(part.mesh.material as THREE.Material).uuid}`;
         const kind = kinds.get(id);
         if (kind) kind.list.push(part);

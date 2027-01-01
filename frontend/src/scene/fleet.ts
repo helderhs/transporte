@@ -22,6 +22,7 @@ export class FleetRenderer {
   private frustum = new THREE.Frustum();
   private sphere = new THREE.Sphere(new THREE.Vector3(), 3);
   private eye = new THREE.Vector3();
+  private at = new THREE.Vector3();
   private local = new THREE.Matrix4();
 
   constructor() {
@@ -45,14 +46,17 @@ export class FleetRenderer {
     this.eye.copy(camera.position);
   }
 
-  /** `m` = pose do veículo; `run` = distância já percorrida (gira as rodas); `owner` = companhia que dá a cor (0 = nenhuma). */
+  /** Há o que desenhar de um veículo aqui? Com folga: quem está fora da tela ainda pode jogar sombra para dentro. */
+  sees(x: number, y: number, z: number) {
+    this.sphere.center.set(x, y, z);
+    return this.frustum.intersectsSphere(this.sphere);
+  }
+
+  /** Um veículo à vista (`sees`). `m` = pose do veículo; `run` = distância já percorrida (gira as rodas); `owner` = companhia que dá a cor (0 = nenhuma). */
   add(kind: string, m: THREE.Matrix4, run: number, owner: number) {
-    // com folga: quem está fora da tela ainda pode jogar sombra para dentro
-    this.sphere.center.setFromMatrixPosition(m);
-    if (!this.frustum.intersectsSphere(this.sphere)) return;
     const model = vehicleModel(kind);
     this.batch(kind).add(m, owner ? companyColor(owner) : undefined);
-    if (this.eye.distanceToSquared(this.sphere.center) > WHEEL_DIST ** 2) return;
+    if (this.eye.distanceToSquared(this.at.setFromMatrixPosition(m)) > WHEEL_DIST ** 2) return;
     const t = this.local;
     for (const a of model.axles) {
       const road = a.ground < 0.04;

@@ -1,13 +1,8 @@
 import * as THREE from 'three';
 import { hash2 } from '@engine/core/rng';
 import { EDGE_DX, EDGE_DY } from '@engine/world/types';
+import type { Copies } from './copies';
 import type { Spinner } from './spinners';
-
-/** Uma cópia: posição/tamanho e, se variar, a cor. */
-export interface Item {
-  matrix: THREE.Matrix4;
-  color?: THREE.Color;
-}
 
 export interface Chimney {
   x: number;
@@ -18,11 +13,11 @@ export interface Chimney {
 }
 
 type V3 = readonly [number, number, number];
-export type PutPiece = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx?: number, ry?: number, rz?: number) => void;
+export type PutPiece = (list: Copies, x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx?: number, ry?: number, rz?: number) => void;
 
 /** O que `scenery.ts` empresta: as listas de peças do bloco (cada uma vira um desenho só) e o que ele já sabe fazer. */
 export interface IndustryKit {
-  lists: Record<'wall' | 'brick' | 'home' | 'gable' | 'ends' | 'saw' | 'flat' | 'cyl' | 'dome' | 'cooling' | 'heaps' | 'cone' | 'glow' | 'row' | 'stalk' | 'hedge' | 'rock' | 'fence', Item[]>;
+  lists: Record<'wall' | 'brick' | 'home' | 'gable' | 'ends' | 'saw' | 'flat' | 'cyl' | 'dome' | 'cooling' | 'heaps' | 'cone' | 'glow' | 'row' | 'stalk' | 'hedge' | 'rock' | 'fence', Copies>;
   put: PutPiece;
   addTree: (fx: number, fy: number, group: number, seed: number) => void;
   chimneys: Chimney[];
@@ -63,15 +58,15 @@ export function industryDrawer(kit: IndustryKit) {
     put(ends, px, py, pz, long, h * (body / sz - 0.05), body, walls);
   };
   /** Peça comprida de um ponto a outro, com o eixo `axis` da geometria virado para lá. */
-  const span = (list: Item[], a: V3, b: V3, axis: V3, size: (len: number) => THREE.Vector3, color: number) => {
+  const span = (list: Copies, a: V3, b: V3, axis: V3, size: (len: number) => THREE.Vector3, color: number) => {
     const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     const scale = size(d.length());
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(...axis), d.normalize());
     const at = new THREE.Vector3(x + 0.5 + (a[0] + b[0]) / 2, ground + (a[1] + b[1]) / 2, y + 0.5 + (a[2] + b[2]) / 2);
-    list.push({ matrix: new THREE.Matrix4().compose(at, q, scale), color: new THREE.Color(color) });
+    list.push(new THREE.Matrix4().compose(at, q, scale), new THREE.Color(color));
   };
   /** Viga fina (perna de torre, esteira, escora). */
-  const beam = (list: Item[], a: V3, b: V3, w: number, h: number, color: number) => span(list, a, b, [1, 0, 0], (len) => new THREE.Vector3(len, h, w), color);
+  const beam = (list: Copies, a: V3, b: V3, w: number, h: number, color: number) => span(list, a, b, [1, 0, 0], (len) => new THREE.Vector3(len, h, w), color);
   /** Cano ou tubo de diâmetro `r`. */
   const pipe = (a: V3, b: V3, r: number, color: number) => span(cyl, a, b, [0, 1, 0], (len) => new THREE.Vector3(r, len, r), color);
 
@@ -286,7 +281,7 @@ export function industryDrawer(kit: IndustryKit) {
       const off = (k + 0.5) / n - 0.5;
       const r = hash2((turn ? y : x) * n + k, 7, 863);
       const h = 0.27 + r * 0.06;
-      const at = (list: Item[], base: number, tall: number, wide: number, color: number) => put(list, turn ? 0 : off, base, turn ? off : 0, 1, tall, wide, color, 0, turn ? 0 : Math.PI / 2);
+      const at = (list: Copies, base: number, tall: number, wide: number, color: number) => put(list, turn ? 0 : off, base, turn ? off : 0, 1, tall, wide, color, 0, turn ? 0 : Math.PI / 2);
       at(row, 0, h, 0.17, r < 0.5 ? 0x6f8f36 : 0x7c9c3e);
       at(stalk, h * 0.42, h * 0.8, 0.19, r < 0.5 ? 0x93b34a : 0xa3c056);
       at(stalk, h * 0.75, h * 0.66, 0.09, r < 0.5 ? 0xc3d27c : 0xb7cc6a);

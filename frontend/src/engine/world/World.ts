@@ -236,9 +236,18 @@ export class World {
     let y = Math.floor(fy);
     x = x < 0 ? 0 : x >= s ? s - 1 : x;
     y = y < 0 ? 0 : y >= s ? s - 1 : y;
+    // direto nas alturas, sem montar listas: isto é perguntado milhares de vezes por segundo
+    const k = y * (s + 1) + x;
+    const h = this.heights;
+    let hN = h[k];
+    let hE = h[k + 1];
+    let hS = h[k + s + 2];
+    let hW = h[k + s + 1];
+    if (hN === hE && hE === hS && hS === hW) return hN;
+    const foundation = this.foundation[y * s + x];
+    if (foundation) [hN, hE, hS, hW] = this.cornersOn(x, y, foundation);
     const u = Math.min(1, Math.max(0, fx - x));
     const v = Math.min(1, Math.max(0, fy - y));
-    const [hN, hE, hS, hW] = this.tileCorners(x, y);
     if (hN === hS) {
       return u >= v ? hN + (hE - hN) * u + (hS - hE) * v : hN + (hS - hW) * u + (hW - hN) * v;
     }

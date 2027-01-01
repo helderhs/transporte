@@ -6,7 +6,8 @@ import { INDUSTRY, INDUSTRY_TILE_KEYS } from '@engine/world/industry';
 import { EDGE_DX, EDGE_DY, Obj, Terrain } from '@engine/world/types';
 import type { World } from '@engine/world/World';
 import { disposeObject3D, markShared, type TileBounds } from './dispose';
-import { industryDrawer, TREE_CONIFERS, type Chimney, type Item } from './industries';
+import { Copies } from './copies';
+import { industryDrawer, TREE_CONIFERS, type Chimney } from './industries';
 import { instanceSphere } from './instances';
 import { cityBuilding, homeWall, isBrick, rise, roofTone, type CityKit } from './buildings';
 import { doorOffset, FACADES, facadeMaterial, skinColor, type FacadeKind } from './facades';
@@ -43,20 +44,14 @@ function makeInstanced(
   parent: THREE.Group,
   geo: THREE.BufferGeometry,
   mat: THREE.Material,
-  items: Item[],
+  items: Copies,
   castShadow = true,
   receiveShadow = true,
 ) {
   if (!items.length) return undefined;
-  const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+  const mesh = items.mesh(geo, mat);
   mesh.castShadow = castShadow;
   mesh.receiveShadow = receiveShadow;
-  for (let i = 0; i < items.length; i++) {
-    mesh.setMatrixAt(i, items[i].matrix);
-    if (items[i].color) mesh.setColorAt(i, items[i].color!);
-  }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   mesh.boundingSphere = instanceSphere([mesh]);
   parent.add(mesh);
   return mesh;
@@ -344,39 +339,40 @@ export function buildScenery(
   const chimneys: SceneryResult['chimneys'] = [];
   const spinners: Spinner[] = [];
 
-  const trunks: Item[] = [];
-  const roundCrowns: Item[] = [];
+  const trunks = new Copies();
+  const roundCrowns = new Copies();
   /** as copas menores de cada árvore (as primeiras a sumir de longe) */
-  const sideCrowns: Item[] = [];
-  const coneCrowns: Item[] = [];
-  const spires: Item[] = [];
-  const hedges: Item[] = [];
-  const rocks: Item[] = [];
-  const ridges: Item[] = [];
-  const lumps: Item[] = [];
-  const fences: Item[] = [];
+  const sideCrowns = new Copies();
+  const coneCrowns = new Copies();
+  const spires = new Copies();
+  const hedges = new Copies();
+  const rocks = new Copies();
+  const ridges = new Copies();
+  const lumps = new Copies();
+  const fences = new Copies();
 
   /** as paredes com janela, separadas pela fachada que usam (no fim vira um desenho só) */
-  const skins = Object.fromEntries(FACADES.map((k) => [k, []])) as unknown as Record<FacadeKind, Item[]>;
-  const bodies = new Set(Object.values(skins));
-  const signs: Item[] = [];
-  const plainWalls: Item[] = [];
-  const roofsFlat: Item[] = [];
-  const roofsGable: Item[] = [];
-  const ends: Item[] = [];
-  const pads: Item[] = [];
-  const feet: Item[] = [];
-  const roofsSaw: Item[] = [];
-  const cyls: Item[] = [];
-  const domes: Item[] = [];
-  const coolingTowers: Item[] = [];
-  const heaps: Item[] = [];
-  const glow: Item[] = [];
+  const skins = Object.fromEntries(FACADES.map((k) => [k, new Copies()])) as unknown as Record<FacadeKind, Copies>;
+  const bodies = new Map(FACADES.map((k) => [skins[k], k]));
+  const signs = new Copies();
+  const plainWalls = new Copies();
+  const roofsFlat = new Copies();
+  const roofsGable = new Copies();
+  const ends = new Copies();
+  const pads = new Copies();
+  const feet = new Copies();
+  const roofsSaw = new Copies();
+  const cyls = new Copies();
+  const domes = new Copies();
+  const coolingTowers = new Copies();
+  const heaps = new Copies();
+  const glow = new Copies();
 
   const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
   /** altura do piso do lote em construção: o que se põe em cima dele ganha a sombra no pé */
   let floor: number | null = null;
-  const stand = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, turn: number) => {
+  const stand = (list: Copies, x: number, y: number, z: number, sx: number, sy: number, sz: number, turn: number) => {
     const heap = list === heaps;
     const round = heap || list === cyls;
     if (!round && list !== plainWalls && !bodies.has(list)) return;
@@ -384,16 +380,18 @@ export function buildScenery(
     const wide = heap ? 1.26 : round ? 1.04 : 1;
     if (low > floor! + 0.035 || high < floor! + 0.055 || Math.min(sx, sz) < 0.03) return;
     const tall = Math.min(1, (high - floor!) / 0.4);
-    feet.push(footprint(x, floor! + 0.004, z, sx * wide, sz * wide, turn, round, 0.34 + tall * 0.3, 0.035 + tall * 0.085));
+    footprint(feet, x, floor! + 0.004, z, sx * wide, sz * wide, turn, round, 0.34 + tall * 0.3, 0.035 + tall * 0.085);
   };
   /** Uma peça: centro, tamanho, cor e giro (x, y, z). */
-  const put = (list: Item[], x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx = 0, ry = 0, rz = 0) => {
+  const put = (list: Copies, x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number | THREE.Color, rx = 0, ry = 0, rz = 0) => {
     if (floor !== null && !rx && !rz) stand(list, x, y, z, sx, sy, sz, ry);
     dummy.position.set(x, y, z);
     dummy.rotation.set(rx, ry, rz);
     dummy.scale.set(sx, sy, sz);
     dummy.updateMatrix();
-    list.push({ matrix: dummy.matrix.clone(), color: typeof color === 'number' ? new THREE.Color(color) : color });
+    const tone = typeof color === 'number' ? tint.set(color) : color;
+    const skin = bodies.get(list);
+    list.push(dummy.matrix, skin ? skinColor(skin, tone) : tone);
   };
   // evita árvores atravessando estações, depósitos, garagens e trilhos
   const isBlockedForTree = (fx: number, fy: number) => {
@@ -426,13 +424,13 @@ export function buildScenery(
     dummy.rotation.set((hash2(seed, 2, 19) - 0.5) * 0.08, hash2(seed, 11, 103) * Math.PI * 2, (hash2(seed, 5, 29) - 0.5) * 0.08);
     dummy.scale.set(scale, scale, scale);
     dummy.updateMatrix();
-    trunks.push({ matrix: dummy.matrix.clone() });
+    trunks.push(dummy.matrix);
     // sombra no pé, deitada na encosta
     const [e, r] = [0.12, 0.42 * scale];
     const tilt = new THREE.Vector3(1, (sampleVisualY(fx + e, fy) - sampleVisualY(fx - e, fy)) / (2 * e), 0).normalize();
     const back = new THREE.Vector3(0, (sampleVisualY(fx, fy + e) - sampleVisualY(fx, fy - e)) / (2 * e), 1).normalize();
     const up = new THREE.Vector3().crossVectors(back, tilt).normalize();
-    feet.push({ matrix: new THREE.Matrix4().makeBasis(tilt.multiplyScalar(r), up, back.multiplyScalar(r)).setPosition(fx, gy + 0.012, fy), color: TREE_FOOT });
+    feet.push(new THREE.Matrix4().makeBasis(tilt.multiplyScalar(r), up, back.multiplyScalar(r)).setPosition(fx, gy + 0.012, fy), TREE_FOOT);
 
     const pal = isConifer ? TREE_CONIFERS : groupIdx === 2 ? TREE_AUTUMN : TREE_GREENS;
     const col = new THREE.Color(pal[Math.floor(hash2(seed, 13, 107) * pal.length)]);
@@ -444,7 +442,7 @@ export function buildScenery(
         const s = scale * (1.06 - k * 0.24);
         dummy.scale.set(s, s * 0.98, s);
         dummy.updateMatrix();
-        coneCrowns.push({ matrix: dummy.matrix.clone(), color: col.clone().multiplyScalar(0.92 + k * 0.09) });
+        coneCrowns.push(dummy.matrix, tint.copy(col).multiplyScalar(0.92 + k * 0.09));
       }
     } else {
       const puffs = 3;
@@ -456,7 +454,7 @@ export function buildScenery(
         const rs = scale * (k === 0 ? 1.06 : 0.72 + hash2(seed, k + 9, 61) * 0.18);
         dummy.scale.set(rs, rs * 0.88, rs);
         dummy.updateMatrix();
-        (k ? sideCrowns : roundCrowns).push({ matrix: dummy.matrix.clone(), color: col.clone().multiplyScalar(0.94 + k * 0.06) });
+        (k ? sideCrowns : roundCrowns).push(dummy.matrix, tint.copy(col).multiplyScalar(0.94 + k * 0.06));
       }
     }
   };
@@ -520,7 +518,7 @@ export function buildScenery(
           if (alongX) m.set(1, 0, 0, cx, y1 - y0, hgt, side * crop.w, (y0 + y1) / 2, 0, 0, crop.w, az, 0, 0, 0, 1);
           else m.set(0, 0, -crop.w, ax, y1 - y0, hgt, -side * crop.w, (y0 + y1) / 2, 1, 0, 0, cz, 0, 0, 0, 1);
           const tone = hash2(row, fid, 523);
-          (crop.lumpy ? lumps : ridges).push({ matrix: m, color: new THREE.Color(crop.tones[0]).lerp(new THREE.Color(crop.tones[1]), tone) });
+          (crop.lumpy ? lumps : ridges).push(m, new THREE.Color(crop.tones[0]).lerp(new THREE.Color(crop.tones[1]), tone));
         }
         for (let e = 0; e < 4; e++) {
           const nx = x + EDGE_DX[e];
@@ -552,7 +550,7 @@ export function buildScenery(
           dummy.rotation.set(hash2(x, y, 337), hash2(x, y, 347) * 3, 0);
           dummy.scale.set(rs * 1.25, rs * 0.62, rs);
           dummy.updateMatrix();
-          rocks.push({ matrix: dummy.matrix.clone(), color: new THREE.Color(0x9b978d) });
+          rocks.push(dummy.matrix, tint.set(0x9b978d));
         } else if (w.terrain[i] === Terrain.Grass && hash2(x, y, 401) < 0.16) {
           const nearWater = [0, 1, 2, 3].some((e) => w.inside(x + EDGE_DX[e], y + EDGE_DY[e]) && w.isWater(x + EDGE_DX[e], y + EDGE_DY[e]));
           if (nearWater) {
@@ -724,25 +722,16 @@ export function buildScenery(
   }
 
   const mats = sceneryMaterials(tex);
-  interface Lod {
-    mesh: THREE.InstancedMesh;
-    geos: LodGeos;
-    close?: THREE.BufferGeometry;
-    /** sombra: sempre, só no nível 0 (peça miúda) ou nunca */
-    shadow: 'all' | 'near' | 'none';
-    /** cópias ao todo e no nível 2 (as primeiras da lista) */
-    total: number;
-    few: number;
-    /** malha da sombra no nível 0, se não for a do nível 2 */
-    shade?: THREE.BufferGeometry;
-  }
+
   const lods: Lod[] = [];
-  const addLod = (geos: LodGeos, mat: THREE.Material, items: Item[], shadow: Lod['shadow'] = 'all', extra: Partial<Lod> = {}) => {
+  const addLod = (geos: LodGeos, mat: THREE.Material, items: Copies, shadow: Lod['shadow'] = 'all', extra: Partial<Lod> = {}) => {
     const mesh = makeInstanced(group, geos[0]!, mat, items, shadow !== 'none');
     if (mesh) lods.push({ mesh, geos, shadow, total: items.length, few: items.length, ...extra });
   };
   addLod(TRUNK_LOD, mats.trunk, trunks, 'near');
-  addLod(FOLIAGE_LOD, mats.crown, [...roundCrowns, ...sideCrowns], 'all', { close: FOLIAGE_CLOSE_GEO, shade: FOLIAGE_LOW_GEO, few: roundCrowns.length });
+  const few = roundCrowns.length;
+  roundCrowns.append(sideCrowns);
+  addLod(FOLIAGE_LOD, mats.crown, roundCrowns, 'all', { close: FOLIAGE_CLOSE_GEO, shade: FOLIAGE_LOW_GEO, few });
   addLod(PINE_LOD, mats.crown, coneCrowns);
   addLod(PINE_LOD, mats.foliage, spires);
   addLod(HEDGE_LOD, mats.foliage, hedges, 'near');
@@ -753,6 +742,45 @@ export function buildScenery(
   addLod(SIGN_LOD, mats.sign, signs, 'near');
   addLod(FOOT_LOD, FOOT_SHADE, feet, 'none');
 
+  const solids: THREE.InstancedMesh[] = [];
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, items: Copies) => {
+    const mesh = makeInstanced(group, geo, mat, items);
+    if (mesh) solids.push(mesh);
+  };
+  const walls = new Copies();
+  for (const k of FACADES) walls.append(skins[k]);
+  add(SHARED_BOX_GEO, mats.facade, walls);
+  add(SHARED_BOX_GEO, mats.wall, plainWalls);
+  add(SHARED_BOX_GEO, mats.pad, pads);
+  add(SHARED_TRAY_GEO, mats.roofFlat, roofsFlat);
+  add(SHARED_GABLE_GEO, mats.roofTile, roofsGable);
+  add(SHARED_ENDS_GEO, mats.gableWall, ends);
+  add(SHARED_SAW_GEO, mats.roofSaw, roofsSaw);
+  add(SHARED_CYL_GEO, mats.cylinder, cyls);
+  add(SHARED_DOME_GEO, mats.dome, domes);
+  add(SHARED_COOLING_GEO, mats.cooling, coolingTowers);
+  add(SHARED_HEAP_GEO, mats.heap, heaps);
+  add(SHARED_BOX_GEO, mats.glow, glow);
+
+  return result(group, chimneys, spinners, lods, solids);
+}
+
+/** Uma vegetação do bloco e as malhas dela por distância. */
+interface Lod {
+  mesh: THREE.InstancedMesh;
+  geos: LodGeos;
+  close?: THREE.BufferGeometry;
+  /** sombra: sempre, só no nível 0 (peça miúda) ou nunca */
+  shadow: 'all' | 'near' | 'none';
+  /** cópias ao todo e no nível 2 (as primeiras da lista) */
+  total: number;
+  few: number;
+  /** malha da sombra no nível 0, se não for a do nível 2 */
+  shade?: THREE.BufferGeometry;
+}
+
+/** O que o bloco pronto sabe fazer. Fica fora de `buildScenery` de propósito: ali dentro estas funções segurariam na memória todas as listas da montagem. */
+function result(group: THREE.Group, chimneys: Chimney[], spinners: Spinner[], lods: Lod[], solids: THREE.InstancedMesh[]): SceneryResult {
   let level: DetailLevel = 0;
   let near = false;
   const show = (l: Lod, geo: THREE.BufferGeometry | null, lv: DetailLevel) => {
@@ -767,24 +795,6 @@ export function buildScenery(
       l.mesh.castShadow = l.shadow === 'all' || (l.shadow === 'near' && level === 0);
     }
   };
-  const solids: THREE.InstancedMesh[] = [];
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, items: Item[]) => {
-    const mesh = makeInstanced(group, geo, mat, items);
-    if (mesh) solids.push(mesh);
-  };
-  add(SHARED_BOX_GEO, mats.facade, FACADES.flatMap((k) => skins[k].map(({ matrix, color }) => ({ matrix, color: skinColor(k, color!) }))));
-  add(SHARED_BOX_GEO, mats.wall, plainWalls);
-  add(SHARED_BOX_GEO, mats.pad, pads);
-  add(SHARED_TRAY_GEO, mats.roofFlat, roofsFlat);
-  add(SHARED_GABLE_GEO, mats.roofTile, roofsGable);
-  add(SHARED_ENDS_GEO, mats.gableWall, ends);
-  add(SHARED_SAW_GEO, mats.roofSaw, roofsSaw);
-  add(SHARED_CYL_GEO, mats.cylinder, cyls);
-  add(SHARED_DOME_GEO, mats.dome, domes);
-  add(SHARED_COOLING_GEO, mats.cooling, coolingTowers);
-  add(SHARED_HEAP_GEO, mats.heap, heaps);
-  add(SHARED_BOX_GEO, mats.glow, glow);
-
   return {
     group,
     chimneys,
