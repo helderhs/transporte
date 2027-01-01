@@ -90,6 +90,13 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    id: '003_visto',
+    sql: `
+      -- a última vez que o jogador esteve neste mundo; nulo = não voltou desde que isto passou a ser anotado
+      ALTER TABLE world_players ADD COLUMN last_seen timestamptz;
+    `,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

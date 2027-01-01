@@ -163,7 +163,7 @@ export class RemoteSession implements Session {
 
   private state(s: WorldState) {
     this.speed = s.speed;
-    this.tell({ online: s.online, open: s.open, hours: s.hours, savedAt: s.savedAt });
+    this.tell({ online: s.online, seen: s.seen, open: s.open, hours: s.hours, savedAt: s.savedAt });
   }
 
   private answer(key: string, out: Outcome) {

@@ -249,7 +249,7 @@ const LOADING_TRAIN: CarView[] = [
   { spec: 'hopper', cargo: 'grain', fill: 0.9 },
 ];
 
-export function LoadingScreen({ text = 'Preparando o terreno, as cidades e as linhas' }: { text?: string }) {
+export function LoadingScreen({ text }: { text: string }) {
   return (
     <div className="loading">
       <Logo size={76} />

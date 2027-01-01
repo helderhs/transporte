@@ -168,6 +168,7 @@ export class WorldHub {
     this.timers.forEach(clearInterval);
     await Promise.allSettled(this.loading.values());
     await Promise.allSettled([...this.hosts.values()].map((h) => h.close()));
+    this.ctx.closed = true;
     this.hosts.clear();
   }
 }

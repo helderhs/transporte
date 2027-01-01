@@ -35,6 +35,8 @@ export interface WorldState {
   online: number[];
   /** última gravação (ms desde 1970) */
   savedAt: number | null;
+  /** só para quem administra: a última vez que cada companhia esteve aqui (ms desde 1970); quem não está na lista não tem registro */
+  seen?: Record<number, number>;
 }
 
 /** Uma fala no chat do mundo. Não faz parte da simulação. */

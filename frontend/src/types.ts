@@ -150,6 +150,8 @@ export interface CompanyRowData {
   me: boolean;
   /** tem alguém jogando com ela agora */
   online: boolean;
+  /** a última vez que esteve no mundo (ms desde 1970); `null` = sem registro; sem o campo = quem olha não administra */
+  seen?: number | null;
   trains: number;
   road: number;
 }

@@ -3400,12 +3400,14 @@ export class Scene3D {
   }
 
   private companyRow(c: Company): CompanyRowData {
+    const { status } = this.session;
     return {
       id: c.id,
       name: c.name,
       color: hexColor(c.color),
       me: c.id === this.session.me,
-      online: !!this.session.status?.online.includes(c.id),
+      online: !!status?.online.includes(c.id),
+      seen: status?.seen && (status.seen[c.id] ?? null),
       trains: this.trains.filter((t) => t.owner === c.id).length,
       road: this.fleet.filter((v) => v.owner === c.id).length,
     };

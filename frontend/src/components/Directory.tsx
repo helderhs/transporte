@@ -1,8 +1,8 @@
 import { BusFront, ChevronDown, ChevronUp, Package, Search, TrainFront, TrendingDown, TrendingUp, Trophy, Video, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { say } from '../device';
-import { fmtEta, fmtInt, fmtMoney, ratingColor } from '../format';
-import type { GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
+import { fmtAgo, fmtDay, fmtEta, fmtHour, fmtInt, fmtMoney, ratingColor } from '../format';
+import type { CompanyRowData, GameUIState, ListTab, PlaceKind, VehicleRowData } from '../types';
 import { ConsistStrip } from './ConsistStrip';
 import { StationIcon } from './icons';
 import { useForm, useSheet } from './Sheet';
@@ -94,6 +94,13 @@ function List<T extends { name: string }>({ rows, columns, grid, empty, first, r
       </div>
     </>
   );
+}
+
+/** A última vez que o jogador esteve no mundo. Só existe na tela de quem administra. */
+function Seen({ c }: { c: CompanyRowData }) {
+  if (c.online) return <span className="num seen now">agora</span>;
+  if (!c.seen) return <span className="num seen" title="Sem registro: não entrou desde que isto passou a ser anotado">—</span>;
+  return <span className="num seen" title={`${fmtDay(c.seen)}, às ${fmtHour(c.seen)}`}>{fmtAgo(c.seen)}</span>;
 }
 
 const FLEET_COLS: Column<VehicleRowData>[] = [
@@ -250,6 +257,8 @@ export function Directory({ ui, onTab, onClose, onSelect, onRide, onVisit, onRan
     if (opened) setFleet(fleetKind(opened));
   }, [opened?.key]);
   const problems = ui.vehicles.filter((v) => v.tone === 'bad').length;
+  const admin = !!ui.world?.admin;
+  const comp = `g-comp ${admin ? 'g-seen' : ''}`;
   const count = (id: ListTab) => (id === 'fleet' ? ui.vehicles.length : d.counts[id]);
 
   return (
@@ -379,20 +388,22 @@ export function Directory({ ui, onTab, onClose, onSelect, onRide, onVisit, onRan
           rows={d.companies}
           columns={[
             { label: 'Companhia', get: (c) => c.name },
+            ...(admin ? [{ label: 'Última vez', num: true, get: (c: CompanyRowData) => (c.online ? Number.MAX_SAFE_INTEGER : (c.seen ?? 0)) }] : []),
             { label: 'Trens', icon: <TrainFront size={16} />, num: true, get: (c) => c.trains },
             { label: 'Ônibus e caminhões', icon: <BusFront size={16} />, num: true, get: (c) => c.road },
           ]}
-          grid="g-comp"
+          grid={comp}
           empty="Ninguém entrou neste mundo ainda."
           first={(c) => c.online}
           row={(c) => (
-            <div key={c.id} className={`dir-row g-comp ${c.online ? '' : 'away'}`}>
+            <div key={c.id} className={`dir-row ${comp} ${c.online ? '' : 'away'}`}>
               <span className="dir-name">
                 <i className={`online-dot ${c.online ? 'on' : ''}`} role="img" aria-label={c.online ? 'Online' : 'Fora do jogo'} title={c.online ? 'Online agora' : 'Fora do jogo'} />
                 <i className="comp-color" style={{ background: c.color }} />
-                <b>{c.name}</b>
+                <b title={c.name}>{c.name}</b>
                 {c.me && <small>você</small>}
               </span>
+              {admin && <Seen c={c} />}
               <span className="num">{fmtInt(c.trains)}</span>
               <span className="num">{fmtInt(c.road)}</span>
             </div>

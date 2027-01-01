@@ -14,6 +14,8 @@ let bia: Browser;
 let id: string;
 
 const on = (b: Browser) => Object.assign(new Browser(s.url), { cookie: b.cookie });
+/** a última vez que a companhia esteve no mundo, como está no banco */
+const lastSeen = async (company: number) => (await db.query<{ last_seen: Date | null }>('SELECT last_seen FROM world_players WHERE world_id = $1 AND company = $2', [id, company])).rows[0].last_seen?.getTime() ?? 0;
 const context = (): HostContext => ({ db, log: s.app.log, timezone: s.config.timezone, saveEvery: 900_000 });
 
 before(async () => {
@@ -85,6 +87,38 @@ test('quem perde a conexão retoma de onde parou, sem receber o mundo de novo', 
   await Promise.all([a.leave(), b.leave()]);
 });
 
+test('quem administra vê quando cada um esteve ali pela última vez, e só ele', async () => {
+  const a = new Player(ana, id);
+  const b = new Player(bia, id);
+  await Promise.all([a.ready(), b.ready()]);
+  await sleep(50);
+  const before = Date.now();
+  await b.leave();
+  await a.until('ver a Bia sair', () => !a.state.online.includes(b.me) && (a.state.seen?.[b.me] ?? 0) >= before);
+  assert.ok(Date.now() - a.state.seen![b.me] < 5000);
+
+  // quem só joga não recebe nada disso, nem na entrada nem depois
+  const again = new Player(bia, id);
+  await again.ready();
+  assert.equal(again.admin, false);
+  assert.ok(!('seen' in again.state));
+  await a.leave();
+  await again.until('ver a Ana sair', () => !again.state.online.includes(a.me));
+  assert.ok(!('seen' in again.state));
+  const left = Date.now();
+  await again.leave();
+  for (let n = 0; n < 100 && (await lastSeen(b.me)) < left; n++) await sleep(20);
+  assert.ok((await lastSeen(b.me)) >= left && (await lastSeen(a.me)) > before, 'está no banco');
+
+  // ao carregar o mundo as datas voltam, e quem não tem nenhuma fica sem registro
+  await db.query('UPDATE world_players SET last_seen = CASE WHEN company = $2 THEN NULL ELSE $3::timestamptz END WHERE world_id = $1', [id, b.me, new Date(1_700_000_000_000)]);
+  const host = await WorldHost.load(context(), (await readWorlds(db, id))[0]);
+  let state: { seen?: Record<number, number> } = {};
+  await host.enter({ conn: 1, company: 99, admin: true, send: (data) => void (typeof data === 'string' && data.startsWith('{"t":"hello"') && (state = JSON.parse(data).state)) });
+  assert.equal(state.seen![a.me], 1_700_000_000_000);
+  assert.equal(state.seen![b.me], undefined);
+});
+
 test('sem ninguém o mundo para, ou segue, como foi escolhido', async () => {
   const tick = async () => (await readWorlds(db, id))[0].tick;
   const hub = s.hub;
@@ -124,4 +158,14 @@ test('gravar guarda só as últimas cópias, e o servidor que reinicia continua 
   assert.equal(b.game.company(b.me)!.name, 'Bia');
   assert.equal(b.game.world.rev > 0, true);
   await b.leave();
+});
+
+test('o servidor que desliga com gente dentro anota até quando ela esteve ali', async () => {
+  const a = new Player(on(ana), id);
+  await a.ready();
+  await sleep(50);
+  const before = Date.now();
+  await s.app.close();
+  assert.ok((await lastSeen(a.me)) >= before);
+  s = await serve({}, db);
 });

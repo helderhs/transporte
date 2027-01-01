@@ -1,10 +1,10 @@
 import { SOLO } from '@engine/game/settings';
 import { COMPANY_COLORS } from '@engine/world/company';
 import { CircleAlert, CircleCheck, CloudOff, Info, Moon, Newspaper } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { BuildDock, type BuildDockProps } from './components/BuildDock';
 import { Chat } from './components/Chat';
-import { HelpDialog, LoadingScreen, MenuDialog, NewMapDialog } from './components/Dialogs';
+import { HelpDialog, MenuDialog, NewMapDialog } from './components/Dialogs';
 import { Directory } from './components/Directory';
 import { Finances } from './components/Finances';
 import { FirstSteps } from './components/FirstSteps';
@@ -99,6 +99,8 @@ const INITIAL: GameUIState = {
 export interface AppProps {
   /** entra num mundo de vários jogadores; sem ela, é um mapa só para quem está nesta tela */
   open?: () => Promise<Session>;
+  /** o que a tela de carregamento (em `Site`) deve dizer; `null` = pronto, pode sair da frente */
+  onWait: (text: string | null) => void;
   onLeave?: () => void;
 }
 
@@ -110,7 +112,7 @@ export default function App(props: AppProps) {
   );
 }
 
-function Play({ open, onLeave }: AppProps) {
+function Play({ open, onWait, onLeave }: AppProps) {
   const appRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<Scene3D | null>(null);
@@ -121,6 +123,8 @@ function Play({ open, onLeave }: AppProps) {
   const [prefs, setPrefs] = usePrefs();
   const form = useForm();
   useKeyboardInset();
+  // antes de pintar, para nunca aparecer um instante do jogo sem ela
+  useLayoutEffect(() => onWait(!loading || failed ? null : open ? 'Entrando no mundo e montando o mapa' : 'Preparando o terreno, as cidades e as linhas'), [loading, failed]);
 
   useEffect(() => {
     // no desenvolvimento, salvar um arquivo monta a cena de novo com o App no lugar: voltando a "carregando", os efeitos
@@ -433,7 +437,6 @@ function Play({ open, onLeave }: AppProps) {
       {ui.dialog === 'newmap' && <NewMapDialog seed={ui.seed} onStart={newMap} onClose={closeDialog} />}
       {ui.photo && <PhotoBar light={LIGHTS[ui.light]} onLight={() => setLight(LIGHTS[ui.light].next)} onSave={() => s()?.savePhoto()} onClose={() => s()?.setPhoto(false)} />}
       {riding && <RideBar v={riding} view={ui.ride!.view} onView={() => s()?.toggleRideView()} onClose={() => s()?.stopRide()} />}
-      {loading && !failed && <LoadingScreen text={open && 'Entrando no mundo e montando o mapa'} />}
       {failed && (
         <div className="loading">
           <h1>Não deu para entrar</h1>

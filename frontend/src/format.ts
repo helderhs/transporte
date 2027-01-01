@@ -16,6 +16,16 @@ export function fmtDay(at: number) {
   const ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
   return ago <= 0 ? 'Hoje' : ago === 1 ? 'Ontem' : longDay.format(at);
 }
+/** Há quanto tempo foi, de verdade: "há 5 min", "há 3 h", "há 12 dias", "há 2 meses". */
+export function fmtAgo(at: number) {
+  const minutes = Math.max(1, Math.floor((Date.now() - at) / 60_000));
+  const days = Math.floor(minutes / 1440);
+  const some = (n: number, one: string, many: string) => `há ${n} ${n === 1 ? one : many}`;
+  if (minutes < 60) return `há ${minutes} min`;
+  if (!days) return `há ${Math.floor(minutes / 60)} h`;
+  if (days < 30) return some(days, 'dia', 'dias');
+  return days < 365 ? some(Math.floor(days / 30), 'mês', 'meses') : some(Math.floor(days / 365), 'ano', 'anos');
+}
 export const fmtInt = (v: number) => v.toLocaleString('pt-BR');
 export const fmtDays = (d?: number) => (d === undefined ? '—' : `${d.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} d`);
 

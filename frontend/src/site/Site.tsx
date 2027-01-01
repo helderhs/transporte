@@ -15,11 +15,16 @@ const Game = lazy(() => import('../App'));
 
 /** O jogo ocupa a página inteira. Sair dele recarrega: é o jeito mais seguro de devolver toda a memória da placa de vídeo. */
 function Play({ world, color }: { world?: string; color: number }) {
+  // uma tela de carregamento só, do clique até o mapa pronto: se cada parte tivesse a sua, o trem voltaria ao começo na troca
+  const [wait, setWait] = useState<string | null>('Carregando o jogo');
   const open = useMemo(() => (world ? () => import('../session/RemoteSession').then((m) => m.RemoteSession.open(world, color)) : undefined), [world]);
   return (
-    <Suspense fallback={<LoadingScreen text="Carregando o jogo" />}>
-      <Game open={open} onLeave={() => location.assign(world ? '/mundos' : '/')} />
-    </Suspense>
+    <>
+      <Suspense fallback={null}>
+        <Game open={open} onWait={setWait} onLeave={() => location.assign(world ? '/mundos' : '/')} />
+      </Suspense>
+      {wait && <LoadingScreen text={wait} />}
+    </>
   );
 }
 

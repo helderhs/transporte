@@ -75,6 +75,16 @@ export async function writeChat(db: Queryable, id: string, line: ChatLine, oldes
   await db.query('DELETE FROM world_chat WHERE world_id = $1 AND at < $2', [id, oldest]);
 }
 
+/** A última vez que cada companhia esteve no mundo (ms desde 1970). */
+export async function readSeen(db: Queryable, id: string): Promise<Map<number, number>> {
+  const { rows } = await db.query<{ company: number; last_seen: Date }>('SELECT company, last_seen FROM world_players WHERE world_id = $1 AND last_seen IS NOT NULL', [id]);
+  return new Map(rows.map((r) => [r.company, r.last_seen.getTime()]));
+}
+
+export async function writeSeen(db: Queryable, id: string, companies: readonly number[], at: number) {
+  await db.query('UPDATE world_players SET last_seen = $3 WHERE world_id = $1 AND company = ANY($2::int[])', [id, companies, new Date(at)]);
+}
+
 /**
  * Os comandos aceitos vão para o banco assim que ele estiver livre: o que chega durante uma gravação sai junto na próxima. Se o
  * banco falhar, ficam aqui e ele é tentado de novo.

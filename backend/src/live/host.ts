@@ -7,7 +7,7 @@ import { CHAT_KEPT, cleanChat, SPEEDS, TICKS_PER_SECOND, type ChatLine, type Ent
 import { loadGame, saveGame } from '@engine/game/snapshot';
 import type { Db } from '../database/db';
 import { hoursText, isOpen, minuteOfDay } from '../modules/worlds/hours';
-import { CommandLog, readChat, readSaved, writeChat, writeSnapshot, type WorldRow } from './store';
+import { CommandLog, readChat, readSaved, readSeen, writeChat, writeSeen, writeSnapshot, type WorldRow } from './store';
 
 const zip = promisify(gzip);
 const unzip = promisify(gunzip);
@@ -57,6 +57,8 @@ export interface HostContext {
   log: FastifyBaseLogger;
   timezone: string;
   saveEvery: number;
+  /** o servidor desligou e tudo já foi guardado: a conexão que ainda cair não tem mais onde anotar */
+  closed?: boolean;
 }
 
 /**
@@ -83,8 +85,8 @@ export class WorldHost {
   private savedSeq: number;
   private nextSave: number;
   private saving: Promise<void> | null = null;
-  /** falas do chat a caminho do banco */
-  private talking: Promise<void> = Promise.resolve();
+  /** o que não faz parte do mundo (falas, quem esteve aqui) a caminho do banco */
+  private jotting: Promise<void> = Promise.resolve();
   private dropped = false;
   /** desde quando não há ninguém aqui */
   emptySince = Date.now();
@@ -97,6 +99,8 @@ export class WorldHost {
     saved: { seq: number; tick: number },
     /** as últimas falas do chat */
     private chat: ChatLine[],
+    /** a última vez que cada companhia esteve aqui (ms desde 1970) */
+    private seen: Map<number, number>,
   ) {
     this.log = new CommandLog(ctx.db, row.id, ctx.log);
     this.open = this.openNow();
@@ -125,7 +129,7 @@ export class WorldHost {
     }
     await walk(row.tick);
     if (saved.log.length || game.tick > saved.tick) ctx.log.info({ world: row.name, commands: saved.log.length, ticks: game.tick - saved.tick }, 'mundo refeito a partir da última gravação');
-    return new WorldHost(ctx, row, game, seq, saved, await readChat(ctx.db, row.id));
+    return new WorldHost(ctx, row, game, seq, saved, await readChat(ctx.db, row.id), await readSeen(ctx.db, row.id));
   }
 
   // ------------------------------------------------------------ relógio
@@ -147,8 +151,13 @@ export class WorldHost {
     return this.open && !this.broken ? this.row.speed : 0;
   }
 
+  /** Companhias com alguém aqui agora. */
+  private get present() {
+    return [...new Set([...this.seats.values()].map((s) => s.company))];
+  }
+
   get online() {
-    return new Set([...this.seats.values()].map((s) => s.company)).size;
+    return this.present.length;
   }
 
   /** Uma volta do relógio do servidor. */
@@ -218,13 +227,33 @@ export class WorldHost {
       speed: this.speed,
       open: this.open,
       hours: hoursText({ open: this.row.open_minute, close: this.row.close_minute }),
-      online: [...new Set([...this.seats.values()].map((s) => s.company))],
+      online: this.present,
       savedAt: this.row.saved_at?.getTime() ?? null,
     };
   }
 
+  /** O que esta pessoa pode saber: quando cada um jogou pela última vez é só para quem administra. */
+  private stateFor(s: Seat): WorldState {
+    return s.admin ? { ...this.state, seen: Object.fromEntries(this.seen) } : this.state;
+  }
+
   private tellState() {
-    this.tell({ t: 'state', state: this.state });
+    for (const s of this.seats.values()) if (s.ready) s.send(JSON.stringify({ t: 'state', state: this.stateFor(s) } satisfies ServerMessage));
+  }
+
+  /** Grava algo que não faz parte do mundo, sem ninguém esperar por isso. */
+  private jot(failed: string, write: () => Promise<void>) {
+    this.jotting = this.jotting.then(write).catch((err) => {
+      if (!this.dropped) this.ctx.log.error({ err, world: this.row.name }, failed);
+    });
+  }
+
+  /** Estas companhias estiveram aqui até agora. */
+  private sawNow(companies: readonly number[]) {
+    if (!companies.length || this.dropped || this.ctx.closed) return;
+    const at = Date.now();
+    for (const c of companies) this.seen.set(c, at);
+    this.jot('a última vez de um jogador não foi gravada', () => writeSeen(this.ctx.db, this.row.id, companies, at));
   }
 
   // ------------------------------------------------------------ comandos
@@ -282,11 +311,7 @@ export class WorldHost {
     this.chat = [...this.chat, line].slice(-CHAT_KEPT);
     this.tell({ t: 'chat', lines: [line] });
     const oldest = this.chat[0].at;
-    this.talking = this.talking
-      .then(() => writeChat(this.ctx.db, this.row.id, line, oldest))
-      .catch((err) => {
-        if (!this.dropped) this.ctx.log.error({ err, world: this.row.name }, 'uma fala do chat não foi gravada');
-      });
+    this.jot('uma fala do chat não foi gravada', () => writeChat(this.ctx.db, this.row.id, line, oldest));
   }
 
   setSpeed(conn: number, v: unknown) {
@@ -326,6 +351,8 @@ export class WorldHost {
   async enter(client: Client, from?: { seq: number; tick: number }) {
     const s: Seat = { ...client, ready: false, tokens: BURST, filled: Date.now(), words: TALK_BURST, spoke: Date.now() };
     this.seats.set(client.conn, s);
+    // também na entrada: se o servidor cair, ainda se sabe que ele veio
+    this.sawNow([s.company]);
     this.tellState();
     await this.show(s, from);
   }
@@ -341,7 +368,7 @@ export class WorldHost {
       // saiu enquanto o mundo era comprimido
       if (this.seats.get(s.conn) !== s) return;
     }
-    const hello: ServerMessage = { t: 'hello', world: this.row.id, name: this.row.name, me: s.company, conn: s.conn, admin: s.admin, seq: since, resume, state: this.state };
+    const hello: ServerMessage = { t: 'hello', world: this.row.id, name: this.row.name, me: s.company, conn: s.conn, admin: s.admin, seq: since, resume, state: this.stateFor(s) };
     s.send(JSON.stringify(hello));
     if (data) s.send(data);
     if (this.chat.length) s.send(JSON.stringify({ t: 'chat', lines: this.chat } satisfies ServerMessage));
@@ -380,8 +407,11 @@ export class WorldHost {
   }
 
   leave(conn: number) {
-    if (!this.seats.delete(conn)) return;
+    const s = this.seats.get(conn);
+    if (!s) return;
+    this.seats.delete(conn);
     if (this.empty) this.emptySince = Date.now();
+    this.sawNow([s.company]);
     this.tellState();
   }
 
@@ -427,6 +457,8 @@ export class WorldHost {
   async close() {
     if (this.game.tick !== this.savedTick || this.seq !== this.savedSeq) await this.save();
     await this.log.settled();
-    await this.talking;
+    // o servidor vai desligar com gente aqui
+    this.sawNow(this.present);
+    await this.jotting;
   }
 }

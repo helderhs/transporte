@@ -18,6 +18,8 @@ export interface WorldStatus {
   name: string;
   /** companhias com alguém jogando agora */
   online: number[];
+  /** a última vez que cada companhia esteve aqui (ms desde 1970); só quem administra recebe */
+  seen?: Record<number, number>;
   /** pausa, acelera e grava o mundo */
   admin: boolean;
   /** dentro do horário? Fora dele dá para olhar, mas o mundo está parado */
