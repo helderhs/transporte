@@ -59,8 +59,8 @@ export const GROUPS: { id: 'nav' | 'rail' | 'road' | 'terra'; label: string; too
 ];
 
 const SIGNAL_HINTS: Record<SignalKind, string> = {
-  oneway: 'Clique, ou arraste pela via no sentido dos trens.',
-  twoway: 'Um sinal para cada lado: os trens andam nos dois sentidos.',
+  oneway: 'Um clique põe, outro vira e mais um tira. Ou arraste no sentido dos trens.',
+  twoway: 'Vale para os dois lados. Um clique põe e outro tira. Ou arraste pela via.',
   erase: 'Clique num sinal ou arraste pela via.',
 };
 
@@ -168,7 +168,7 @@ export function toolSetup(p: BuildDockProps, tool: ToolDef): { options: ReactNod
 /** No toque, a obra desenhada fica à espera destes dois botões: o dedo cobre o lugar e erra mais que o mouse. */
 export function WorkButtons({ ui, onFinish, onDrop }: Pick<BuildDockProps, 'ui' | 'onFinish' | 'onDrop'>) {
   const tag = ui.cursorTag;
-  const verb = ui.tool === 'demolish' || (ui.tool === 'signal' && ui.signalKind === 'erase') ? 'Demolir' : ui.tool === 'signal' ? 'Colocar' : ui.tool === 'terraform' ? 'Fazer' : 'Construir';
+  const verb = tag?.verb ?? (ui.tool === 'demolish' ? 'Demolir' : ui.tool === 'signal' ? 'Colocar' : ui.tool === 'terraform' ? 'Fazer' : 'Construir');
   // de uma linha comprida com um trecho impossível, o resto ainda se faz
   const what = tag?.part ? `${verb} o resto` : verb;
   const price = tag?.part ? fmtMoney(tag.part) : tag?.text.startsWith('R$') ? tag.text : '';

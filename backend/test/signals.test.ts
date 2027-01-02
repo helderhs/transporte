@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS } from '@engine/game/settings';
+import { nextClick, planSignals, type SignalClick, type SignalKind } from '@engine/rail/signalPlan';
 import { pieceForEdges } from '@engine/rail/track';
 import type { Piece } from '@engine/sim/catalog';
 import type { CompanyVehicle } from '@engine/sim/CompanyVehicle';
 import { waitsFor } from '@engine/sim/pbs';
-import { signalFor } from '@engine/sim/signals';
+import { SIG_BOTH, signalFor } from '@engine/sim/signals';
 import { STUCK_TIME, type Train } from '@engine/sim/Train';
 import { Obj } from '@engine/world/types';
 
@@ -226,4 +227,45 @@ test('ônibus diante de uma cancela que não abre conta como travado, e deixa de
   train.stopped = false;
   until('o ônibus atravessar', 60, () => bus.x > cross);
   assert.ok(bus.stuckFor < 5);
+});
+
+test('cliques no mesmo trilho: põe, vira e tira, e o de mão dupla só põe e tira', () => {
+  const { g } = yard(0);
+  const w = g.world;
+  const [x, y] = [LANES[2], TOP + 6];
+  const i = w.idx(x, y);
+  let last: SignalClick | null = null;
+  // a mesma conta da tela: o plano do modo escolhido diz em que trilho é, e a vez diz se ele põe, vira ou tira
+  const turn = (kind: SignalKind) => (last = nextClick(w, planSignals(w, x + 0.7, y + 0.5, x + 0.7, y + 0.5, kind, 4, true).spots[0], kind, last)).left === 'none' ? 'erase' : kind;
+  const send = (kind: SignalKind) => assert.ok(g.apply({ type: 'signal', sx: x + 0.7, sy: y + 0.5, ex: x + 0.7, ey: y + 0.5, kind, every: 4, lanes: true }, 1).ok);
+  const click = (kind: SignalKind) => {
+    send(turn(kind));
+    return w.signalAt(i, 1);
+  };
+  const a = click('oneway');
+  const b = click('oneway');
+  assert.ok(a && b && a !== b && a !== SIG_BOTH && b !== SIG_BOTH, `${a} e ${b}`);
+  assert.equal(click('oneway'), 0, 'o terceiro tira');
+  assert.deepEqual([click('oneway'), click('oneway'), click('oneway')], [a, b, 0], 'e começa de novo');
+
+  // um que já estava ali, qualquer que seja o sentido: vira e depois sai
+  for (const was of [a, b]) {
+    w.setSignal(x, y, 1, was);
+    last = null;
+    assert.deepEqual([click('oneway'), click('oneway')], [was === a ? b : a, 0]);
+  }
+  last = null;
+  assert.deepEqual([click('twoway'), click('twoway'), click('twoway')], [SIG_BOTH, 0, SIG_BOTH]);
+  // com o outro tipo na mão, primeiro troca
+  last = null;
+  assert.ok(![0, SIG_BOTH].includes(click('oneway')));
+  last = null;
+  assert.equal(click('twoway'), SIG_BOTH);
+
+  // cliques mais rápidos que a resposta do servidor: a vez não se perde
+  w.setSignal(x, y, 1, 0);
+  last = null;
+  const quick = [1, 2, 3, 4].map(() => turn('oneway'));
+  assert.deepEqual(quick, ['oneway', 'oneway', 'erase', 'oneway']);
+  assert.deepEqual(quick.map((k) => (send(k), w.signalAt(i, 1))), [a, b, 0, a]);
 });

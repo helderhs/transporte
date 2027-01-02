@@ -21,7 +21,7 @@ import {
   type Placement,
 } from '@engine/rail/track';
 import { nextSegs, segPoint, trackZ } from '@engine/rail/graph';
-import { GAP_MAX, GAP_MIN, planSignals, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
+import { GAP_MAX, GAP_MIN, nextClick, planSignals, type SignalClick, type SignalKind, type SignalPlan } from '@engine/rail/signalPlan';
 import { curveAt, segCurve } from '@engine/rail/curve';
 import { CAR_SPECS, carValue, isEngine, type Car, type Piece } from '@engine/sim/catalog';
 import { routeIssue, type RouteIssue } from '@engine/economy/routeCheck';
@@ -399,6 +399,8 @@ export class Scene3D {
   /** `null` = o jogador ainda não escolheu: acompanha o trem mais comprido */
   private signalGap: number | null = null;
   private signalLanes = true;
+  /** o último clique num sinal, enquanto o mouse não vai para outro trilho: decide se o próximo põe, vira ou tira */
+  private signalClick: SignalClick | null = null;
   private bridgeKind: 'rail' | 'road' = 'rail';
   private stationMode: 'station' | 'waypoint' = 'station';
   private stationAxis: 0 | 1 = 0;
@@ -1277,9 +1279,15 @@ export class Scene3D {
     return this.signalGap ?? THREE.MathUtils.clamp(Math.ceil(Math.max(0, ...this.myTrains.map((t) => t.length))), 4, GAP_MAX);
   }
 
+  /** O que a ferramenta de sinais faz dali. `kind` = o que vai no comando: o clique que tira um sinal apaga, seja qual for o modo. */
   private signalPlan(m: { fx: number; fy: number }) {
     const from = this.dragStart ?? m;
-    return planSignals(this.world, from.fx, from.fy, m.fx, m.fy, this.signalKind, this.signalEvery, this.signalLanes);
+    const planOf = (kind: SignalKind) => planSignals(this.world, from.fx, from.fy, m.fx, m.fy, kind, this.signalEvery, this.signalLanes);
+    const plan = planOf(this.signalKind);
+    const click = plan.spots.length && !plan.lanes.length ? nextClick(this.world, plan.spots[0], this.signalKind, this.signalClick) : null;
+    const kind = click?.left === 'none' ? 'erase' : this.signalKind;
+    // o sinal do clique anterior pode ainda não ter chegado do servidor: aí não há o que mostrar saindo
+    return { plan: kind !== this.signalKind && plan.spots[0].was ? planOf(kind) : plan, kind, click };
   }
 
   private signalTag(p: SignalPlan): CursorTagData {
@@ -1291,13 +1299,12 @@ export class Scene3D {
     const alone = !p.noReturn ? undefined : both ? 'Linha única: em fila, um sentido por vez' : 'Sem via de volta: os trens vão e não voltam';
     if (!p.lanes.length) {
       const [s] = p.spots;
-      if (!s.now) return { text: 'Tirar o sinal', kind };
+      if (!s.now) return { text: 'Tirar o sinal', kind, verb: 'Tirar' };
       if (!s.was) return { text: fmtMoney(cost), sub: alone ?? (both ? 'Sinal de mão dupla' : 'Sinal de mão única'), kind };
-      if (s.was === s.now) return { text: 'Já é de mão dupla', kind };
-      return { text: both || s.was === SIG_BOTH ? `Trocar para mão ${both ? 'dupla' : 'única'}` : 'Inverter o sentido', kind };
+      return both || s.was === SIG_BOTH ? { text: `Trocar para mão ${both ? 'dupla' : 'única'}`, kind, verb: 'Trocar' } : { text: 'Inverter o sentido', kind, verb: 'Inverter' };
     }
     const where = p.lanes.length > 1 ? ` em ${p.lanes.length} vias` : '';
-    if (this.signalKind === 'erase') return { text: `Tirar ${count(p.removed)}${where}`, kind };
+    if (this.signalKind === 'erase') return { text: `Tirar ${count(p.removed)}${where}`, kind, verb: 'Tirar' };
     const changed = p.spots.some((s) => s.was !== s.now);
     return { text: cost ? fmtMoney(cost) : changed ? 'Refazer sem custo' : 'Já está assim', sub: alone ?? `${count(p.spots.filter((s) => s.now).length)}${where}`, kind };
   }
@@ -1373,15 +1380,19 @@ export class Scene3D {
       }
 
       case 'signal': {
-        const p = this.signalPlan(m);
+        const { plan: p, click } = this.signalPlan(m);
+        // foi para outro trilho: ali a conta dos cliques começa de novo
+        if (click?.key !== this.signalClick?.key) this.signalClick = null;
         lanes = p.lanes;
         const drawn = new Set<number>();
         for (const s of p.spots) {
-          // ao inverter com um clique, a seta mostra o sentido de agora
-          const flip = !p.lanes.length && !!s.was && !!s.now && s.was !== SIG_BOTH && s.now !== SIG_BOTH;
-          const same = s.was === s.now || flip;
-          signs.push({ x: s.x, y: s.y, piece: s.piece, v: same ? s.was : s.now || s.was, state: same ? 'stay' : s.now ? 'new' : 'gone' });
           drawn.add(w.idx(s.x, s.y) * 8 + s.piece);
+          // acabou de tirar este e o mouse continua ali: a prévia de outro pareceria o sinal que não saiu
+          if (!TOUCH && this.signalClick?.left === 'none') continue;
+          // onde o próximo clique vira ou tira, a seta mostra o sinal como está: quem acabou de clicar quer ver o que fez
+          const again = !p.lanes.length && this.signalKind !== 'erase' && !!s.was && (!s.now || (s.was !== SIG_BOTH && s.now !== SIG_BOTH));
+          const same = s.was === s.now || again;
+          signs.push({ x: s.x, y: s.y, piece: s.piece, v: same ? s.was : s.now || s.was, state: same ? 'stay' : s.now ? 'new' : 'gone' });
         }
         // o sentido dos que já estão por perto
         for (const i of w.signalTiles) {
@@ -1727,6 +1738,7 @@ export class Scene3D {
   private send(cmd: Command, then?: (o: Outcome) => void) {
     this.session.send(cmd, (o) => {
       if (o.error) {
+        if (cmd.type === 'signal') this.signalClick = null;
         if (WORKS.has(cmd.type)) this.toast('error', 'Não foi possível', o.error, 2800);
         else this.toast('error', o.error, o.hint, o.hint ? 5000 : 3000);
       }
@@ -1838,8 +1850,11 @@ export class Scene3D {
         return;
       }
 
-      case 'signal':
-        return this.send({ type: 'signal', sx: from.fx, sy: from.fy, ex: m.fx, ey: m.fy, kind: this.signalKind, every: this.signalEvery, lanes: this.signalLanes });
+      case 'signal': {
+        const { kind, click } = this.signalPlan(m);
+        this.signalClick = click;
+        return this.send({ type: 'signal', sx: from.fx, sy: from.fy, ex: m.fx, ey: m.fy, kind, every: this.signalEvery, lanes: this.signalLanes });
+      }
 
       case 'bridge': {
         const kind = this.bridgeKind;
@@ -2467,6 +2482,7 @@ export class Scene3D {
     if (TOUCH) this.hoverTile = null;
     this.pending = false;
     this.stationTurned = false;
+    this.signalClick = null;
     this.controls.mouseButtons.LEFT = tool === 'pan' ? THREE.MOUSE.PAN : null as unknown as THREE.MOUSE;
     this.updatePreview();
     this.updateCursor();
@@ -2477,6 +2493,7 @@ export class Scene3D {
     this.signalKind = o.kind ?? this.signalKind;
     if (o.gap !== undefined) this.signalGap = THREE.MathUtils.clamp(o.gap, GAP_MIN, GAP_MAX);
     this.signalLanes = o.lanes ?? this.signalLanes;
+    this.signalClick = null;
     this.updatePreview();
     this.emitUI();
   }

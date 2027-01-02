@@ -225,65 +225,75 @@ test('as configurações dos trabalhadores: quanto vale cada um, e desligar', ()
   }
 });
 
-test('das que transformam, só a refinaria recebe trabalhadores', () => {
+test('toda indústria que produz alguma carga recebe trabalhadores', () => {
   const s = { ...WORLD_DEFAULTS };
-  const hiring = INDUSTRY_KINDS.filter((k) => !INDUSTRY[k].digs && hiresWorkers(k, s));
-  assert.deepEqual(hiring, ['refinery']);
+  assert.deepEqual(INDUSTRY_KINDS.filter((k) => !hiresWorkers(k, s)), ['power'], 'a Usina Elétrica só consome');
   assert.deepEqual(takesOf('refinery', s), ['oil', 'pax']);
   assert.deepEqual(takesOf('refinery', { ...s, workerBonus: 0 }), ['oil']);
-  assert.deepEqual(takesOf('steel', s), ['iron', 'coal']);
+  assert.deepEqual(takesOf('steel', s), ['iron', 'coal', 'pax']);
+  assert.deepEqual(takesOf('power', s), ['coal']);
 });
 
-test('na refinaria o mesmo petróleo rende mais combustível, só para quem levou gente', () => {
-  const g = world({ industryGrowth: 0 });
-  const w = g.world;
-  for (const t of g.trains) t.stopped = true;
-  const plant = w.industries.find((i) => i.kind === 'refinery')!;
-  // duas companhias, cada uma com a sua estação encostada nela
-  const [a, b] = [1, 2].map((owner): Station => {
-    const st: Station = { ...w.stations[0], id: w.stations.length, owner, tiles: [{ x: plant.x - 1, y: plant.y }], cargo: {}, catch: undefined, removed: false };
-    w.stations.push(st);
-    return st;
+// uma para cada indústria que transforma: os mesmos ingredientes rendem mais, só para quem levou gente
+for (const kind of INDUSTRY_KINDS.filter((k) => INDUSTRY[k].recipes)) {
+  test(`${INDUSTRY[kind].name}: com trabalhadores, os mesmos ingredientes rendem mais`, () => {
+    const g = world({ industryGrowth: 0 });
+    const w = g.world;
+    for (const t of g.trains) t.stopped = true;
+    const makes = INDUSTRY[kind].recipes![0].makes;
+    const needs = INDUSTRY[kind].recipes!.flatMap((r) => Object.entries(r.needs) as [CargoId, number][]);
+    // duas companhias, cada uma com a sua estação encostada nela, num lugar que não alcança outra que receba gente
+    const spot = w.industries
+      .filter((i) => i.kind === kind)
+      .flatMap((i) => [[i.x - 1, i.y], [i.x + i.w, i.y], [i.x, i.y - 1], [i.x, i.y + i.h]].map(([x, y]) => ({ plant: i, x, y })))
+      .find(({ plant, x, y }) => w.inside(x, y) && !g.eco.catchmentFor([{ x, y }], 'rail').industries.some((i) => i !== plant.id && hiresWorkers(w.industries[i].kind, w.settings)))!;
+    assert.ok(spot, 'há uma sozinha no mapa');
+    const { plant } = spot;
+    const [a, b] = [1, 2].map((owner): Station => {
+      const st: Station = { ...w.stations[0], id: w.stations.length, owner, tiles: [{ x: spot.x, y: spot.y }], cargo: {}, catch: undefined, removed: false };
+      w.stations.push(st);
+      return st;
+    });
+    assert.ok(g.eco.accepts(a, 'pax') && needs.every(([c]) => g.eco.accepts(a, c)));
+    /** três meses com os ingredientes chegando sempre e, se pedido, 10 pessoas a cada 3 dias na segunda companhia */
+    const run = (people: number) => {
+      const got = [0, 0];
+      for (let n = 0; n < 3 * MONTH; n++) {
+        if (n % 120 === 0) {
+          const stock = (plant.stock ??= {});
+          for (const [c, k] of needs) stock[c] = (stock[c] ?? 0) + 20 * k;
+          if (people) assert.equal(bring(g, b, people).left, 0);
+        }
+        if (n % 40 === 0) {
+          [a, b].forEach((st, i) => {
+            g.eco.visit(st, [makes], 112, 85);
+            const c = g.eco.goods(st, makes);
+            got[i] += c.waiting;
+            c.waiting = 0;
+          });
+        }
+        g.step();
+      }
+      return { got, left: needs.map(([c]) => plant.stock![c]!) };
+    };
+    run(0);
+    const plain = run(0);
+    run(10);
+    const staffed = run(10);
+    assert.ok(Math.abs(plant.crew![2] - 95) <= 6, `${plant.crew![2]} trabalhadores`);
+    assert.deepEqual(Object.keys(plant.crew!), ['2']);
+    assert.ok(plain.got[0] > 100, `${plain.got}`);
+    assert.ok(Math.abs(staffed.got[0] / plain.got[0] - 1) < 0.04, `o outro fica com o mesmo: ${staffed.got} contra ${plain.got}`);
+    assert.ok(Math.abs(staffed.got[1] / plain.got[1] - 1.48) < 0.06, `${staffed.got} contra ${plain.got}`);
+    staffed.left.forEach((n, i) => assert.ok(Math.abs(n - plain.left[i]) < 1e-6, 'gasta os mesmos ingredientes'));
+    // sem ingredientes, gente nenhuma faz nada
+    for (const [c] of needs) plant.stock![c] = 0;
+    const before = plant.out![makes]!.made;
+    for (let n = 0; n < 200; n++) g.step();
+    assert.ok(plant.out![makes]!.made <= before);
+    assert.ok(plant.crew![2] > 0);
   });
-  assert.ok(g.eco.accepts(a, 'pax') && g.eco.accepts(a, 'oil'));
-  assert.ok(!g.eco.catchment(a).industries.some((i) => i !== plant.id && hiresWorkers(w.industries[i].kind, w.settings)), 'só ela contrata por aqui');
-  /** três meses com 200 de petróleo por mês e, se pedido, 10 pessoas a cada 3 dias na segunda companhia */
-  const run = (people: number) => {
-    const got = [0, 0];
-    for (let n = 0; n < 3 * MONTH; n++) {
-      if (n % 120 === 0) {
-        (plant.stock ??= {}).oil = (plant.stock.oil ?? 0) + 20;
-        if (people) assert.equal(bring(g, b, people).left, 0);
-      }
-      if (n % 40 === 0) {
-        [a, b].forEach((st, i) => {
-          g.eco.visit(st, ['fuel'], 112, 85);
-          const c = g.eco.goods(st, 'fuel');
-          got[i] += c.waiting;
-          c.waiting = 0;
-        });
-      }
-      g.step();
-    }
-    return { got, left: plant.stock!.oil! };
-  };
-  run(0);
-  const plain = run(0);
-  run(10);
-  const staffed = run(10);
-  assert.ok(Math.abs(plant.crew![2] - 95) <= 6, `${plant.crew![2]} trabalhadores`);
-  assert.deepEqual(Object.keys(plant.crew!), ['2']);
-  assert.ok(plain.got[0] > 100, `${plain.got}`);
-  assert.ok(Math.abs(staffed.got[0] / plain.got[0] - 1) < 0.04, `o outro fica com o mesmo: ${staffed.got} contra ${plain.got}`);
-  assert.ok(Math.abs(staffed.got[1] / plain.got[1] - 1.48) < 0.06, `${staffed.got} contra ${plain.got}`);
-  assert.ok(Math.abs(staffed.left - plain.left) < 1e-6, 'gasta o mesmo petróleo');
-  // sem petróleo, gente nenhuma faz combustível
-  plant.stock!.oil = 0;
-  const before = plant.out!.fuel!.made;
-  for (let n = 0; n < 200; n++) g.step();
-  assert.ok(plant.out!.fuel!.made <= before);
-  assert.ok(plant.crew![2] > 0);
-});
+}
 
 /** Uma rua de verdade, só por chão plano e livre, de uma rua de cidade até perto de uma indústria que recebe gente. */
 function streetToWork(g: Game) {

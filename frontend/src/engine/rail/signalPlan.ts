@@ -342,6 +342,25 @@ export function planSignals(w: World, sx: number, sy: number, fx: number, fy: nu
   return tally(w, plan);
 }
 
+/** O último clique num sinal: em que trilho foi e o que ele deixou ali. */
+export interface SignalClick {
+  key: number;
+  left: 'new' | 'turned' | 'none';
+}
+
+/**
+ * A vez deste clique, como no OpenTTD: o primeiro põe o sinal, o segundo vira e o terceiro tira. Um que já estava ali vira no
+ * primeiro e sai no segundo; o de mão dupla não tem o que virar. Conta o último clique, e não só o mapa, porque num mundo
+ * compartilhado o jogador pode clicar de novo antes de o servidor responder.
+ */
+export function nextClick(w: World, at: SignalSpot, kind: SignalKind, last: SignalClick | null): SignalClick {
+  const key = pieceKey(w, at);
+  const there = at.was && (at.was === SIG_BOTH) === (kind === 'twoway') ? 'new' : 'none';
+  const now = last?.key === key ? last.left : there;
+  if (now === 'none') return { key, left: kind === 'erase' ? 'none' : 'new' };
+  return { key, left: now === 'new' && kind === 'oneway' ? 'turned' : 'none' };
+}
+
 /** Aplica o plano ao mapa (o pagamento é de quem chama). */
 export function applySignals(w: World, plan: SignalPlan) {
   for (const s of plan.spots) {

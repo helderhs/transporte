@@ -76,6 +76,8 @@ export interface CursorTagData {
   part?: number;
   /** o preço passa do que há em caixa */
   poor?: boolean;
+  /** o que diz o botão que confirma a obra no toque, quando não é o de sempre da ferramenta */
+  verb?: string;
 }
 
 export interface VehicleRowData {

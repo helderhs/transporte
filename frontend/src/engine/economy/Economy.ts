@@ -21,7 +21,7 @@ const MAX_WAITING = 4000;
 export function cargoRoute(c: CargoId, rules?: WorldSettings): { from: string[]; to: string[] } {
   const who = (table: Record<IndustryKind, CargoId[]>, town: boolean) => [...INDUSTRY_KINDS.filter((k) => table[k].includes(c)).map((k) => INDUSTRY[k].name), ...(town ? ['Cidade'] : [])];
   // são muitas as que recebem trabalhadores: um nome só para todas
-  const work = c === 'pax' && rules && INDUSTRY_KINDS.some((k) => hiresWorkers(k, rules)) ? ['minas, poços, lavouras e refinarias'] : [];
+  const work = c === 'pax' && rules && INDUSTRY_KINDS.some((k) => hiresWorkers(k, rules)) ? ['indústrias que produzem carga'] : [];
   return { from: who(INDUSTRY_PRODUCES, CARGO[c].group === 'people'), to: [...who(INDUSTRY_ACCEPTS, ACCEPT_POP[c] !== undefined), ...work] };
 }
 
