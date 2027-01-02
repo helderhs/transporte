@@ -184,11 +184,11 @@ const GRAB = 40;
 const EDGE_PX = 56;
 
 interface LabelAnchor {
-  /** `town_<id>`, `st_<id>` ou `ind_<id>` */
+  /** `town_<id>`, `st_<id>` ou `ind_<id>`; em `load`, a chave do veículo */
   id: string;
   text: string;
   sub?: string;
-  kind: 'town' | 'rail' | 'road' | 'industry';
+  kind: 'town' | 'rail' | 'road' | 'industry' | 'load';
   /** tamanho do nome em px (cidades maiores têm letreiro maior) */
   size: number;
   pos: THREE.Vector3;
@@ -212,7 +212,19 @@ interface Label extends LabelAnchor {
   h: number;
 }
 
-const LABEL_REACH = { town: 460, industry: 105, rail: 58, road: 58 };
+const LABEL_REACH = { town: 460, industry: 105, rail: 58, road: 58, load: 48 };
+
+/** Quanto já embarcou, de 0 a 100: 100 é só cheio de verdade, e 0, só vazio (`null` = não leva carga). */
+function filledPct(v: Orderable): number | null {
+  let amount = 0;
+  let room = 0;
+  for (const h of v.holds) {
+    amount += h.amount;
+    room += h.capacity;
+  }
+  if (!room) return null;
+  return amount <= 0 ? 0 : amount >= room ? 100 : THREE.MathUtils.clamp(Math.round((amount / room) * 100), 1, 99);
+}
 
 interface FloatingPopup {
   el: HTMLDivElement;
@@ -1087,6 +1099,53 @@ export class Scene3D {
     }
   }
 
+  /** A porcentagem em cima de cada veículo que está carregando (`refreshLoadTags`). */
+  private loadTags = new Map<string, Label>();
+
+  /** Quanto um veículo já carregou, enquanto isso interessa: quem só descarrega, ou está de passagem sem nada para levar, não mostra. */
+  private loadingPct(v: Orderable) {
+    if (v.state !== 'load' || v.loadMode === 'none') return null;
+    const pct = filledPct(v);
+    return pct || v.fills ? pct : null;
+  }
+
+  /** Como no OpenTTD, quem está carregando mostra no mapa quanto já encheu; cinza = na fila. Só os do jogador, e só por perto. */
+  private refreshLoadTags() {
+    const old = this.loadTags;
+    const tags = new Map<string, Label>();
+    const near = LABEL_REACH.load + 8;
+    // quem chegou primeiro tem preferência também no lugar da tela
+    for (const v of [...this.myTrains, ...this.myFleet].filter((o) => o.state === 'load').sort((a, b) => a.arrivedAt - b.arrivedAt)) {
+      const key = vehicleKey(v);
+      // o selecionado já leva a porcentagem na plaquinha do nome
+      const pct = key === this.selectedKey ? null : this.loadingPct(v);
+      const at = pct === null ? null : this.vehiclePos(key);
+      if (!at || this.projTmp.set(at.x, at.yWorld, at.y).distanceToSquared(this.camera.position) > near * near) continue;
+      let tag = old.get(key);
+      if (!tag) {
+        const el = document.createElement('div');
+        el.className = 'map-label kind-load';
+        el.style.display = 'none';
+        this.labelsLayer.appendChild(el);
+        tag = { id: key, text: '', kind: 'load', size: 13, pos: new THREE.Vector3(), el, w0: 20, h0: 14, reach: LABEL_REACH.load, route: false, shown: false, x: NaN, y: NaN, half: 0, h: 0 };
+      }
+      old.delete(key);
+      tags.set(key, tag);
+      tag.pos.set(at.x, at.yWorld + 0.62, at.y);
+      const text = `${pct}%`;
+      if (tag.text !== text) {
+        tag.el.textContent = tag.text = text;
+        tag.el.style.setProperty('--full', text);
+      }
+      tag.el.classList.toggle('in-line', v.waitingFull && this.eco.inLine(v));
+    }
+    for (const t of old.values()) t.el.remove();
+    this.loadTags = tags;
+  }
+
+  /** o lugar que a plaquinha do veículo selecionado ocupa na tela */
+  private markAt: Pick<Label, 'x' | 'y' | 'half' | 'h'> | null = null;
+
   /** Plaquinha com o nome sobre o veículo selecionado. */
   private placeVehicleMark() {
     const v = this.orderable(this.selectedKey);
@@ -1095,11 +1154,15 @@ export class Scene3D {
     if (at) this.projTmp.set(at.x, at.yWorld + 0.62, at.y).project(this.camera);
     const show = !!at && Math.abs(this.projTmp.z) < 1;
     if (el.hidden === show) el.hidden = !show;
+    this.markAt = null;
     if (!show) return;
-    if (el.textContent !== v!.name) el.textContent = v!.name;
+    const pct = this.loadingPct(v!);
+    const text = pct === null ? v!.name : `${v!.name} · ${pct}%`;
+    if (el.textContent !== text) el.textContent = text;
     const sx = (this.projTmp.x * 0.5 + 0.5) * this.viewW;
     const sy = (-this.projTmp.y * 0.5 + 0.5) * this.viewH;
     el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    this.markAt = { x: sx, y: sy, half: this.uiScale * (text.length * 3.8 + 8), h: this.uiScale * 24 };
   }
 
   /** Há lugar na tela para este letreiro? Se há, ele passa a ocupar esse lugar. */
@@ -1113,9 +1176,9 @@ export class Scene3D {
     const half = k * a.w0;
     const h = k * a.h0;
     if (y - h <= 62 * k || y >= this.viewH - 112 * k || x <= 40 || x >= this.viewW - 40) return false;
-    for (const r of this.labelsShown) {
-      if (Math.abs(r.x - x) <= r.half + half && y - h <= r.y + 2 && r.y - r.h <= y + 2) return false;
-    }
+    const hits = (r: Pick<Label, 'x' | 'y' | 'half' | 'h'>) => Math.abs(r.x - x) <= r.half + half && y - h <= r.y + 2 && r.y - r.h <= y + 2;
+    if (a.kind === 'load' && this.markAt && hits(this.markAt)) return false;
+    for (const r of this.labelsShown) if (hits(r)) return false;
     a.half = half;
     a.h = h;
     if (a.x !== x || a.y !== y) {
@@ -1134,16 +1197,16 @@ export class Scene3D {
     this.labelsShown.length = 0;
     if (this.labelsLayer.hidden === this.showLabels) this.labelsLayer.hidden = !this.showLabels;
     if (this.showLabels) {
-      // paradas da rota selecionada têm preferência sobre qualquer outro letreiro
-      for (const route of [true, false]) {
-        for (const a of this.labels) {
-          if (a.route !== route) continue;
-          const show = this.placeLabel(a);
-          if (show === a.shown) continue;
-          a.shown = show;
-          a.el.style.display = show ? '' : 'none';
-        }
-      }
+      const put = (a: Label) => {
+        const show = this.placeLabel(a);
+        if (show === a.shown) return;
+        a.shown = show;
+        a.el.style.display = show ? '' : 'none';
+      };
+      // paradas da rota selecionada têm preferência sobre qualquer outro letreiro; a porcentagem fica com o lugar que sobrar
+      for (const a of this.labels) if (a.route) put(a);
+      for (const a of this.labels) if (!a.route) put(a);
+      for (const a of this.loadTags.values()) put(a);
     }
 
     for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -2021,6 +2084,7 @@ export class Scene3D {
       return;
     }
     const label = this.labelAt(this.pointerScreen.x, this.pointerScreen.y);
+    if (label?.kind === 'load') return this.selectVehicle(label.id);
     if (label) {
       const [kind, id] = label.id.split('_');
       this.openPanel(kind === 'town' ? 'town' : kind === 'st' ? 'station' : 'industry', Number(id));
@@ -3275,10 +3339,15 @@ export class Scene3D {
   /** O que impede a rota de render: não há o que carregar, ninguém recebe, ou a indústria está parada (só dos veículos do jogador). */
   private issueOf(v: Orderable): RouteIssue | null {
     if (v.owner !== this.session.me || v.orders.length < 2) return null;
-    const holds = (o: Orderable) => (o instanceof Train ? o.holds : [o.hold]);
-    return routeIssue(this.eco, { orders: v.orders, holds: holds(v), train: v instanceof Train }, (id, c) =>
-      [...this.trains, ...this.fleet].some((o) => o.orders.some((q) => q.kind === 'station' && q.target === id && q.unload === 'unload') && holds(o).some((h) => h.cargo === c)),
+    return routeIssue(this.eco, { orders: v.orders, holds: v.holds, train: v instanceof Train }, (id, c) =>
+      [...this.trains, ...this.fleet].some((o) => o.orders.some((q) => q.kind === 'station' && q.target === id && q.unload === 'unload') && o.holds.some((h) => h.cargo === c)),
     );
+  }
+
+  /** O que faz quem está parado para carregar: na fila, é outro que enche primeiro. */
+  private loadText(v: Orderable) {
+    const doing = !v.waitingFull ? 'Carregando' : this.eco.inLine(v) ? 'Na fila para carregar' : 'Esperando encher';
+    return `${doing} em ${this.world.stations[v.berth]?.name ?? 'estação'}`;
   }
 
   private trainStatus(t: Train): { status: string; tone: VehicleRowData['tone'] } {
@@ -3294,8 +3363,7 @@ export class Scene3D {
     }
     if (t.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
     if (t.stopped) return { status: 'Parado', tone: 'idle' };
-    const here = w.stations[t.lastStation]?.name ?? 'estação';
-    if (t.state === 'load') return { status: `${t.waitingFull ? 'Esperando encher' : 'Carregando'} em ${here}`, tone: 'ok' };
+    if (t.state === 'load') return { status: this.loadText(t), tone: 'ok' };
     if (t.yielding === 'turn' || t.yielding === 'back') return { status: 'Sinal fechado, voltando', tone: 'warn' };
     if (t.state === 'turn') return { status: 'Invertendo o sentido', tone: 'ok' };
     if (t.waiting > 0.2 || (t.pbsWait && t.speed < 0.4)) return { status: this.waitText(t, 'Esperando o caminho ficar livre'), tone: 'warn' };
@@ -3317,7 +3385,7 @@ export class Scene3D {
     }
     if (v.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
     if (v.stopped) return { status: 'Parado', tone: 'idle' };
-    if (v.state === 'load') return { status: `Carregando em ${w.stations[v.lastStop]?.name ?? 'ponto'}`, tone: 'ok' };
+    if (v.state === 'load') return { status: this.loadText(v), tone: 'ok' };
     if (v.noRoute) return { status: v.orders.length ? 'Perdido: sem caminho até o destino' : 'Sem ordens e sem garagem por perto', tone: 'bad' };
     if (v.depotTarget >= 0) {
       const garage = w.depots[v.depotTarget]?.name ?? 'garagem';
@@ -4325,6 +4393,7 @@ export class Scene3D {
         this.scouted = { x: scout.x, y: scout.y };
         this.updatePreview();
       }
+      this.refreshLoadTags();
       // o veículo passa e o estado dele muda com o mouse parado
       if (this.hoverTile && this.tool === 'pan' && !this.orderPick && !this.photo) this.cursorTag = this.inspectTag();
       this.emitUI();

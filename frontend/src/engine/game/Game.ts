@@ -765,9 +765,18 @@ export class Game {
     this.earn(v.owner, -cost, why, at);
   }
 
+  /** Conta à economia quem está carregando agora: é ela que dá a vez a quem chegou primeiro. */
+  lineUp() {
+    const { loaders } = this.eco;
+    loaders.length = 0;
+    for (const t of this.trains) if (t.state === 'load') loaders.push(t);
+    for (const v of this.fleet) if (v.state === 'load') loaders.push(v);
+  }
+
   /** Um passo da simulação: trens, trânsito, acidentes, economia e cidades. */
   step(dt = SIM_STEP) {
     const w = this.world;
+    this.lineUp();
     for (const t of this.trains) {
       const ev = updateTrain(w, t, dt, this.rng, this.trains, this.eco);
       if (!ev || ev.income <= 0) continue;

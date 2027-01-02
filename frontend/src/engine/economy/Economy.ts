@@ -32,6 +32,17 @@ export interface DeliveryResult {
   paid: CargoCount;
 }
 
+/** Um trem, ônibus ou caminhão parado para carregar. */
+export interface Loader {
+  /** estação em que ele está */
+  readonly berth: number;
+  /** quando chegou (em dias) */
+  readonly arrivedAt: number;
+  readonly holds: readonly Hold[];
+  /** está carregando e só parte cheio (ordem de carga completa) */
+  readonly fills: boolean;
+}
+
 /**
  * Economia de carga (simplificação do OpenTTD):
  *  - Indústrias produzem a cada 3 dias e distribuem para as estações próximas que já
@@ -40,10 +51,13 @@ export interface DeliveryResult {
  *  - Passageiros levados até ela viram trabalhadores, e sai mais carga para a companhia que os trouxe (`crewBonus`).
  *  - Casas na área da estação geram passageiros e correio.
  *  - A avaliação sobe com visitas frequentes, veículos rápidos e bem cuidados e pouca carga parada (`service.ts`).
+ *  - Quem espera carga completa enche por ordem de chegada (`promised`).
  *  - Entrega paga por quantidade × distância entre estações × fator de tempo.
  */
 export class Economy {
   day = 0;
+  /** quem está carregando neste passo, no mundo todo (`Game.lineUp`) */
+  readonly loaders: Loader[] = [];
   private nextProd = 1;
   private nextRating = 1;
   private nextCatch = 0;
@@ -339,9 +353,32 @@ export class Economy {
       .sort((a, b) => people(a) - people(b))[0];
   }
 
-  /** Carrega até `max` unidades no total. Retorna quanto embarcou. */
-  load(holds: Hold[], stId: number, max: number) {
-    const st = this.w.stations[stId];
+  /**
+   * Quanto de uma carga já tem dono na estação de `me`: o que falta para encher quem chegou antes dele e só parte cheio. Como no OpenTTD,
+   * quem chegou primeiro enche e vai embora, em vez de todos dividirem o pouco que há. Quem chegou junto segue a ordem de `loaders`, a
+   * mesma em toda máquina.
+   */
+  private promised(me: Loader, c: CargoId) {
+    let sum = 0;
+    let after = false;
+    for (const o of this.loaders) {
+      if (o === me) after = true;
+      else if (o.berth === me.berth && o.fills && (o.arrivedAt < me.arrivedAt || (o.arrivedAt === me.arrivedAt && !after))) {
+        for (const h of o.holds) if (h.cargo === c) sum += h.capacity - h.amount;
+      }
+    }
+    return sum;
+  }
+
+  /** Está na fila? Alguém que chegou antes ainda espera encher com uma carga que também falta a ele. */
+  inLine(me: Loader) {
+    return me.holds.some((h) => h.amount < h.capacity && this.promised(me, h.cargo) > 0);
+  }
+
+  /** Carrega até `max` unidades no total, sem tocar no que é de quem chegou antes. Retorna quanto embarcou. */
+  load(who: Loader, max: number) {
+    const { holds, berth } = who;
+    const st = this.w.stations[berth];
     if (!st) return 0;
     // veículo parado carregando conta como visita contínua (a avaliação não cai enquanto ele espera)
     for (const h of holds) {
@@ -356,10 +393,10 @@ export class Economy {
       if (space <= 0) continue;
       const g = this.goods(st, h.cargo);
       if (!g.enabled) continue;
-      const take = Math.min(space, Math.floor(g.waiting), left);
+      const take = Math.min(space, Math.floor(g.waiting - this.promised(who, h.cargo)), left);
       if (take <= 0) continue;
       h.day = (h.day * h.amount + this.day * take) / (h.amount + take);
-      if (h.amount === 0 || h.source < 0) h.source = stId;
+      if (h.amount === 0 || h.source < 0) h.source = berth;
       h.amount += take;
       g.waiting -= take;
       left -= take;

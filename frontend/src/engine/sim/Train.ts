@@ -228,7 +228,7 @@ export class Train {
 
   private loadTick = 0;
   private loadedLast = 0;
-  private loadMode: LoadMode = 'normal';
+  loadMode: LoadMode = 'normal';
   private orderFull = false;
   /** em quantas estações já parou com a revisão vencida, sem ter achado depósito no trajeto */
   dueStops = 0;
@@ -448,6 +448,7 @@ export class Train {
     const res = unload === 'none' ? { income: 0, delivered: {}, paid: {} } : eco.unload(this.holds, sid, unload === 'unload');
     if (st) eco.visit(st, this.cargos, this.maxSpeed * KMH_PER_TILE, this.reliability);
     this.lastStation = sid;
+    this.arrivedAt = eco.day;
     this.readLoadMode();
     this.leftStation = false;
     this.jams = 0;
@@ -473,7 +474,7 @@ export class Train {
       this.loadTick -= dt;
       if (this.loadTick <= 0) {
         this.loadTick = 0.25;
-        this.loadedLast = eco.load(this.holds, this.lastStation, LOAD_STEP * this.holds.length);
+        this.loadedLast = eco.load(this, LOAD_STEP * this.holds.length);
       }
     }
     if (this.timer > 0) return false;
@@ -502,9 +503,18 @@ export class Train {
     this.route = [];
   }
 
-  /** Esperando encher por causa de uma ordem/opção de carga completa? */
+  get berth() {
+    return this.lastStation;
+  }
+
+  /** Está carregando e só parte cheio, por causa de uma ordem/opção de carga completa? */
+  get fills() {
+    return this.state === 'load' && this.loadMode === 'full';
+  }
+
+  /** Esperando chegar mais carga para encher? */
   get waitingFull() {
-    return this.state === 'load' && this.loadMode === 'full' && !this.isFull && this.timer <= 0 && this.loadedLast === 0;
+    return this.fills && !this.isFull && this.timer <= 0 && this.loadedLast === 0;
   }
 
   /** Entrou inteiro no galpão: revisão (confiabilidade volta ao máximo). */

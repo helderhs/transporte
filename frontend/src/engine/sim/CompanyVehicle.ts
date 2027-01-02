@@ -235,7 +235,7 @@ export class CompanyVehicle extends RoadVehicle {
   readonly hold: Hold;
   private loadTick = 0;
   private loadedLast = 0;
-  private loadMode: LoadMode = 'normal';
+  loadMode: LoadMode = 'normal';
   private orderFull = false;
 
   constructor(
@@ -273,6 +273,24 @@ export class CompanyVehicle extends RoadVehicle {
 
   protected get parkedAt() {
     return this.stopped ? -1 : this.state === 'load' ? this.lastStop : null;
+  }
+
+  get holds() {
+    return [this.hold];
+  }
+
+  get berth() {
+    return this.lastStop;
+  }
+
+  /** Está carregando e só parte cheio, por causa de uma ordem de carga completa? */
+  get fills() {
+    return this.state === 'load' && this.loadMode === 'full';
+  }
+
+  /** Esperando chegar mais carga para encher? */
+  get waitingFull() {
+    return this.fills && this.hold.amount < this.hold.capacity && this.timer <= 0 && this.loadedLast === 0;
   }
 
   get stopKind() {
@@ -577,7 +595,7 @@ export class CompanyVehicle extends RoadVehicle {
       this.loadTick -= dt;
       if (this.loadTick <= 0) {
         this.loadTick = 0.25;
-        this.loadedLast = eco.load([this.hold], this.lastStop, 6);
+        this.loadedLast = eco.load(this, 6);
       }
     }
     if (this.timer > 0) return false;
@@ -612,6 +630,7 @@ export class CompanyVehicle extends RoadVehicle {
     }
     this.profit += income;
     this.lastStop = sid;
+    this.arrivedAt = day;
     this.readLoadMode();
     this.state = 'load';
     this.vel = 0;

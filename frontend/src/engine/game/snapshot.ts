@@ -252,5 +252,7 @@ export function loadGame(bytes: Uint8Array): Game {
   g.cars = s.cars;
   const byId = new Map(g.trains.map((t) => [t.id, t]));
   setTrainOrder(w, s.order.flatMap((id) => byId.get(id) ?? []));
+  // um mundo aberto em pausa já mostra quem está na fila
+  g.lineUp();
   return g;
 }

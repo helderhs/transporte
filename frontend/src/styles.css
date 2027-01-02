@@ -1142,6 +1142,23 @@ kbd {
 .map-label.kind-road { background: var(--road); box-shadow: inset 0 0 0 1px var(--road), inset 0 0 0 2px rgb(255 255 255 / 0.75), 0 2px 6px rgb(5 12 24 / 0.45); }
 .kind-industry { padding: 0.2rem 0.55rem; border-radius: 0.25rem; background: var(--industry); box-shadow: 0 2px 6px rgb(5 12 24 / 0.45); }
 
+/* quanto já encheu o veículo que está carregando; cinza = esperando a vez */
+.kind-load {
+  width: 2.625rem;
+  padding: 0.05rem 0 0.25rem;
+  border-radius: 0.25rem;
+  background:
+    linear-gradient(var(--good), var(--good)) 0 100% / var(--full) 0.2rem no-repeat,
+    linear-gradient(#3b4953, #3b4953) 0 100% / 100% 0.2rem no-repeat,
+    var(--panel);
+  box-shadow: 0 2px 6px rgb(5 12 24 / 0.45);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.kind-load.in-line { color: var(--muted); }
+
 /* parada da rota do veículo selecionado: número(s) da ordem */
 .map-label[data-order] { z-index: 1; }
 .map-label[data-order]::before {
