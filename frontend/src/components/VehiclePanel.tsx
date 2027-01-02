@@ -271,7 +271,7 @@ export function VehiclePanel(p: VehiclePanelProps) {
         </span>
         <b>{row.speedKmh} km/h</b>
       </div>
-      {v.issue && <p className="veh-issue"><TriangleAlert size={16} /><span>{v.issue}</span></p>}
+      {v.issues.map((text) => <p key={text} className="veh-issue"><TriangleAlert size={16} /><span>{text}</span></p>)}
 
       <div className="veh-stats">
         <div>

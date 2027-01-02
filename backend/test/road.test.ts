@@ -66,6 +66,21 @@ test('ônibus em cima da ponte não desce para a rua que passa embaixo', () => {
   assert.ok(w.stations[to].cargo, 'e chegar do outro lado');
 });
 
+test('ônibus sem garagem ao alcance na hora da revisão', () => {
+  const { g, w, act, row, bus } = field();
+  row(10, 50, 12);
+  const depot = act({ type: 'garage', x: 9, y: 12, dir: 1 }).id!;
+  const v = bus(depot, [14, 45].map((x) => act({ type: 'roadStop', x, y: 12, kind: 'bus' }).id!));
+  for (let n = 0; n < 20 * 30; n++) g.step();
+  v.reliability = 60;
+  assert.equal(v.lacksService(w, g.eco.day), false, 'a revisão ainda não venceu');
+  act({ type: 'demolish', x0: 9, y0: 12, x1: 9, y1: 12 });
+  v.lastService = g.eco.day - v.serviceInterval - 1;
+  assert.equal(v.lacksService(w, g.eco.day), true);
+  act({ type: 'garage', x: 9, y: 12, dir: 1 });
+  assert.equal(v.lacksService(w, g.eco.day), false, 'a garagem nova serve');
+});
+
 test('rua demolida bem na frente: o ônibus dá meia-volta', () => {
   const { g, act, row, bus } = field();
   row(10, 50, 12);

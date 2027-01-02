@@ -3,6 +3,7 @@ import type { Economy } from '../economy/Economy';
 import type { Rng } from '../core/rng';
 import { EDGE_DX, EDGE_DY, Obj, opposite } from '../world/types';
 import type { World } from '../world/World';
+import { MAY_BREAK } from './care';
 import { nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
 import { OPEN_CARGO, type VehicleKind } from './vehicleKinds';
 import { garagesInReach, roadNet, stopInReach } from './roadNet';
@@ -476,8 +477,8 @@ export class CompanyVehicle extends RoadVehicle {
     if (this.state === 'service') return;
     this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * w.settings.roadWear);
     // na contramão não quebra: ficaria no caminho de quem vem
-    if (this.state === 'run' && this.vel > 0.2 && this.laneShift < 0.5 && this.reliability < 85) {
-      const p = ((85 - this.reliability) / 85) ** 2 * 0.09;
+    if (this.state === 'run' && this.vel > 0.2 && this.laneShift < 0.5 && this.reliability < MAY_BREAK) {
+      const p = ((MAY_BREAK - this.reliability) / MAY_BREAK) ** 2 * 0.09;
       if (rng.chance(p)) {
         this.state = 'broken';
         this.timer = BREAKDOWN_TIME;
@@ -490,6 +491,12 @@ export class CompanyVehicle extends RoadVehicle {
     if (this.serviceDepot < 0 && this.depotTarget < 0 && day - this.lastService >= this.serviceInterval) {
       this.sendToDepot(w);
     }
+  }
+
+  /** Passou da hora da revisão e nenhuma garagem da companhia está ao alcance. Só olha: é para a tela avisar. */
+  lacksService(w: World, day: number): boolean {
+    if (this.state === 'service' || this.depotTarget >= 0) return false;
+    return this.reliability < MAY_BREAK && day - this.lastService >= this.serviceInterval && this.garageFrom(w) < 0;
   }
 
   /** Vai para a revisão na garagem. Devolve false, e nada muda, se não alcança nenhuma. */

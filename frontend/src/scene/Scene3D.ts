@@ -27,6 +27,7 @@ import { CAR_SPECS, carValue, isEngine, type Car, type Piece } from '@engine/sim
 import { routeIssue, type RouteIssue } from '@engine/economy/routeCheck';
 import { FREE_STOCK, FULL_CARE, FULL_SPEED, SERVICE, serviceParts, spoiled, type ServicePart } from '@engine/economy/service';
 import { CompanyVehicle, reachableStops, ROAD_VEHICLE_SPEC, type RoadCargo } from '@engine/sim/CompanyVehicle';
+import { CareWatch } from '@engine/sim/care';
 import { ArrivalClock, pathToGoal } from '@engine/sim/eta';
 import { sharers, type Orderable, type OrderAction } from '@engine/sim/orderEdit';
 import type { Order } from '@engine/sim/orders';
@@ -381,6 +382,8 @@ export class Scene3D {
   /** plaquinha com o nome sobre o veículo da janela aberta */
   private vehicleMark: HTMLDivElement;
   private arrivals = new ArrivalClock();
+  /** quem está sem onde fazer a revisão */
+  private care = { rail: new CareWatch(), road: new CareWatch() };
   private openedVehicle = false;
   private projTmp = new THREE.Vector3();
   private routeOverlay = new RouteOverlay();
@@ -765,6 +768,8 @@ export class Scene3D {
     this.birds.reset();
     this.smoke.clear();
     this.arrivals.clear();
+    this.care.rail.clear();
+    this.care.road.clear();
     this.openedVehicle = false;
     session.listener = {
       stepped: this.look,
@@ -1860,6 +1865,7 @@ export class Scene3D {
     const w = this.world;
     const isTrain = v instanceof Train;
     const here = () => this.vehiclePos(vehicleKey(v)) ?? undefined;
+    // ele se conserta sozinho, em segundos: só a fumaça no lugar. Com a frota grande, um aviso a cada quebra não parava mais
     if (n.kind === 'breakdown') {
       const p = here();
       if (p) for (let k = 0; k < 5; k++) this.smoke.emit(p.x, p.yWorld + 0.3 + k * 0.06, p.y, 0.4, 0x3a3a3a, 2.6, 0.5);
@@ -1867,9 +1873,6 @@ export class Scene3D {
     if (v.owner !== this.session.me) return;
     const names = 'trains' in n ? (n.trains ?? []).map((id) => this.trains.find((t) => t.id === id)?.name).filter(Boolean) : [];
     switch (n.kind) {
-      case 'breakdown':
-        this.toast('error', `${v.name} quebrou`, `Confiabilidade em ${Math.round(v.reliability)}%. Uma revisão resolve.`, 5000, here());
-        return;
       case 'unsignalled': {
         const at = w.railDepots[isTrain ? v.inDepotId : -1];
         const text = 'Já há um trem nesta linha. Com sinais (2), vários andam juntos.';
@@ -1892,6 +1895,20 @@ export class Scene3D {
         this.toast('info', `${v.name} chegou à ${isTrain ? 'oficina' : 'garagem'}`, what, 6000, at && { x: at.x, y: at.y });
       }
     }
+  }
+
+  /** Avisa, todos de uma vez, de quem passou da hora da revisão e não tem aonde ir. */
+  private watchCare() {
+    const look = (watch: CareWatch, list: readonly Orderable[], place: string, todo: string) => {
+      const keys = watch.update(this.world, this.dayAcc, performance.now(), list, vehicleKey);
+      const first = list.find((v) => vehicleKey(v) === keys[0]);
+      if (!first) return;
+      const many = keys.length > 1;
+      const who = many ? `${keys.length} ${first instanceof Train ? 'trens' : 'veículos'}` : first.name;
+      this.toast('info', `${who} sem ${place} para a revisão`, `${many ? 'Passaram da hora e quebram' : 'Passou da hora e quebra'} cada vez mais. ${todo}`, 9000, this.whereIs(first));
+    };
+    look(this.care.rail, this.myTrains, 'depósito', 'Ligue um depósito à linha.');
+    look(this.care.road, this.myFleet, 'garagem', 'Faça uma garagem numa rua ligada à rota.');
   }
 
   /** Solta o arrasto (ou o clique) da ferramenta na mão: vira um comando. */
@@ -3166,7 +3183,7 @@ export class Scene3D {
       const train = v instanceof Train;
       const key = vehicleKey(v);
       const p = this.whereIs(v);
-      const alert = v.state === 'broken' || (train && (v.state === 'crashed' || v.lost));
+      const alert = train && (v.state === 'crashed' || v.lost);
       const ahead = train ? v.sampleAt(w, v.head - 0.1) : null;
       const yaw = ahead ? Math.atan2(ahead.y - p.y, ahead.x - p.x) : (v as CompanyVehicle).pose().yaw;
       vehicles.push({ key, x: p.x, y: p.y, dx: Math.cos(yaw), dy: Math.sin(yaw), train, alert });
@@ -3306,6 +3323,8 @@ export class Scene3D {
   /** Veículo deixou de existir: solta a câmera e fecha a janela dele. */
   private forget(key: string) {
     this.arrivals.forget(key);
+    this.care.rail.forget(key);
+    this.care.road.forget(key);
     if (this.followKey === key) this.followKey = null;
     if (this.rideKey === key) this.stopRide();
     if (this.selectedKey === key) this.clearSelection();
@@ -3328,17 +3347,31 @@ export class Scene3D {
     return why === 'platform' ? `Esperando plataforma livre em ${this.world.stations[t.goal!.id].name}` : path;
   }
 
-  /** A situação do veículo. Se a rota não tem como render, é isso que aparece no lugar do "Indo para…". */
+  /** A situação do veículo. Se algo depende do jogador (ver `issuesOf`), é isso que aparece no lugar do "Indo para…". */
   private statusOf(v: Orderable): { status: string; tone: VehicleRowData['tone'] } {
     const now = v instanceof Train ? this.trainStatus(v) : this.roadStatus(v);
     const toShop = v instanceof Train ? v.inDepot || v.goal?.kind === 'depot' : v.inDepotId >= 0 || v.depotTarget >= 0;
-    const issue = now.tone === 'ok' && !toShop ? this.issueOf(v) : null;
+    const issue = now.tone === 'ok' && !toShop ? this.issuesOf(v)[0] : null;
     return issue ? { status: issue.short, tone: 'warn' } : now;
   }
 
-  /** O que impede a rota de render: não há o que carregar, ninguém recebe, ou a indústria está parada (só dos veículos do jogador). */
-  private issueOf(v: Orderable): RouteIssue | null {
-    if (v.owner !== this.session.me || v.orders.length < 2) return null;
+  /** O que atrapalha um veículo do jogador e só ele resolve: a rota que não tem como render ou a falta de onde fazer a revisão. */
+  private issuesOf(v: Orderable): Pick<RouteIssue, 'short' | 'help'>[] {
+    if (v.owner !== this.session.me) return [];
+    return [v.orders.length > 1 ? this.routeIssueOf(v) : null, this.careIssueOf(v)].filter((i) => i !== null);
+  }
+
+  /** Passou da hora da revisão e não tem aonde ir. */
+  private careIssueOf(v: Orderable): Pick<RouteIssue, 'short' | 'help'> | null {
+    const train = v instanceof Train;
+    if (!this.care[train ? 'rail' : 'road'].has(vehicleKey(v))) return null;
+    return train
+      ? { short: 'Sem depósito para a revisão', help: 'Passou da hora da revisão e não há depósito ao alcance: ele quebra cada vez mais. Ligue um depósito à linha por onde ele passa.' }
+      : { short: 'Sem garagem para a revisão', help: 'Passou da hora da revisão e não há garagem sua ao alcance: ele quebra cada vez mais. Faça uma garagem numa rua ligada à rota.' };
+  }
+
+  /** O que impede a rota de render: não há o que carregar, ninguém recebe, ou a indústria está parada. */
+  private routeIssueOf(v: Orderable): RouteIssue | null {
     return routeIssue(this.eco, { orders: v.orders, holds: v.holds, train: v instanceof Train }, (id, c) =>
       [...this.trains, ...this.fleet].some((o) => o.orders.some((q) => q.kind === 'station' && q.target === id && q.unload === 'unload') && o.holds.some((h) => h.cargo === c)),
     );
@@ -3361,7 +3394,7 @@ export class Scene3D {
       const gate = nextSegs(w, t.segs[t.segs.length - 1])[0];
       return { status: gate && !railNet(w, gate).guarded ? 'Há outro trem na linha, que não tem sinais' : this.waitText(t, 'Esperando a saída ficar livre'), tone: 'warn' };
     }
-    if (t.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
+    if (t.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'warn' };
     if (t.stopped) return { status: 'Parado', tone: 'idle' };
     if (t.state === 'load') return { status: this.loadText(t), tone: 'ok' };
     if (t.yielding === 'turn' || t.yielding === 'back') return { status: 'Sinal fechado, voltando', tone: 'warn' };
@@ -3383,7 +3416,7 @@ export class Scene3D {
       if (!v.stopped) return { status: 'Saindo da garagem', tone: 'ok' };
       return v.orders.length ? { status: `Parado · ${garage}`, tone: 'idle' } : { status: `Esperando a rota · ${garage}`, tone: 'warn' };
     }
-    if (v.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'bad' };
+    if (v.state === 'broken') return { status: 'Quebrado, em conserto', tone: 'warn' };
     if (v.stopped) return { status: 'Parado', tone: 'idle' };
     if (v.state === 'load') return { status: this.loadText(v), tone: 'ok' };
     if (v.noRoute) return { status: v.orders.length ? 'Perdido: sem caminho até o destino' : 'Sem ordens e sem garagem por perto', tone: 'bad' };
@@ -3460,7 +3493,7 @@ export class Scene3D {
       breakdowns: v.breakdowns,
       serviceIn: this.shownDays(v.serviceInterval - (this.dayAcc - v.lastService)),
       lost: isTrain ? v.lost : v.noRoute,
-      issue: this.issueOf(v)?.help ?? null,
+      issues: this.issuesOf(v).map((i) => i.help),
       shop: isTrain ? (v.state === 'crashed' ? null : v.inDepot ? 'here' : v.toShop ? 'going' : 'away') : v.inDepotId >= 0 ? 'here' : v.toGarage ? 'going' : 'away',
       orders: v.orders.map((o) => this.orderRow(o, isTrain)),
       cur: v.cur,
@@ -4388,6 +4421,7 @@ export class Scene3D {
     if (this.uiTimer <= 0) {
       this.uiTimer = 0.2;
       if (this.speed > 0) this.arrivals.update(w, this.dayAcc, [...this.myTrains, ...this.myFleet].map((v) => ({ key: vehicleKey(v), v })));
+      this.watchCare();
       const scout = this.tool === 'tunnel' && !this.hoverTile ? this.viewTile : null;
       if (scout && (scout.x !== this.scouted.x || scout.y !== this.scouted.y)) {
         this.scouted = { x: scout.x, y: scout.y };

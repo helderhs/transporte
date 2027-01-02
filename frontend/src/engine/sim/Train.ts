@@ -8,6 +8,7 @@ import { depotsAhead, findRoute, routeLength, sameSeg } from '../rail/route';
 import { bit, LAYER_DEPOT, LAYER_GROUND, reverseSeg, type Seg } from '../rail/track';
 import { EDGE_DX, EDGE_DY, EDGE_MID, Obj } from '../world/types';
 import type { World } from '../world/World';
+import { MAY_BREAK } from './care';
 import { CAR_SPECS, CARGO_WEIGHT, carSprite, type Car, type CarSpec, type CarSpecId } from './catalog';
 import { evalCond, nextOrder, resolveJumps, ttArrive, ttCanDepart, ttDepart, type CondContext, type LoadMode, type Order } from './orders';
 import { backHome, backOff, blockerId, choiceCost, claim, facing, releaseExcept, releaseSeg, reservePath, wayAround } from './pbs';
@@ -583,8 +584,8 @@ export class Train {
     this.reliability = Math.max(10, this.reliability - RELIABILITY_DECAY * w.settings.trainWear * (1 + CLIMB_WEAR * Math.min(1, this.climbed)));
     this.climbed = 0;
     // quebra: chance cresce conforme a confiabilidade cai (só andando)
-    if (this.state === 'run' && this.speed > 0.2 && this.reliability < 85) {
-      const p = ((85 - this.reliability) / 85) ** 2 * 0.09;
+    if (this.state === 'run' && this.speed > 0.2 && this.reliability < MAY_BREAK) {
+      const p = ((MAY_BREAK - this.reliability) / MAY_BREAK) ** 2 * 0.09;
       if (rng.chance(p)) {
         this.state = 'broken';
         this.timer = BREAKDOWN_TIME;
@@ -648,6 +649,25 @@ export class Train {
     if (depot < 0) return;
     this.serviceDepot = depot;
     this.replan(w);
+  }
+
+  /**
+   * Passou da hora da revisão e não tem onde fazê-la: nenhum depósito está ligado à linha, ou ele já deu duas voltas nas ordens
+   * sem achar um ao alcance. Só olha: é para a tela avisar.
+   */
+  lacksService(w: World, day: number): boolean {
+    if (this.inDepot || this.state === 'crashed' || this.depotTarget >= 0) return false;
+    if (this.reliability >= MAY_BREAK || day - this.lastService < this.serviceInterval) return false;
+    const net = railNet(w, this.segs[this.segs.length - 1]);
+    const linked = w.railDepots.some((d) => {
+      const out = d.removed ? undefined : nextSegs(w, depotChain(w, d.id, 1)[0])[0];
+      return out && railNet(w, out) === net;
+    });
+    if (!linked) return true;
+    // com depósito nas ordens, a revisão é lá
+    if (this.orders.some((o) => o.kind === 'depot')) return false;
+    const stops = this.orders.filter((o) => o.kind === 'station' && !o.via).length;
+    return stops > 0 && this.dueStops >= stops * 2;
   }
 
   /** Depósito mais perto de quem anda para a frente a partir deste trecho (-1 = nenhum). */

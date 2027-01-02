@@ -4,6 +4,7 @@ import { Game } from '@engine/game/Game';
 import { WORLD_DEFAULTS } from '@engine/game/settings';
 import { loadGame, saveGame } from '@engine/game/snapshot';
 import { pieceForEdges } from '@engine/rail/track';
+import { CareWatch } from '@engine/sim/care';
 import type { Piece } from '@engine/sim/catalog';
 import { signalFor } from '@engine/sim/signals';
 import type { Train } from '@engine/sim/Train';
@@ -142,6 +143,55 @@ test('o jogador mandou à revisão: vai ao depósito mais perto, mesmo fora do t
   assert.equal(train.state, 'load');
   ok({ type: 'service', key });
   assert.equal(trip(60)[0], 'ramal');
+});
+
+test('sem onde fazer a revisão: só conta quem não tem depósito ao alcance', () => {
+  for (const beside of [true, false]) {
+    const { g, w, train, ok, a, b, spur, order, start, trip } = ring({ beside, signals: [22] });
+    order('station', b.id);
+    order('station', a.id);
+    train.serviceInterval = 40;
+    train.reliability = 60;
+    start();
+    // com depósito, perto ou num desvio comprido, ele sempre chega lá: nada a avisar
+    for (let n = 0; n < 400; n++) {
+      trip(1);
+      if (train.reliability > 80) train.reliability = 60;
+      assert.equal(train.lacksService(w, g.eco.day), false, `${beside} aos ${n} s`);
+    }
+    if (beside) continue;
+    // sem o depósito, a falta aparece quando a revisão vence, e some quando há outro
+    for (let n = 0; n < 200 && train.inDepotId >= 0; n++) trip(1);
+    const d = w.railDepots[spur];
+    ok({ type: 'demolish', x0: d.x, y0: d.y, x1: d.x, y1: d.y });
+    train.reliability = 60;
+    trip(100);
+    assert.equal(train.lacksService(w, g.eco.day), true);
+    ok({ type: 'railDepot', x: d.x, y: d.y, dir: 1 });
+    assert.equal(train.lacksService(w, g.eco.day), false);
+  }
+});
+
+test('o aviso de quem está sem revisão junta todos e não se repete', () => {
+  const { w } = ring({ beside: false });
+  const fleet = Array.from({ length: 6 }, (_, k) => ({ key: `t${k}`, bad: k < 3, lacksService() { return this.bad; } }));
+  const watch = new CareWatch();
+  const lap = (now: number) => [0, 1].flatMap(() => watch.update(w, 0, now, fleet, (v) => v.key));
+  assert.deepEqual(lap(0), ['t0', 't1', 't2']);
+  assert.ok(watch.has('t1') && !watch.has('t4'));
+  for (let now = 1; now < 20; now++) assert.deepEqual(lap(now * 60_000), [], 'os mesmos não avisam de novo');
+  // mais dois, um logo depois do outro: o segundo espera o silêncio acabar
+  fleet[4].bad = true;
+  assert.deepEqual(lap(20 * 60_000), ['t4', 't0', 't1', 't2']);
+  fleet[5].bad = true;
+  assert.deepEqual(lap(21 * 60_000), []);
+  assert.deepEqual(lap(26 * 60_000), ['t5', 't4', 't0', 't1', 't2']);
+  // resolvido e depois sem de novo: conta como novo
+  for (const v of fleet) v.bad = false;
+  assert.deepEqual(lap(40 * 60_000), []);
+  assert.ok(!watch.has('t0'));
+  fleet[0].bad = true;
+  assert.deepEqual(lap(41 * 60_000), ['t0']);
 });
 
 test('mundo gravado antes de o trem preferir o depósito do trajeto continua igual', () => {
