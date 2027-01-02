@@ -46,6 +46,8 @@ const CALL_GAP: Record<HornCall, number> = { depart: 3, crossing: 6 };
 const BEATS = [1, 0.74, 0.88, 0.7];
 /** degraus (em semitons) das moedas: muitas entregas seguidas viram uma melodia, não um alarme */
 const COINS = [0, 2, 4, 7, 4, 9, 7, 2];
+/** silêncio mínimo entre duas moedas (s): numa cidade cheia de pontos elas não parariam de tilintar */
+const COIN_GAP = 1.2;
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -342,7 +344,7 @@ export class GameAudio {
     let rate = rnd(0.97, 1.03);
     if (kind === 'coin') {
       if (at < this.next.coin) return;
-      this.next.coin = at + 0.25;
+      this.next.coin = at + COIN_GAP;
       rate = 2 ** (COINS[this.coins++ % COINS.length] / 12);
     }
     m.shot(kind, at, FX[kind] * gain, { rate, far: kind === 'crash' ? 0.7 * (1 - gain) : 0 });

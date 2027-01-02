@@ -1231,9 +1231,9 @@ export class Scene3D {
     }
   }
 
-  /** Escreve um valor flutuando sobre o tile (só perto o bastante para ser legível). */
-  private popupMoney(tx: number, ty: number, text: string, color: string) {
-    if (text.startsWith('+') && !document.hidden) this.audio.play('coin', Math.max(0.25, this.nearness(tx, ty)));
+  /** Escreve um valor flutuando sobre o tile (só perto o bastante para ser legível). `coin` = a força do som de moeda. */
+  private popupMoney(tx: number, ty: number, text: string, color: string, coin = 0) {
+    if (coin > 0 && !document.hidden) this.audio.play('coin', coin);
     if (this.popups.length > 40 || document.hidden) return;
     const el = document.createElement('div');
     el.className = 'money-popup';
@@ -1821,7 +1821,7 @@ export class Scene3D {
       setLiveries(this.world.companies);
       this.minimapWays = null;
     }
-    if (mine && out.spent && out.at) this.popupMoney(out.at.x, out.at.y, `${out.spent > 0 ? '-' : '+'}${fmtMoney(Math.abs(out.spent))}`, out.spent > 0 ? '#ffd166' : '#8fe3a4');
+    if (mine && out.spent && out.at) this.popupMoney(out.at.x, out.at.y, `${out.spent > 0 ? '-' : '+'}${fmtMoney(Math.abs(out.spent))}`, out.spent > 0 ? '#ffd166' : '#8fe3a4', out.spent < 0 ? Math.max(0.25, this.nearness(out.at.x, out.at.y)) : 0);
     this.moved = true;
     this.uiTimer = 0;
     const sound = cmd.type === 'signal' && cmd.kind === 'erase' ? 'demolish' : WORK_SOUND[cmd.type as Command['type']];
@@ -1838,7 +1838,8 @@ export class Scene3D {
     return {
       money: (owner, x, y, amount, why) => {
         if (!mine(owner) || !amount) return;
-        if (why === 'income') this.popupMoney(x, y, `+${fmtMoney(amount)}`, '#7ce897');
+        // só se ouve a entrega que está por perto: com a frota grande, as do mapa inteiro tilintavam sem parar
+        if (why === 'income') this.popupMoney(x, y, `+${fmtMoney(amount)}`, '#7ce897', this.nearness(x, y));
         else this.popupMoney(x, y, `Revisão -${fmtMoney(-amount)}`, '#ffd166');
       },
       crash: (c) => {
